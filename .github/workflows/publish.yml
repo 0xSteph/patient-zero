@@ -8,19 +8,19 @@ on:
 
 permissions:
   contents: read
-  id-token: write      # for npm provenance
+  id-token: write      # npm trusted publishing: no token to store, leak or expire
 
 jobs:
   publish:
     name: publish to npm
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
         with:
-          node-version: '20'
+          node-version: '24'          # trusted publishing needs npm 11.5.1 or later
           registry-url: 'https://registry.npmjs.org'
-          cache: 'npm'
+          package-manager-cache: false
 
       - run: npm ci
       - run: npm test
@@ -28,7 +28,6 @@ jobs:
       - name: Refresh bundled IoCs
         run: node aggregator/build.js
 
+      # npm trusts this file in this repository (package settings > Trusted publisher) and adds provenance by itself
       - name: Publish
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: npm publish --provenance --access public
+        run: npm publish --access public
