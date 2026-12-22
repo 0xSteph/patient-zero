@@ -26,7 +26,7 @@ jobs:
       - run: npm test
       # Bundle a fresh IoC snapshot so --offline works at npm-install time
       - name: Refresh bundled IoCs
-        run: node aggregator/build.js --manual-only
+        run: node aggregator/build.js
 
       - name: Publish
         env:

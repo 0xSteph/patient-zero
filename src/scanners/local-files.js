@@ -1,97 +1,114 @@
-import { readdir, stat } from 'node:fs/promises';
+import { readdir, readFile, stat } from 'node:fs/promises';
 import { homedir, platform } from 'node:os';
 import path from 'node:path';
 
+const MAX_CONTENT_BYTES = 5 * 1024 * 1024;
+
 /**
- * Scan local filesystem for paths matching IoC file path_patterns.
- * v0.1 implements path matching only — content_patterns are deferred to v0.2.
- *
- * Strategy: for each file indicator, expand ~ in path_patterns to the user's home,
- * derive each pattern's parent directory, list that directory, regex-test each entry.
- * Also explicitly checks common registry-config files (~/.npmrc, ~/.pypirc).
+ * Scan for files matching IoC file indicators:
+ *   - `path_patterns`: regexes for absolute paths. `~` and `%LOCALAPPDATA%` are expanded;
+ *     under WSL, `%LOCALAPPDATA%` means every Windows user on the mounted drives.
+ *   - `project_files`: fixed paths below the scanned directory, optionally with a `content` regex.
  *
  * @param {Object} iocs
- * @param {{ home?: string, platform?: string }} [options]
+ * @param {{ home?: string, platform?: string, root?: string, localAppData?: string[] }} [options]
  */
 export async function scan(iocs, options = {}) {
   const home = options.home ?? homedir();
   const plat = options.platform ?? platform();
-  const platformKey = plat === 'darwin' ? 'darwin' : plat === 'win32' ? 'win32' : 'linux';
+  const platformKey = plat === 'darwin' || plat === 'win32' ? plat : 'linux';
+  const localAppData = options.localAppData ?? (await localAppDataDirs(platformKey, home));
 
-  const fileIndicators = iocs?.indicators?.file ?? [];
   const findings = [];
   const errors = [];
   let pathsChecked = 0;
 
-  for (const indicator of fileIndicators) {
+  for (const indicator of iocs?.indicators?.file ?? []) {
     const platforms = indicator.platforms ?? ['all'];
     if (!platforms.includes('all') && !platforms.includes(platformKey)) continue;
 
     for (const pattern of indicator.path_patterns ?? []) {
-      const expanded = pattern.replace(/^~/, home);
-      // Derive the directory we need to list. We look for the largest static prefix
-      // before any regex meta-characters.
-      const parentDir = staticPrefixDirectory(expanded);
-      if (!parentDir) continue;
-
-      let basenameRegex;
-      try {
-        // Build a regex anchored to match against absolute paths.
-        basenameRegex = new RegExp('^' + expanded + '$');
-      } catch (err) {
-        errors.push(`invalid regex in indicator ${indicator.id}: ${err.message}`);
-        continue;
-      }
-
-      let entries;
-      try {
-        entries = await readdir(parentDir);
-      } catch {
-        continue; // dir doesn't exist on this machine — normal
-      }
-
-      for (const name of entries) {
-        const full = path.join(parentDir, name);
-        pathsChecked += 1;
-        // Normalize to forward-slash form so the regex (which uses /) matches
-        // identically on Windows and POSIX.
-        const matchTarget = full.replace(/\\/g, '/');
-        if (basenameRegex.test(matchTarget)) {
-          let isFile = false;
-          try {
-            const s = await stat(full);
-            isFile = s.isFile();
-          } catch {
-            continue;
-          }
-          if (isFile) {
-            findings.push({ indicator, artifact: { path: full } });
-          }
+      for (const { dir, regex } of expandPattern(pattern, { home, localAppData })) {
+        let entries;
+        try {
+          entries = await readdir(dir);
+        } catch {
+          continue; // directory doesn't exist on this machine: normal
+        }
+        for (const name of entries) {
+          const full = path.join(dir, name);
+          pathsChecked += 1;
+          if (regex.test(slash(full)) && (await isFile(full))) findings.push({ indicator, artifact: { path: full } });
         }
       }
     }
+
+    for (const { path: rel, content } of options.root ? (indicator.project_files ?? []) : []) {
+      const full = path.join(options.root, rel);
+      if (!(await isFile(full))) continue;
+      pathsChecked += 1;
+      if (content) {
+        try {
+          if ((await stat(full)).size > MAX_CONTENT_BYTES) throw new Error('file too large to check');
+          if (!new RegExp(content).test(slash(await readFile(full, 'utf8')))) continue;
+        } catch (err) {
+          errors.push(`could not check ${full}: ${err.message}`);
+          continue;
+        }
+      }
+      findings.push({ indicator, artifact: { path: rel } });
+    }
   }
 
-  return {
-    findings,
-    scanned: { paths_checked: pathsChecked },
-    errors,
-  };
+  return { findings, scanned: { paths_checked: pathsChecked }, errors };
 }
 
-/**
- * From a regex-bearing path, derive the static directory prefix that can be listed.
- * E.g. "/Users/x/Library/LaunchAgents/com\\.gh-token-monitor.*\\.plist" -> "/Users/x/Library/LaunchAgents"
- */
+const slash = (p) => p.replace(/\\/g, '/');
+const escapeRegex = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/** Split a pattern into the directory to list and a regex for the full path. */
+function expandPattern(pattern, { home, localAppData }) {
+  let bases = [''];
+  let rest = pattern;
+  if (pattern.startsWith('~')) {
+    bases = [home];
+    rest = pattern.slice(1);
+  } else if (pattern.startsWith('%LOCALAPPDATA%')) {
+    bases = localAppData;
+    rest = pattern.slice('%LOCALAPPDATA%'.length);
+  }
+  return bases.map((base) => ({
+    dir: base + staticPrefixDirectory(rest),
+    // Windows paths are case-insensitive.
+    regex: new RegExp(`^${escapeRegex(slash(base))}${rest}$`, pattern.startsWith('%') ? 'i' : ''),
+  }));
+}
+
+/** "/Library/LaunchAgents/com\\.x.*" -> "/Library/LaunchAgents" */
 function staticPrefixDirectory(pattern) {
-  // Find first regex meta character not preceded by a backslash.
-  const metaRe = /(?<!\\)[.*+?(){}\[\]|^$]/;
-  const m = pattern.match(metaRe);
-  const cutAt = m ? m.index : pattern.length;
-  const prefix = pattern.slice(0, cutAt);
-  // Unescape backslash-escaped chars in the static prefix
-  const unescaped = prefix.replace(/\\(.)/g, '$1');
-  // Take the directory portion
-  const dir = path.dirname(unescaped);
-  return dir === '.' ? null : dir;
+  const meta = pattern.search(/(?<!\\)[.*+?(){}[\]|^$]/);
+  const prefix = (meta === -1 ? pattern : pattern.slice(0, meta)).replace(/\\(.)/g, '$1');
+  return prefix.slice(0, prefix.lastIndexOf('/')) || '/';
+}
+
+async function isFile(p) {
+  try {
+    return (await stat(p)).isFile();
+  } catch {
+    return false;
+  }
+}
+
+async function localAppDataDirs(platformKey, home) {
+  if (platformKey === 'win32') return [process.env.LOCALAPPDATA ?? path.join(home, 'AppData/Local')];
+  if (platformKey !== 'linux') return [];
+  // WSL mounts Windows drives under /mnt/<letter>.
+  const dirs = [];
+  for (const drive of await readdir('/mnt').catch(() => [])) {
+    if (!/^[a-z]$/.test(drive)) continue;
+    for (const user of await readdir(`/mnt/${drive}/Users`).catch(() => [])) {
+      dirs.push(`/mnt/${drive}/Users/${user}/AppData/Local`);
+    }
+  }
+  return dirs;
 }

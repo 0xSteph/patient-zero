@@ -1,4 +1,4 @@
-const INDICATOR_TYPES = ['package', 'file', 'process', 'github', 'network', 'mcp'];
+const INDICATOR_TYPES = ['package', 'file', 'process', 'github', 'network', 'mcp', 'skill'];
 
 /**
  * Merge results from multiple sources into the v1.0 grouped output shape.
@@ -35,6 +35,12 @@ export function merge(sources) {
       seenIds.add(ind.id);
       indicators[ind.type].push(ind);
     }
+  }
+
+  // Say only what we can actually detect: derive the summary from the indicators.
+  for (const [key, fam] of Object.entries(attackFamilies)) {
+    const types = INDICATOR_TYPES.filter((t) => indicators[t].some((i) => i.attack_family === key));
+    attackFamilies[key] = { ...fam, ioc_class_summary: types.join(' + ') || 'none' };
   }
 
   const indexes = buildIndexes(indicators);

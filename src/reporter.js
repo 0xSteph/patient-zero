@@ -42,13 +42,20 @@ export function renderTerminal(args) {
     lines.push(pc.bgRed(pc.white(pc.bold('  ❌  DESTRUCTIVE FAILSAFE DETECTED  '))));
     lines.push('');
     lines.push(pc.red(`  ${[...families].join(', ')} has a known destructive failsafe.`));
-    lines.push(pc.red(`  Do NOT revoke npm or GitHub tokens until the host is isolated.`));
-    lines.push(pc.red(`  Read: ${pc.bold('docs/SHAI-HULUD-FAILSAFE.md')} before any defensive action.`));
+    for (const w of new Set(failsafeFindings.map((f) => iocs.attack_families[f.indicator.attack_family].failsafe_warning).filter(Boolean))) {
+      lines.push(pc.red(`  ${w}`));
+    }
+    lines.push(pc.red(`  Read: ${pc.bold('https://github.com/0xSteph/patient-zero/blob/main/docs/SHAI-HULUD-FAILSAFE.md')} before any defensive action.`));
     lines.push('');
   }
 
   if (findings.length === 0) {
-    lines.push(`${pc.green('✅')}  No known IoCs matched.`);
+    // Never print a green tick over a scan that did not finish.
+    lines.push(
+      errors.length > 0
+        ? `${pc.yellow('⚠️ ')} Nothing found, but the scan is incomplete. See the errors below.`
+        : `${pc.green('✅')}  Nothing malicious found.`,
+    );
     lines.push('');
   } else {
     lines.push(pc.bold('Findings'));
@@ -58,11 +65,15 @@ export function renderTerminal(args) {
     const byFamily = groupByFamily(findings);
     for (const [familyKey, group] of byFamily) {
       const fam = iocs.attack_families?.[familyKey];
-      const famName = fam?.display_name ?? familyKey;
+      const famName = fam?.display_name ?? group[0].indicator.attack_family_display ?? familyKey;
       lines.push(pc.bold(famName));
       group.sort((a, b) => (SEVERITY_ORDER[a.indicator.severity] ?? 99) - (SEVERITY_ORDER[b.indicator.severity] ?? 99));
+      // The same advice under fifty packages buries it: print each indicator's steps once.
+      const shown = new Set();
       for (const finding of group) {
-        lines.push(...renderFinding(finding));
+        const key = JSON.stringify(finding.indicator.remediation ?? null);
+        lines.push(...renderFinding(finding, shown.has(key)));
+        shown.add(key);
       }
       lines.push('');
     }
@@ -82,7 +93,7 @@ export function renderTerminal(args) {
   return lines.join('\n');
 }
 
-function renderFinding(finding) {
+function renderFinding(finding, repeated) {
   const lines = [];
   const ind = finding.indicator;
   const style = SEVERITY_STYLES[ind.severity] ?? SEVERITY_STYLES.info;
@@ -92,7 +103,8 @@ function renderFinding(finding) {
   lines.push(`     ${renderArtifact(finding)}`);
 
   // Remediation
-  const rem = ind.remediation;
+  if (ind.type !== 'package') lines.push(`     ${pc.dim(ind.description)}`);
+  const rem = repeated ? null : ind.remediation;
   if (rem?.what_to_do?.length) {
     lines.push(`     ${pc.bold('What to do:')}`);
     for (const step of rem.what_to_do) lines.push(`       • ${step}`);
@@ -124,9 +136,16 @@ function renderArtifact(finding) {
       return `${pc.bold('Network:')} ${art.value ?? JSON.stringify(art)}`;
     case 'mcp':
       return `${pc.bold('MCP server:')} ${art.server} in ${art.config}${art.url ? ` (url: ${art.url})` : ''}`;
+    case 'skill':
+      return `${pc.bold('Skill:')} ${art.skill} · ${printable(art.path)}${art.line ? `:${art.line}` : ''}${art.evidence ? `\n     ${pc.bold('Matched:')} ${art.evidence}` : ''}`;
     default:
       return JSON.stringify(art);
   }
+}
+
+/** File names in a hostile skill may contain terminal escape codes. */
+function printable(s) {
+  return String(s).replace(/[\x00-\x1f\x7f-\x9f]/g, '?');
 }
 
 function groupByFamily(findings) {
@@ -142,6 +161,10 @@ function groupByFamily(findings) {
 function renderScanLine(scanned, skipped) {
   const parts = [];
   if (scanned.lockfiles_found != null) parts.push(`${scanned.lockfiles_found} lockfiles`);
+  if (scanned.packages_checked != null) {
+    parts.push(`${scanned.packages_checked} packages${scanned.packages_checked_osv ? ' (live OSV.dev)' : ''}`);
+  }
+  if (scanned.skills_found != null) parts.push(`${scanned.skills_found} agent skills`);
   if (scanned.processes_checked != null) parts.push(`${scanned.processes_checked} processes`);
   if (scanned.configs_found != null) parts.push(`${scanned.configs_found} MCP configs`);
   if (scanned.repos_checked != null) parts.push(`${scanned.repos_checked} repos`);
@@ -201,7 +224,7 @@ export function renderJson(args) {
         id: f.indicator.id,
         type: f.indicator.type,
         attack_family: f.indicator.attack_family,
-        attack_family_display: args.iocs.attack_families?.[f.indicator.attack_family]?.display_name ?? null,
+        attack_family_display: args.iocs.attack_families?.[f.indicator.attack_family]?.display_name ?? f.indicator.attack_family_display ?? null,
         destructive_failsafe: args.iocs.attack_families?.[f.indicator.attack_family]?.destructive_failsafe ?? false,
         severity: f.indicator.severity,
         description: f.indicator.description,

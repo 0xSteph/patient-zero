@@ -7,7 +7,7 @@ import { loadIocs } from '../src/ioc-loader.js';
 
 const MIN_VALID = {
   schema_version: '1.0',
-  generated_at: '2026-01-01T00:00:00Z',
+  generated_at: '2099-01-01T00:00:00Z',
   coverage_window: { start: '2025-09-01', end: 'present' },
   attack_family_count: 0,
   indicator_count: 0,

@@ -29,9 +29,10 @@ If the attack is unpublished and disclosure needs to be coordinated, email the m
 
 ## What this tool does NOT defend against
 
-patient-zero is a detection-and-triage tool. It does not:
+patient-zero blocks installs made through `patient-zero install` and, with the guard, skills used by Claude Code. It does not:
 
-- Block malicious installs (use Aikido Safe Chain or similar for that)
+- Block packages you install with npm or pnpm directly
+- Stop malware it has never seen, or skills written to evade its rules ([what it can miss](docs/SKILLS.md#what-it-can-miss))
 - Provide continuous monitoring (use Snyk, Socket, or osv-scanner in CI)
 - Remediate compromised systems
 - Replace incident-response procedures

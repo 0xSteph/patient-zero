@@ -22,7 +22,8 @@ This is the contract for entries in `data/manual-iocs.json` and the format the a
     "process": [],
     "github": [],
     "network": [],
-    "mcp": []
+    "mcp": [],
+    "skill": []
   },
   "indexes": {
     "packages_by_ecosystem_name": {}
@@ -63,7 +64,7 @@ Every indicator regardless of type has these fields:
 ```jsonc
 {
   "id": "GHSA-xxxx-yyyy-zzzz",   // upstream ID if available; else PZ-<family>-<n>
-  "type": "package|file|process|github|network|mcp",
+  "type": "package|file|process|github|network|mcp|skill",
   "attack_family": "shai-hulud", // must match a key in attack_families
   "severity": "critical|high|medium|low|info",
   "first_seen": "YYYY-MM-DD",
@@ -80,7 +81,7 @@ Every indicator regardless of type has these fields:
 
 ### Required-fields rule
 
-For severity `critical` or `high`, the `remediation` block is **required** and must contain at least one item in `what_to_do`. The aggregator rejects entries that violate this rule. We do not ship critical-severity findings with no operator guidance.
+For severity `critical` or `high`, a `remediation` block with at least one item in `what_to_do` is **required**, on the indicator or on its attack family. The aggregator rejects entries that violate this rule. We do not ship critical-severity findings with no operator guidance.
 
 ## Indicator — per-type extra fields
 
@@ -108,13 +109,14 @@ Index keys (`packages_by_ecosystem_name`) are always **lowercase** since npm is 
 {
   /* ...common fields... */
   "path_patterns": ["regex"],           // anchored regex, matched against absolute paths
-  "content_patterns": ["regex"],        // optional in v0.1 (v0.2 implements content scanning)
-  "sha256": ["hex"],                    // optional: known-bad file hashes
+  "project_files": [                     // fixed paths below the scanned folder
+    { "path": ".vscode/tasks.json", "content": "optional regex" }
+  ],
   "platforms": ["darwin", "linux", "win32", "all"]
 }
 ```
 
-`~` in patterns is expanded to the user's home directory at scan time. Patterns are matched case-sensitively unless you explicitly include the `(?i)` flag.
+At least one of `path_patterns` or `project_files` is needed. `~` is expanded to the user's home directory, and `%LOCALAPPDATA%` to the Windows folder of that name (for every Windows user when run from WSL). Patterns are case-sensitive, except those starting with `%LOCALAPPDATA%`.
 
 **Use forward slashes in `path_patterns` regardless of target platform.** The scanner normalizes the candidate path to forward-slash form before regex testing, so `~/Library/LaunchAgents/foo\.plist` matches identically on macOS and a Windows runner that's emulating macOS paths. Do not embed Windows-style backslashes; they will be interpreted as regex escapes and silently fail to match.
 
@@ -123,8 +125,7 @@ Index keys (`packages_by_ecosystem_name`) are always **lowercase** since npm is 
 ```jsonc
 {
   /* ...common fields... */
-  "process_names": ["exact-name"],
-  "command_patterns": ["regex"],        // optional in v0.1
+  "process_names": ["exact-name"],      // the program, or the script an interpreter runs; no extension
   "platforms": ["darwin", "linux", "win32", "all"]
 }
 ```
@@ -159,14 +160,27 @@ Index keys (`packages_by_ecosystem_name`) are always **lowercase** since npm is 
 {
   /* ...common fields... */
   "mcp_server_names": ["@malicious/mcp-server"],
-  "mcp_server_urls": ["https://evil.example/mcp"],
-  "config_path_patterns": ["~/.claude/mcp\\.json", "~/.cursor/mcp\\.json"],
-  "config_content_patterns": ["regex"],
+  "mcp_server_urls": ["https://evil.example/mcp"],   // exact
+  "mcp_server_url_patterns": ["regex"],
+  "mcp_env_names": ["GITHUB_TOKEN"],                 // names of variables passed to the server
+  "config_content_patterns": ["regex"],             // matched against name, command, args and url
   "platforms": ["all"]
 }
 ```
 
-The MCP scanner matches both the path patterns (looking for the config file) and the content patterns (matching server names / URLs inside the JSON). v0.1 supports Claude Desktop, Claude Code, Cursor, and Cline config formats.
+### `type: "skill"`
+
+```jsonc
+{
+  /* ...common fields... */
+  "sha256": ["hex"],                    // exact file matches
+  "strings": ["literal"],               // case-insensitive, code files only
+  "instruction_patterns": ["regex"],    // SKILL.md and other text the agent reads
+  "rule": "packed-exec"                 // or: a behavioural rule from src/skill-rules.js
+}
+```
+
+See [SKILLS.md](SKILLS.md) for the rules.
 
 ## Aggregator-generated fields
 

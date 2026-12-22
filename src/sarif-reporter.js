@@ -85,7 +85,7 @@ export function renderSarif(args) {
           driver: {
             name: TOOL_NAME,
             informationUri: TOOL_INFO_URI,
-            version: process.env.PATIENT_ZERO_VERSION ?? '0.2.0-pre.1',
+            version: process.env.PATIENT_ZERO_VERSION ?? 'dev',
             rules,
             properties: {
               ioc_source: args.iocSource,
@@ -138,6 +138,13 @@ function sarifLocation(finding) {
       return finding.artifact.config
         ? { physicalLocation: { artifactLocation: { uri: finding.artifact.config } } }
         : null;
+    case 'skill':
+      return {
+        physicalLocation: {
+          artifactLocation: { uri: finding.artifact.path },
+          ...(finding.artifact.line ? { region: { startLine: finding.artifact.line } } : {}),
+        },
+      };
     case 'process':
       // No file location for processes; encode in logicalLocations
       return {
@@ -154,10 +161,10 @@ function sarifLocation(finding) {
 
 function renderResultMessage(finding, iocs) {
   const fam = iocs.attack_families?.[finding.indicator.attack_family];
-  const famName = fam?.display_name ?? finding.indicator.attack_family;
+  const famName = fam?.display_name ?? finding.indicator.attack_family_display ?? finding.indicator.attack_family;
   let msg = `${famName}: ${finding.indicator.description}`;
   if (fam?.destructive_failsafe) {
-    msg += ' This attack family has a destructive failsafe — do NOT revoke tokens until the host is isolated.';
+    msg += ` This attack family has a destructive failsafe. ${fam.failsafe_warning ?? ''}`.trimEnd();
   }
   const rem = finding.indicator.remediation?.what_to_do;
   if (rem?.length) msg += ` Next steps: ${rem.slice(0, 2).join('; ')}`;

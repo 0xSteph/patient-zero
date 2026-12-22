@@ -72,12 +72,12 @@
         "source": "manual",
         "description": "Synthetic malicious pypi package for tests.",
         "ecosystem": "pypi",
-        "name": "evil-pkg",
+        "name": "evil-p0-fixture-pkg",
         "versions": "2.3.4",
         "version_range": "exact",
         "remediation": {
           "what_to_do": ["uninstall the package"],
-          "commands": ["pip uninstall evil-pkg"]
+          "commands": ["pip uninstall evil-p0-fixture-pkg"]
         }
       }
     ],
@@ -91,7 +91,7 @@
     "packages_by_ecosystem_name": {
       "npm:fake-malicious-pkg": ["PZ-test-001"],
       "npm:chalk": ["PZ-test-002"],
-      "pypi:evil-pkg": ["PZ-test-003"]
+      "pypi:evil-p0-fixture-pkg": ["PZ-test-003"]
     }
   }
 }

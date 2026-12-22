@@ -51,8 +51,8 @@ test('parseRequirementsTxt extracts only exact-pinned packages', async () => {
   const entries = await parseRequirementsTxt(path.join(FIXTURE_PROJECT, 'requirements.txt'));
   const names = entries.map((e) => e.name).sort();
   // django is range-pinned (>=4.0.0); should be skipped
-  assert.deepEqual(names, ['evil-pkg', 'flask', 'requests']);
-  const evil = entries.find((e) => e.name === 'evil-pkg');
+  assert.deepEqual(names, ['evil-p0-fixture-pkg', 'flask', 'requests']);
+  const evil = entries.find((e) => e.name === 'evil-p0-fixture-pkg');
   assert.equal(evil.version, '2.3.4');
   assert.equal(evil.ecosystem, 'pypi');
 });
@@ -60,7 +60,7 @@ test('parseRequirementsTxt extracts only exact-pinned packages', async () => {
 test('parsePoetryLock extracts pypi packages', async () => {
   const entries = await parsePoetryLock(path.join(FIXTURE_PROJECT, 'poetry.lock'));
   const names = entries.map((e) => e.name).sort();
-  assert.deepEqual(names, ['evil-pkg', 'requests']);
+  assert.deepEqual(names, ['evil-p0-fixture-pkg', 'requests']);
 });
 
 test('scan: finds all 5 expected matches across 5 lockfile types', async () => {
@@ -74,8 +74,8 @@ test('scan: finds all 5 expected matches across 5 lockfile types', async () => {
   //   package-lock.json: fake-malicious-pkg@1.0.0       (chalk@5.0.0 should NOT match)
   //   yarn.lock:         chalk@4.0.0
   //   pnpm-lock.yaml:    fake-malicious-pkg@1.0.0
-  //   requirements.txt:  evil-pkg==2.3.4
-  //   poetry.lock:       evil-pkg 2.3.4
+  //   requirements.txt:  evil-p0-fixture-pkg==2.3.4
+  //   poetry.lock:       evil-p0-fixture-pkg 2.3.4
   // Total: 5 findings
   assert.equal(result.findings.length, 5, `expected 5 findings, got ${result.findings.length}`);
 
@@ -87,8 +87,8 @@ test('scan: finds all 5 expected matches across 5 lockfile types', async () => {
   assert.equal(byLockfile['yarn.lock'].artifact.name, 'chalk');
   assert.equal(byLockfile['yarn.lock'].artifact.version, '4.0.0');
   assert.equal(byLockfile['pnpm-lock.yaml'].artifact.name, 'fake-malicious-pkg');
-  assert.equal(byLockfile['requirements.txt'].artifact.name, 'evil-pkg');
-  assert.equal(byLockfile['poetry.lock'].artifact.name, 'evil-pkg');
+  assert.equal(byLockfile['requirements.txt'].artifact.name, 'evil-p0-fixture-pkg');
+  assert.equal(byLockfile['poetry.lock'].artifact.name, 'evil-p0-fixture-pkg');
 });
 
 test('scan: chalk@5.0.0 in package-lock does NOT match IoC for chalk@4.0.0 (no false positive)', async () => {
@@ -111,7 +111,7 @@ test('scan: --ecosystem npm filter excludes pypi packages', async () => {
 test('scan: --ecosystem pypi filter excludes npm packages', async () => {
   const iocs = await loadIocs();
   const result = await scan(iocs, { root: FIXTURE_PROJECT, ecosystem: 'pypi' });
-  // pypi-only: evil-pkg in requirements.txt + evil-pkg in poetry.lock = 2
+  // pypi-only: evil-p0-fixture-pkg in requirements.txt + evil-p0-fixture-pkg in poetry.lock = 2
   assert.equal(result.findings.length, 2, `expected 2 pypi findings, got ${result.findings.length}`);
   assert.ok(result.findings.every((f) => f.indicator.ecosystem === 'pypi'));
 });

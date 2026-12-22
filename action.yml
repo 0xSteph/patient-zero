@@ -1,5 +1,5 @@
 name: patient-zero
-description: Scans your repo for supply-chain attack indicators of compromise (npm + Python + MCP configs). Free, no signup, no telemetry.
+description: 'Finds malicious packages, AI agent skills and MCP servers in your repo. Free, no signup, no telemetry.'
 author: 0xSteph
 
 branding:
@@ -8,7 +8,7 @@ branding:
 
 inputs:
   ecosystem:
-    description: Restrict scan to one ecosystem (npm | pypi). Default: scan all.
+    description: 'Restrict the package scan to one ecosystem (npm | pypi). Default: scan all.'
     required: false
     default: ''
   depth:
@@ -28,11 +28,11 @@ inputs:
     required: false
     default: 'patient-zero.json'
   offline:
-    description: 'Use the bundled IoC snapshot instead of fetching from the network. Default: false.'
+    description: 'Never reach the network. Checks named campaigns only, without the live OSV.dev lookup. Default: false.'
     required: false
     default: 'false'
   version:
-    description: 'Pin a specific patient-zero version (e.g. 0.2.0). Default: latest.'
+    description: 'Pin a specific patient-zero version (e.g. 0.3.0). Default: latest.'
     required: false
     default: 'latest'
 
@@ -53,45 +53,47 @@ outputs:
 runs:
   using: composite
   steps:
+    # Inputs are passed as environment variables, never pasted into the script,
+    # so a crafted input cannot run as shell code.
     - name: Run patient-zero
       id: scan
       shell: bash
+      env:
+        PZ_ECOSYSTEM: ${{ inputs.ecosystem }}
+        PZ_DEPTH: ${{ inputs.depth }}
+        PZ_SARIF: ${{ inputs.sarif }}
+        PZ_JSON: ${{ inputs.json }}
+        PZ_OFFLINE: ${{ inputs.offline }}
+        PZ_VERSION: ${{ inputs.version }}
       run: |
         set +e
-        ECO_FLAG=""
-        if [ -n "${{ inputs.ecosystem }}" ]; then
-          ECO_FLAG="--ecosystem ${{ inputs.ecosystem }}"
-        fi
-        OFFLINE_FLAG=""
-        if [ "${{ inputs.offline }}" = "true" ]; then
-          OFFLINE_FLAG="--offline"
-        fi
-        npx -y patient-zero@${{ inputs.version }} scan \
-          --no-github \
-          --depth ${{ inputs.depth }} \
-          --json \
-          --sarif "${{ inputs.sarif }}" \
-          --report patient-zero.md \
-          $ECO_FLAG $OFFLINE_FLAG > "${{ inputs.json }}"
+        ARGS=(scan --no-github --no-user --depth "$PZ_DEPTH" --json --sarif "$PZ_SARIF" --report patient-zero.md)
+        if [ -n "$PZ_ECOSYSTEM" ]; then ARGS+=(--ecosystem "$PZ_ECOSYSTEM"); fi
+        if [ "$PZ_OFFLINE" = "true" ]; then ARGS+=(--offline); fi
+        npx -y "patient-zero@$PZ_VERSION" "${ARGS[@]}" > "$PZ_JSON"
         CODE=$?
         echo "exit-code=$CODE" >> "$GITHUB_OUTPUT"
-        FINDINGS=$(node -e "try { console.log(JSON.parse(require('fs').readFileSync('${{ inputs.json }}','utf8')).findings.length) } catch { console.log(0) }")
+        FINDINGS=$(node -e "try { console.log(JSON.parse(require('fs').readFileSync(process.env.PZ_JSON,'utf8')).findings.length) } catch { console.log(0) }")
         echo "findings=$FINDINGS" >> "$GITHUB_OUTPUT"
-        echo ""
-        echo "patient-zero exit code: $CODE · findings: $FINDINGS"
+        echo "patient-zero exit code: $CODE, findings: $FINDINGS"
 
     - name: Decide pass/fail
       shell: bash
+      env:
+        PZ_JSON: ${{ inputs.json }}
+        PZ_FAIL_ON: ${{ inputs.fail-on }}
+        PZ_EXIT_CODE: ${{ steps.scan.outputs.exit-code }}
       run: |
         node -e "
-          const fs = require('fs');
+          const { PZ_JSON, PZ_FAIL_ON, PZ_EXIT_CODE } = process.env;
           const order = { critical: 0, high: 1, medium: 2, low: 3, info: 4 };
-          const threshold = order['${{ inputs.fail-on }}'] ?? 2;
-          let findings = [];
-          try { findings = JSON.parse(fs.readFileSync('${{ inputs.json }}','utf8')).findings ?? []; } catch {}
-          const hit = findings.filter(f => (order[f.severity] ?? 99) <= threshold);
-          if (hit.length === 0) { console.log('patient-zero: no findings at or above threshold ${{ inputs.fail-on }} — pass'); process.exit(0); }
-          console.error('patient-zero: ' + hit.length + ' finding(s) at or above threshold ${{ inputs.fail-on }}');
+          const fail = (m) => { console.error('patient-zero: ' + m); process.exit(1); };
+          if (!(PZ_FAIL_ON in order)) fail('unknown fail-on value: ' + PZ_FAIL_ON);
+          let report;
+          try { report = JSON.parse(require('fs').readFileSync(PZ_JSON, 'utf8')); } catch { fail('the scan produced no report, so nothing was checked'); }
+          const hit = report.findings.filter((f) => (order[f.severity] ?? 0) <= order[PZ_FAIL_ON]);
           for (const f of hit) console.error('  - ' + f.severity.toUpperCase() + ' ' + f.id + ' (' + (f.attack_family_display ?? f.attack_family) + ')');
-          process.exit(1);
+          if (hit.length > 0) fail(hit.length + ' finding(s) at or above ' + PZ_FAIL_ON);
+          if (PZ_EXIT_CODE === '2') fail('the scan is incomplete: ' + (report.errors ?? []).join('; '));
+          console.log('patient-zero: no findings at or above ' + PZ_FAIL_ON);
         "

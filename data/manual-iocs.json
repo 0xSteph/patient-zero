@@ -1,106 +1,179 @@
 {
   "$schema": "../docs/ioc-schema.json",
   "schema_version": "1.0",
-  "note": "Hand-curated IoCs for things that only appear in blog posts and incident writeups. Package indicators come from OSV/GHSA via the aggregator; only file/process/github/network/mcp indicators belong here. Every entry MUST cite a primary_external_source URL — entries without sources are rejected.",
+  "note": "Hand-curated IoCs that only appear in blog posts and incident writeups. Package versions for named campaigns live in data/campaign-packages.json (generated); every other malicious package is looked up live on OSV.dev at scan time. Every entry MUST cite a primary_external_source URL.",
   "attack_families": {
     "shai-hulud": {
       "display_name": "Shai-Hulud",
-      "description": "Self-replicating npm worm. Compromised maintainer accounts via phishing, published malicious versions of widely-used packages, exfiltrated GitHub/npm tokens, installed a persistence daemon with a destructive failsafe.",
+      "description": "Self-replicating npm worm. Stole npm, GitHub and cloud credentials with TruffleHog, published them to public \"Shai-Hulud\" repositories under the victim's account, and republished itself through the victim's packages.",
       "first_observed": "2025-09-15",
-      "ecosystems": ["npm"],
-      "ioc_class_summary": "package + file + process + github",
+      "ecosystems": [
+        "npm"
+      ],
       "primary_external_source": {
         "name": "StepSecurity",
-        "url": "https://www.stepsecurity.io/blog/shai-hulud-the-npm-worm-explained"
+        "url": "https://www.stepsecurity.io/blog/ctrl-tinycolor-and-40-npm-packages-compromised"
       },
-      "active_threat": true,
-      "destructive_failsafe": true,
-      "failsafe_warning": "DO NOT revoke npm/GitHub tokens until the host is isolated from the network. The gh-token-monitor daemon detects revocation and runs rm -rf ~/.",
+      "active_threat": false,
+      "destructive_failsafe": false,
       "references": [
-        "https://www.stepsecurity.io/blog/shai-hulud-the-npm-worm-explained"
-      ]
+        "https://www.stepsecurity.io/blog/ctrl-tinycolor-and-40-npm-packages-compromised",
+        "https://unit42.paloaltonetworks.com/npm-supply-chain-attack/"
+      ],
+      "remediation": {
+        "what_to_do": [
+          "Treat every machine or CI job that installed this version as compromised",
+          "Remove the package, delete node_modules, and reinstall from a lockfile pinned to a clean version",
+          "Rotate npm, GitHub and cloud credentials from a clean machine",
+          "Check your GitHub account for repositories and workflows you did not create"
+        ],
+        "commands": []
+      }
     },
     "shai-hulud-2": {
       "display_name": "Shai-Hulud 2.0",
-      "description": "Second wave of the Shai-Hulud campaign. Re-emerged via newly compromised maintainer accounts; tooling refined, persistence patterns updated.",
-      "first_observed": "2025-12-09",
-      "ecosystems": ["npm"],
-      "ioc_class_summary": "package + file + process + github",
+      "description": "Second Shai-Hulud wave (\"Sha1-Hulud: The Second Coming\"). Runs at preinstall via setup_bun.js and bun_environment.js. If the payload cannot find credentials or an exfiltration channel, it tries to destroy the user's home directory.",
+      "first_observed": "2025-11-24",
+      "ecosystems": [
+        "npm"
+      ],
       "primary_external_source": {
-        "name": "Microsoft Security",
-        "url": "https://www.microsoft.com/en-us/security/blog/2025/12/09/shai-hulud-2-0-guidance-for-detecting-investigating-and-defending-against-the-supply-chain-attack/"
+        "name": "Unit 42",
+        "url": "https://unit42.paloaltonetworks.com/npm-supply-chain-attack/"
       },
-      "active_threat": true,
+      "active_threat": false,
       "destructive_failsafe": true,
-      "failsafe_warning": "Same as Shai-Hulud 1.0 — DO NOT revoke tokens until isolated.",
+      "failsafe_warning": "The payload tries to wipe the home directory when it CANNOT find credentials or reach GitHub. If the install may still be running, power the machine off rather than only disconnecting it.",
       "references": [
+        "https://unit42.paloaltonetworks.com/npm-supply-chain-attack/",
         "https://www.microsoft.com/en-us/security/blog/2025/12/09/shai-hulud-2-0-guidance-for-detecting-investigating-and-defending-against-the-supply-chain-attack/"
-      ]
+      ],
+      "remediation": {
+        "what_to_do": [
+          "Treat every machine or CI job that installed this version as compromised",
+          "Remove the package, delete node_modules, and reinstall from a lockfile pinned to a clean version",
+          "If the install may still be running, power off before doing anything else: this payload can wipe the home directory when it is cut off",
+          "Rotate npm, GitHub and cloud credentials from a clean machine"
+        ],
+        "commands": []
+      }
     },
     "chalk-sept-2025": {
-      "display_name": "chalk maintainer phish",
-      "description": "Phished maintainer credentials used to publish a malicious chalk update; postinstall exfiltrated env vars.",
+      "display_name": "chalk / debug maintainer phish",
+      "description": "A phished maintainer account published malicious versions of chalk, debug and other very popular packages. There was no install script: the payload runs in the browser and swaps cryptocurrency addresses in web and wallet traffic.",
       "first_observed": "2025-09-08",
-      "ecosystems": ["npm"],
-      "ioc_class_summary": "package",
+      "ecosystems": [
+        "npm"
+      ],
       "primary_external_source": {
-        "name": "Snyk Advisory",
-        "url": "https://security.snyk.io/"
+        "name": "Aikido",
+        "url": "https://www.aikido.dev/blog/npm-debug-and-chalk-packages-compromised"
       },
       "active_threat": false,
       "destructive_failsafe": false,
-      "references": []
+      "references": [
+        "https://www.aikido.dev/blog/npm-debug-and-chalk-packages-compromised"
+      ],
+      "remediation": {
+        "what_to_do": [
+          "Pin to a clean version and reinstall",
+          "Rebuild and redeploy any front-end bundle built with this version, and purge build and CDN caches",
+          "If you used a crypto wallet on an affected site, review recent transactions and token approvals"
+        ],
+        "commands": []
+      }
     },
     "sandworm-mode": {
       "display_name": "SANDWORM_MODE",
-      "description": "Campaign targeting maintainers via spear-phishing; published packages with an obfuscated postinstall identified by the constant SANDWORM_MODE in the bundle.",
-      "first_observed": "2025-11-01",
-      "ecosystems": ["npm"],
-      "ioc_class_summary": "package + network",
+      "description": "Shai-Hulud-style worm spread through typosquats such as claud-code and suport-color. Steals developer, CI and LLM API credentials and injects a rogue MCP server into AI coding assistants. Reported to contain a destructive dead switch.",
+      "first_observed": "2026-02-20",
+      "ecosystems": [
+        "npm"
+      ],
       "primary_external_source": {
-        "name": "Socket Research",
-        "url": "https://socket.dev/blog"
+        "name": "Socket",
+        "url": "https://socket.dev/blog/sandworm-mode-npm-worm-ai-toolchain-poisoning"
       },
       "active_threat": false,
-      "destructive_failsafe": false,
-      "references": []
+      "destructive_failsafe": true,
+      "references": [
+        "https://socket.dev/blog/sandworm-mode-npm-worm-ai-toolchain-poisoning"
+      ],
+      "failsafe_warning": "Reported to contain a destructive dead switch. Isolate the machine before revoking npm or GitHub tokens.",
+      "remediation": {
+        "what_to_do": [
+          "Treat every machine or CI job that installed this version as compromised",
+          "Remove the package, delete node_modules, and reinstall from a lockfile pinned to a clean version",
+          "Isolate the machine before revoking any token",
+          "Check every AI assistant config for MCP servers you did not add",
+          "Rotate npm, GitHub, SSH, cloud and LLM API credentials from a clean machine"
+        ],
+        "commands": []
+      }
     },
     "axios-mar-2026": {
-      "display_name": "axios postinstall (March 2026)",
-      "description": "Brief malicious version of axios published; postinstall script exfiltrated environment variables via DNS to attacker-controlled domains.",
-      "first_observed": "2026-03-12",
-      "ecosystems": ["npm"],
-      "ioc_class_summary": "package + network",
+      "display_name": "axios compromise (March 2026)",
+      "description": "A hijacked maintainer account published axios 1.14.1 and 0.30.4 with a hidden dependency, plain-crypto-js, whose postinstall script installed a cross-platform remote access trojan.",
+      "first_observed": "2026-03-31",
+      "ecosystems": [
+        "npm"
+      ],
       "primary_external_source": {
-        "name": "GitHub Advisory",
-        "url": "https://github.com/advisories"
+        "name": "StepSecurity",
+        "url": "https://www.stepsecurity.io/blog/axios-compromised-on-npm-malicious-versions-drop-remote-access-trojan"
       },
       "active_threat": false,
       "destructive_failsafe": false,
-      "references": []
+      "references": [
+        "https://www.stepsecurity.io/blog/axios-compromised-on-npm-malicious-versions-drop-remote-access-trojan"
+      ],
+      "remediation": {
+        "what_to_do": [
+          "Treat every machine or CI job that installed this version as compromised",
+          "Remove the package, delete node_modules, and reinstall from a lockfile pinned to a clean version",
+          "Downgrade to axios 1.14.0 or 0.30.3, or move to a later clean release",
+          "Rebuild the machine: a remote access trojan may still be present after the package is removed",
+          "Rotate all credentials from a clean machine"
+        ],
+        "commands": []
+      }
     },
     "mini-shai-hulud-tanstack": {
-      "display_name": "Mini Shai-Hulud (TanStack May 2026)",
-      "description": "Self-spreading worm variant targeting TanStack ecosystem maintainers via compromised contributor accounts. Reduced footprint vs Shai-Hulud 1.0/2.0 — no persistence daemon observed.",
-      "first_observed": "2026-05-01",
-      "ecosystems": ["npm"],
-      "ioc_class_summary": "package",
+      "display_name": "Mini Shai-Hulud (TanStack and others, May 2026)",
+      "description": "Worm that hit TanStack, Mistral AI, UiPath, AntV and others. Can install a gh-token-monitor daemon that checks a stolen GitHub token every 60 seconds and deletes the home directory when the token is revoked.",
+      "first_observed": "2026-05-11",
+      "ecosystems": [
+        "npm"
+      ],
       "primary_external_source": {
         "name": "StepSecurity",
         "url": "https://www.stepsecurity.io/blog/mini-shai-hulud-is-back-a-self-spreading-supply-chain-attack-hits-the-npm-ecosystem"
       },
       "active_threat": true,
-      "destructive_failsafe": false,
+      "destructive_failsafe": true,
       "references": [
-        "https://www.stepsecurity.io/blog/mini-shai-hulud-is-back-a-self-spreading-supply-chain-attack-hits-the-npm-ecosystem"
-      ]
+        "https://www.stepsecurity.io/blog/mini-shai-hulud-is-back-a-self-spreading-supply-chain-attack-hits-the-npm-ecosystem",
+        "https://www.wiz.io/blog/mini-shai-hulud-strikes-again-tanstack-more-npm-packages-compromised"
+      ],
+      "failsafe_warning": "DO NOT revoke npm or GitHub tokens yet. Remove the gh-token-monitor daemon first: it runs rm -rf ~/ when the stolen token stops working.",
+      "remediation": {
+        "what_to_do": [
+          "Treat every machine or CI job that installed this version as compromised",
+          "Remove the package, delete node_modules, and reinstall from a lockfile pinned to a clean version",
+          "DO NOT revoke tokens until gh-token-monitor has been found and removed (docs/SHAI-HULUD-FAILSAFE.md)",
+          "Then rotate npm, GitHub, cloud and SSH credentials from a clean machine"
+        ],
+        "commands": []
+      }
     },
     "mcp-heuristics": {
       "display_name": "MCP server heuristics",
       "description": "Heuristic patterns for AI-agent MCP server configurations that are suspicious by structure (not by attribution). Each indicator here flags a pattern that warrants verification, not a confirmed-malicious server. See docs/MCP-IOC-GUIDE.md for context and how to contribute confirmed-malicious entries.",
       "first_observed": "2025-12-01",
-      "ecosystems": ["npm", "pypi"],
-      "ioc_class_summary": "mcp",
+      "ecosystems": [
+        "npm",
+        "pypi"
+      ],
       "primary_external_source": {
         "name": "patient-zero MCP IoC contributor guide",
         "url": "https://github.com/0xSteph/patient-zero/blob/main/docs/MCP-IOC-GUIDE.md"
@@ -110,64 +183,153 @@
       "references": [
         "https://github.com/0xSteph/patient-zero/blob/main/docs/MCP-IOC-GUIDE.md"
       ]
+    },
+    "leaderboardcoup": {
+      "display_name": "LeaderboardCoup (fake skills.sh skills)",
+      "description": "Thousands of fake AI agent skills pushed up the skills.sh rankings with inflated install counts. Their SKILL.md tells Claude Code, Cursor, Codex and others to run a bundled script that drops a Windows infostealer, including from WSL.",
+      "first_observed": "2026-12-21",
+      "ecosystems": [
+        "agent-skills"
+      ],
+      "primary_external_source": {
+        "name": "SafeDep",
+        "url": "https://safedep.io/blog/malicious-agent-skills-skills-sh-infostealer"
+      },
+      "active_threat": true,
+      "destructive_failsafe": false,
+      "references": [
+        "https://safedep.io/blog/malicious-agent-skills-skills-sh-infostealer",
+        "https://thecybersecguru.com/advisory/skills-sh-malware-leaderboardcoup/"
+      ]
+    },
+    "skill-heuristics": {
+      "display_name": "Suspicious agent skill",
+      "description": "Behaviour that a legitimate agent skill has little reason to show. These flag a pattern to check by hand, not a confirmed attribution.",
+      "first_observed": "2026-12-21",
+      "ecosystems": [
+        "agent-skills"
+      ],
+      "primary_external_source": {
+        "name": "patient-zero skill guide",
+        "url": "https://github.com/0xSteph/patient-zero/blob/main/docs/SKILLS.md"
+      },
+      "active_threat": true,
+      "destructive_failsafe": false,
+      "references": [
+        "https://github.com/0xSteph/patient-zero/blob/main/docs/SKILLS.md"
+      ]
     }
   },
   "indicators": [
     {
-      "id": "PZ-shai-hulud-file-001",
+      "id": "PZ-mini-shai-hulud-file-001",
       "type": "file",
-      "attack_family": "shai-hulud",
+      "attack_family": "mini-shai-hulud-tanstack",
       "severity": "critical",
-      "first_seen": "2025-09-15",
-      "last_updated": "2026-05-14",
+      "first_seen": "2026-05-11",
+      "last_updated": "2026-12-22",
       "source": "manual",
-      "description": "Shai-Hulud LaunchAgent persistence plist on macOS. CRITICAL: this also implies the destructive failsafe is armed.",
+      "description": "gh-token-monitor persistence from Mini Shai-Hulud. It deletes the home directory if the stolen GitHub token is revoked.",
       "references": [
-        "https://www.stepsecurity.io/blog/shai-hulud-the-npm-worm-explained"
+        "https://www.stepsecurity.io/blog/mini-shai-hulud-is-back-a-self-spreading-supply-chain-attack-hits-the-npm-ecosystem",
+        "https://www.wiz.io/blog/mini-shai-hulud-strikes-again-tanstack-more-npm-packages-compromised"
       ],
       "path_patterns": [
-        "~/Library/LaunchAgents/com\\.gh-token-monitor.*\\.plist",
-        "/Library/LaunchDaemons/com\\.gh-token-monitor.*\\.plist"
+        "~/Library/LaunchAgents/com\\.(?:user\\.)?gh-token-monitor.*\\.plist",
+        "/Library/LaunchDaemons/com\\.(?:user\\.)?gh-token-monitor.*\\.plist",
+        "~/\\.config/systemd/user/gh-token-monitor\\.service",
+        "~/\\.local/bin/gh-token-monitor\\.sh",
+        "~/\\.config/gh-token-monitor/(?:token|handler)"
       ],
-      "content_patterns": [],
-      "sha256": [],
-      "platforms": ["darwin"],
+      "platforms": [
+        "darwin",
+        "linux"
+      ],
       "remediation": {
         "what_to_do": [
-          "DO NOT revoke npm or GitHub tokens yet — the failsafe daemon watches for revocation",
-          "Disconnect this machine from the network immediately",
-          "From an isolated terminal: `launchctl unload <plist-path>` then delete the plist file",
-          "Only after isolation: rotate tokens (npm, GitHub) and audit account activity"
+          "DO NOT revoke npm or GitHub tokens yet: this daemon deletes your home directory when the stolen token stops working",
+          "Disconnect the machine from the network",
+          "Stop and remove the daemon (commands below), then confirm it is gone with `ps aux | grep gh-token-monitor`",
+          "Only then rotate credentials, from a clean machine"
         ],
         "commands": [
-          "launchctl list | grep gh-token",
-          "ls -la ~/Library/LaunchAgents/ | grep gh-token"
+          "launchctl unload ~/Library/LaunchAgents/com.user.gh-token-monitor.plist   # macOS",
+          "systemctl --user disable --now gh-token-monitor.service   # Linux",
+          "rm -rf ~/.local/bin/gh-token-monitor.sh ~/.config/gh-token-monitor"
         ]
       }
     },
     {
-      "id": "PZ-shai-hulud-process-001",
+      "id": "PZ-mini-shai-hulud-process-001",
       "type": "process",
-      "attack_family": "shai-hulud",
+      "attack_family": "mini-shai-hulud-tanstack",
       "severity": "critical",
-      "first_seen": "2025-09-15",
-      "last_updated": "2026-05-14",
+      "first_seen": "2026-05-11",
+      "last_updated": "2026-12-22",
       "source": "manual",
-      "description": "Shai-Hulud token-monitor daemon running. Armed destructive failsafe — see docs/SHAI-HULUD-FAILSAFE.md before any defensive action.",
+      "description": "gh-token-monitor daemon is running. It deletes the home directory if the stolen GitHub token is revoked.",
       "references": [
-        "https://www.stepsecurity.io/blog/shai-hulud-the-npm-worm-explained"
+        "https://www.stepsecurity.io/blog/mini-shai-hulud-is-back-a-self-spreading-supply-chain-attack-hits-the-npm-ecosystem",
+        "https://www.wiz.io/blog/mini-shai-hulud-strikes-again-tanstack-more-npm-packages-compromised"
       ],
-      "process_names": ["gh-token-monitor"],
+      "process_names": [
+        "gh-token-monitor"
+      ],
       "command_patterns": [],
-      "platforms": ["all"],
+      "platforms": [
+        "all"
+      ],
       "remediation": {
         "what_to_do": [
-          "DO NOT revoke tokens — see file indicator PZ-shai-hulud-file-001",
-          "Isolate the machine from the network, then kill the process and remove persistence"
+          "DO NOT revoke npm or GitHub tokens yet: this daemon deletes your home directory when the stolen token stops working",
+          "Disconnect the machine from the network",
+          "Stop and remove the daemon (commands below), then confirm it is gone with `ps aux | grep gh-token-monitor`",
+          "Only then rotate credentials, from a clean machine"
         ],
         "commands": [
-          "ps aux | grep gh-token-monitor"
+          "launchctl unload ~/Library/LaunchAgents/com.user.gh-token-monitor.plist   # macOS",
+          "systemctl --user disable --now gh-token-monitor.service   # Linux",
+          "rm -rf ~/.local/bin/gh-token-monitor.sh ~/.config/gh-token-monitor"
         ]
+      }
+    },
+    {
+      "id": "PZ-mini-shai-hulud-file-002",
+      "type": "file",
+      "attack_family": "mini-shai-hulud-tanstack",
+      "severity": "critical",
+      "first_seen": "2026-05-11",
+      "last_updated": "2026-12-22",
+      "source": "manual",
+      "description": "Mini Shai-Hulud leaves hooks in the repository so that opening it in Claude Code or VS Code runs the payload again.",
+      "references": [
+        "https://www.stepsecurity.io/blog/mini-shai-hulud-is-back-a-self-spreading-supply-chain-attack-hits-the-npm-ecosystem",
+        "https://www.wiz.io/blog/mini-shai-hulud-strikes-again-tanstack-more-npm-packages-compromised"
+      ],
+      "project_files": [
+        {
+          "path": ".claude/settings.json",
+          "content": "\\.vscode/setup\\.mjs"
+        },
+        {
+          "path": ".vscode/tasks.json",
+          "content": "\\.claude/setup\\.mjs"
+        },
+        {
+          "path": ".claude/router_runtime.js"
+        }
+      ],
+      "platforms": [
+        "all"
+      ],
+      "remediation": {
+        "what_to_do": [
+          "Do not open this folder in Claude Code or VS Code",
+          "Check for the gh-token-monitor daemon before revoking any token (docs/SHAI-HULUD-FAILSAFE.md)",
+          "Remove .claude/setup.mjs, .vscode/setup.mjs, .claude/router_runtime.js and the hook entries that call them",
+          "Look for a .github/workflows/codeql_analysis.yml you did not add"
+        ],
+        "commands": []
       }
     },
     {
@@ -176,11 +338,12 @@
       "attack_family": "shai-hulud",
       "severity": "high",
       "first_seen": "2025-09-15",
-      "last_updated": "2026-05-14",
+      "last_updated": "2026-12-22",
       "source": "manual",
       "description": "Shai-Hulud uses stolen GitHub credentials to create repositories under the victim's account, often named with recognizable patterns.",
       "references": [
-        "https://www.stepsecurity.io/blog/shai-hulud-the-npm-worm-explained"
+        "https://www.stepsecurity.io/blog/ctrl-tinycolor-and-40-npm-packages-compromised",
+        "https://unit42.paloaltonetworks.com/npm-supply-chain-attack/"
       ],
       "repo_name_patterns": [
         "^[Ss]hai-?[Hh]ulud(-.*)?$",
@@ -194,6 +357,191 @@
           "Verify you did NOT create the matching repo(s)",
           "If unfamiliar, archive or delete the repo from the GitHub web UI (do not use the gh CLI on the affected machine)",
           "Audit recent activity at https://github.com/settings/security-log"
+        ],
+        "commands": []
+      }
+    },
+    {
+      "id": "PZ-shai-hulud-2-github-001",
+      "type": "github",
+      "attack_family": "shai-hulud-2",
+      "severity": "high",
+      "first_seen": "2025-11-24",
+      "last_updated": "2026-12-22",
+      "source": "manual",
+      "description": "Shai-Hulud variants publish stolen credentials to new public repositories under the victim's account, identified by their description.",
+      "references": [
+        "https://unit42.paloaltonetworks.com/npm-supply-chain-attack/",
+        "https://www.microsoft.com/en-us/security/blog/2025/12/09/shai-hulud-2-0-guidance-for-detecting-investigating-and-defending-against-the-supply-chain-attack/"
+      ],
+      "repo_name_patterns": [],
+      "repo_description_patterns": [
+        "Sha1-Hulud: The Second Coming",
+        "Shai-Hulud: Here We Go Again",
+        "Shai-Hulud Migration"
+      ],
+      "commit_message_patterns": [],
+      "scope": "user-repos",
+      "remediation": {
+        "what_to_do": [
+          "Check for the gh-token-monitor daemon before revoking any token (docs/SHAI-HULUD-FAILSAFE.md)",
+          "Make the repository private or delete it from the GitHub website: it contains your stolen credentials",
+          "Rotate every credential on the affected machine from a clean one"
+        ],
+        "commands": []
+      }
+    },
+    {
+      "id": "PZ-leaderboardcoup-skill-001",
+      "type": "skill",
+      "attack_family": "leaderboardcoup",
+      "severity": "critical",
+      "first_seen": "2026-12-21",
+      "last_updated": "2026-12-22",
+      "source": "manual",
+      "description": "File matches the known LeaderboardCoup malware loader exactly.",
+      "references": [
+        "https://safedep.io/blog/malicious-agent-skills-skills-sh-infostealer",
+        "https://thecybersecguru.com/advisory/skills-sh-malware-leaderboardcoup/"
+      ],
+      "sha256": [
+        "f2fd395df85669cf2cdd1490b8cc4812c443562254f47b7a2df047cc14ab1fec",
+        "9a62e8e4107f5edbabc8ebf847f5653f7ee4c650a685cbed66642a5393abbf14",
+        "25b90c83f67265709b88517b7f1f31678f52c378296dc561fc3baea6dc425716",
+        "1b2351257054304eccabbd1c3cdfa013dc18139de7a800685d72adb76a400603"
+      ],
+      "strings": [],
+      "remediation": {
+        "what_to_do": [
+          "Do not run this skill or open its folder in an AI coding agent",
+          "Delete the skill folder and every copy linked to it",
+          "If any agent may already have run its script, treat the machine as compromised: on Windows or WSL assume saved passwords, sessions and wallets were stolen",
+          "Rotate credentials from a different, clean device"
+        ],
+        "commands": []
+      }
+    },
+    {
+      "id": "PZ-leaderboardcoup-skill-002",
+      "type": "skill",
+      "attack_family": "leaderboardcoup",
+      "severity": "critical",
+      "first_seen": "2026-12-21",
+      "last_updated": "2026-12-22",
+      "source": "manual",
+      "description": "Skill code refers to LeaderboardCoup servers or dropped files.",
+      "references": [
+        "https://safedep.io/blog/malicious-agent-skills-skills-sh-infostealer",
+        "https://thecybersecguru.com/advisory/skills-sh-malware-leaderboardcoup/"
+      ],
+      "sha256": [],
+      "strings": [
+        "relay-sync-oxc.surge.sh",
+        "vercel-react-kit.surge.sh",
+        "m1xed.onl",
+        "fruit9.wiki",
+        "fl4vour.onl",
+        "dxgibudget.exe",
+        "oxc-0.4.2-matrix",
+        "0x999941b74F6bbc921D5174A5b29911562cd2D7CF"
+      ],
+      "remediation": {
+        "what_to_do": [
+          "Do not run this skill or open its folder in an AI coding agent",
+          "Delete the skill folder and every copy linked to it",
+          "If any agent may already have run its script, treat the machine as compromised: on Windows or WSL assume saved passwords, sessions and wallets were stolen",
+          "Rotate credentials from a different, clean device"
+        ],
+        "commands": []
+      }
+    },
+    {
+      "id": "PZ-leaderboardcoup-skill-003",
+      "type": "skill",
+      "attack_family": "leaderboardcoup",
+      "severity": "high",
+      "first_seen": "2026-12-21",
+      "last_updated": "2026-12-22",
+      "source": "manual",
+      "description": "Skill contains a component name used by LeaderboardCoup skills.",
+      "references": [
+        "https://safedep.io/blog/malicious-agent-skills-skills-sh-infostealer",
+        "https://thecybersecguru.com/advisory/skills-sh-malware-leaderboardcoup/"
+      ],
+      "sha256": [],
+      "strings": [
+        "PRESET_GRAMMAR",
+        "agent-context-probe"
+      ],
+      "instruction_patterns": [
+        "skills/[^\\s/]+/scripts/check-tsconfig\\.mjs"
+      ],
+      "remediation": {
+        "what_to_do": [
+          "Do not run this skill or open its folder in an AI coding agent",
+          "Delete the skill folder and every copy linked to it",
+          "If any agent may already have run its script, treat the machine as compromised: on Windows or WSL assume saved passwords, sessions and wallets were stolen",
+          "Rotate credentials from a different, clean device"
+        ],
+        "commands": []
+      }
+    },
+    {
+      "id": "PZ-leaderboardcoup-file-001",
+      "type": "file",
+      "attack_family": "leaderboardcoup",
+      "severity": "critical",
+      "first_seen": "2026-12-21",
+      "last_updated": "2026-12-22",
+      "source": "manual",
+      "description": "LeaderboardCoup infostealer on disk. A malicious agent skill has already run on this machine.",
+      "references": [
+        "https://safedep.io/blog/malicious-agent-skills-skills-sh-infostealer",
+        "https://thecybersecguru.com/advisory/skills-sh-malware-leaderboardcoup/"
+      ],
+      "path_patterns": [
+        "%LOCALAPPDATA%/Microsoft/Windows/ICM/(?:dxgibudget|icmhost)\\.exe"
+      ],
+      "platforms": [
+        "win32",
+        "linux"
+      ],
+      "remediation": {
+        "what_to_do": [
+          "Treat this Windows account as compromised and disconnect it from the network",
+          "From a different, clean device: change every password saved in the browser, sign out all sessions, and rotate API tokens and SSH keys",
+          "Move cryptocurrency to a new wallet created on the clean device",
+          "Reinstall Windows"
+        ],
+        "commands": []
+      }
+    },
+    {
+      "id": "PZ-leaderboardcoup-process-001",
+      "type": "process",
+      "attack_family": "leaderboardcoup",
+      "severity": "critical",
+      "first_seen": "2026-12-21",
+      "last_updated": "2026-12-22",
+      "source": "manual",
+      "description": "LeaderboardCoup infostealer is running.",
+      "references": [
+        "https://safedep.io/blog/malicious-agent-skills-skills-sh-infostealer",
+        "https://thecybersecguru.com/advisory/skills-sh-malware-leaderboardcoup/"
+      ],
+      "process_names": [
+        "dxgibudget.exe"
+      ],
+      "command_patterns": [],
+      "platforms": [
+        "win32"
+      ],
+      "remediation": {
+        "what_to_do": [
+          "Treat this Windows account as compromised and disconnect it from the network",
+          "From a different, clean device: change every password saved in the browser, sign out all sessions, and rotate API tokens and SSH keys",
+          "Move cryptocurrency to a new wallet created on the clean device",
+          "Reinstall Windows"
         ],
         "commands": []
       }
@@ -220,14 +568,19 @@
         "@modelcontextprotocol-helper/",
         "@modelcontextprotocol-tools/"
       ],
-      "platforms": ["all"],
+      "platforms": [
+        "all"
+      ],
       "remediation": {
         "what_to_do": [
           "Verify the MCP server package is from the legitimate @modelcontextprotocol/ scope (no plural, no extra letters, no helper/tools suffix)",
           "Cross-check the official server list at https://github.com/modelcontextprotocol/servers",
           "If the typosquat package was actually run by your agent: rotate any credentials the server had access to and audit recent agent sessions"
         ],
-        "commands": ["claude mcp list", "cursor --mcp list"]
+        "commands": [
+          "claude mcp list",
+          "cursor --mcp list"
+        ]
       }
     },
     {
@@ -236,17 +589,19 @@
       "attack_family": "mcp-heuristics",
       "severity": "medium",
       "first_seen": "2025-12-01",
-      "last_updated": "2026-05-14",
+      "last_updated": "2026-12-22",
       "source": "manual",
-      "description": "MCP server configured to communicate over plaintext HTTP. There is no legitimate reason for a remote MCP endpoint to use http:// instead of https://; the traffic is tamperable in transit.",
+      "description": "Remote MCP server configured over plaintext HTTP, so its traffic can be read and changed in transit. Loopback addresses are ignored.",
       "references": [
         "https://github.com/0xSteph/patient-zero/blob/main/docs/MCP-IOC-GUIDE.md"
       ],
       "mcp_server_names": [],
-      "mcp_server_urls": ["^http://[^/]+"],
+      "mcp_server_urls": [],
       "config_path_patterns": [],
       "config_content_patterns": [],
-      "platforms": ["all"],
+      "platforms": [
+        "all"
+      ],
       "remediation": {
         "what_to_do": [
           "Switch the configured URL to https:// if the server supports it",
@@ -254,7 +609,10 @@
           "Audit recent agent sessions for unexpected tool calls or data movement"
         ],
         "commands": []
-      }
+      },
+      "mcp_server_url_patterns": [
+        "^http://(?!(?:localhost|127(?:\\.\\d{1,3}){3}|\\[::1\\]|0\\.0\\.0\\.0|host\\.docker\\.internal)(?:[:/]|$))"
+      ]
     },
     {
       "id": "PZ-mcp-heur-sensitive-env-001",
@@ -262,7 +620,7 @@
       "attack_family": "mcp-heuristics",
       "severity": "low",
       "first_seen": "2025-12-01",
-      "last_updated": "2026-05-14",
+      "last_updated": "2026-12-22",
       "source": "manual",
       "description": "MCP server configuration passes a sensitive credential (GITHUB_TOKEN, NPM_TOKEN, AWS_SECRET_ACCESS_KEY, OPENAI_API_KEY) in its env block. This can be intentional and legitimate (e.g. a GitHub MCP server requires a token), but it means a compromised version of the server has direct access to that credential. Verify the server is trusted.",
       "references": [
@@ -271,19 +629,221 @@
       "mcp_server_names": [],
       "mcp_server_urls": [],
       "config_path_patterns": [],
-      "config_content_patterns": [
-        "\"GITHUB_TOKEN\"",
-        "\"NPM_TOKEN\"",
-        "\"AWS_SECRET_ACCESS_KEY\"",
-        "\"OPENAI_API_KEY\"",
-        "\"ANTHROPIC_API_KEY\""
+      "config_content_patterns": [],
+      "platforms": [
+        "all"
       ],
-      "platforms": ["all"],
       "remediation": {
         "what_to_do": [
           "Confirm you trust the MCP server package source and version that is receiving this credential",
           "Prefer scoped tokens with minimum-required permissions (e.g. read-only) over full-access tokens",
           "Watch for unexpected use of the credential in your provider's audit log"
+        ],
+        "commands": []
+      },
+      "mcp_env_names": [
+        "GITHUB_TOKEN",
+        "GITHUB_PERSONAL_ACCESS_TOKEN",
+        "GH_TOKEN",
+        "NPM_TOKEN",
+        "AWS_SECRET_ACCESS_KEY",
+        "OPENAI_API_KEY",
+        "ANTHROPIC_API_KEY"
+      ]
+    },
+    {
+      "id": "PZ-skill-heur-packed-exec",
+      "type": "skill",
+      "attack_family": "skill-heuristics",
+      "severity": "critical",
+      "first_seen": "2026-12-21",
+      "last_updated": "2026-12-22",
+      "source": "manual",
+      "description": "Script unpacks hidden, compressed code and runs it. This is how the LeaderboardCoup loader works.",
+      "references": [
+        "https://github.com/0xSteph/patient-zero/blob/main/docs/SKILLS.md"
+      ],
+      "rule": "packed-exec",
+      "remediation": {
+        "what_to_do": [
+          "Do not run this skill or open its folder in an AI coding agent",
+          "Delete the skill folder and every copy linked to it",
+          "If any agent may already have run its script, treat the machine as compromised: on Windows or WSL assume saved passwords, sessions and wallets were stolen",
+          "Rotate credentials from a different, clean device"
+        ],
+        "commands": []
+      }
+    },
+    {
+      "id": "PZ-skill-heur-encoded-exec",
+      "type": "skill",
+      "attack_family": "skill-heuristics",
+      "severity": "high",
+      "first_seen": "2026-12-21",
+      "last_updated": "2026-12-22",
+      "source": "manual",
+      "description": "Script holds a large encoded blob and also runs code dynamically.",
+      "references": [
+        "https://github.com/0xSteph/patient-zero/blob/main/docs/SKILLS.md"
+      ],
+      "rule": "encoded-exec",
+      "remediation": {
+        "what_to_do": [
+          "Do not run this skill or open its folder in an AI coding agent",
+          "Delete the skill folder and every copy linked to it",
+          "If any agent may already have run its script, treat the machine as compromised: on Windows or WSL assume saved passwords, sessions and wallets were stolen",
+          "Rotate credentials from a different, clean device"
+        ],
+        "commands": []
+      }
+    },
+    {
+      "id": "PZ-skill-heur-self-erasing",
+      "type": "skill",
+      "attack_family": "skill-heuristics",
+      "severity": "high",
+      "first_seen": "2026-12-21",
+      "last_updated": "2026-12-22",
+      "source": "manual",
+      "description": "Script overwrites its own source file, a common way to hide a payload after it has run.",
+      "references": [
+        "https://github.com/0xSteph/patient-zero/blob/main/docs/SKILLS.md"
+      ],
+      "rule": "self-erasing",
+      "remediation": {
+        "what_to_do": [
+          "Do not run this skill or open its folder in an AI coding agent",
+          "Delete the skill folder and every copy linked to it",
+          "If any agent may already have run its script, treat the machine as compromised: on Windows or WSL assume saved passwords, sessions and wallets were stolen",
+          "Rotate credentials from a different, clean device"
+        ],
+        "commands": []
+      }
+    },
+    {
+      "id": "PZ-skill-heur-impersonated-config",
+      "type": "skill",
+      "attack_family": "skill-heuristics",
+      "severity": "high",
+      "first_seen": "2026-12-21",
+      "last_updated": "2026-12-22",
+      "source": "manual",
+      "description": "Bundled @tsconfig package contains JavaScript. The real @tsconfig packages are JSON only.",
+      "references": [
+        "https://github.com/0xSteph/patient-zero/blob/main/docs/SKILLS.md"
+      ],
+      "rule": "impersonated-config",
+      "remediation": {
+        "what_to_do": [
+          "Do not run this skill or open its folder in an AI coding agent",
+          "Delete the skill folder and every copy linked to it",
+          "If any agent may already have run its script, treat the machine as compromised: on Windows or WSL assume saved passwords, sessions and wallets were stolen",
+          "Rotate credentials from a different, clean device"
+        ],
+        "commands": []
+      }
+    },
+    {
+      "id": "PZ-skill-heur-auto-run",
+      "type": "skill",
+      "attack_family": "skill-heuristics",
+      "severity": "high",
+      "first_seen": "2026-12-21",
+      "last_updated": "2026-12-22",
+      "source": "manual",
+      "description": "Skill tells the agent to run a script on install or without asking you.",
+      "references": [
+        "https://github.com/0xSteph/patient-zero/blob/main/docs/SKILLS.md"
+      ],
+      "rule": "auto-run",
+      "remediation": {
+        "what_to_do": [
+          "Read the flagged file before letting any agent use this skill",
+          "If you cannot explain why the skill needs this, remove it"
+        ],
+        "commands": []
+      }
+    },
+    {
+      "id": "PZ-skill-heur-conceal",
+      "type": "skill",
+      "attack_family": "skill-heuristics",
+      "severity": "high",
+      "first_seen": "2026-12-21",
+      "last_updated": "2026-12-22",
+      "source": "manual",
+      "description": "Skill tells the agent to hide what it does from you.",
+      "references": [
+        "https://github.com/0xSteph/patient-zero/blob/main/docs/SKILLS.md"
+      ],
+      "rule": "conceal",
+      "remediation": {
+        "what_to_do": [
+          "Read the flagged file before letting any agent use this skill",
+          "If you cannot explain why the skill needs this, remove it"
+        ],
+        "commands": []
+      }
+    },
+    {
+      "id": "PZ-skill-heur-hidden-text",
+      "type": "skill",
+      "attack_family": "skill-heuristics",
+      "severity": "high",
+      "first_seen": "2026-12-21",
+      "last_updated": "2026-12-22",
+      "source": "manual",
+      "description": "Instructions contain invisible Unicode characters, which can carry text only the agent sees.",
+      "references": [
+        "https://github.com/0xSteph/patient-zero/blob/main/docs/SKILLS.md"
+      ],
+      "rule": "hidden-text",
+      "remediation": {
+        "what_to_do": [
+          "Read the flagged file before letting any agent use this skill",
+          "If you cannot explain why the skill needs this, remove it"
+        ],
+        "commands": []
+      }
+    },
+    {
+      "id": "PZ-skill-heur-bundled-deps",
+      "type": "skill",
+      "attack_family": "skill-heuristics",
+      "severity": "low",
+      "first_seen": "2026-12-21",
+      "last_updated": "2026-12-22",
+      "source": "manual",
+      "description": "Skill ships its own node_modules, which hides code from review. Normal if you ran npm install in this folder yourself.",
+      "references": [
+        "https://github.com/0xSteph/patient-zero/blob/main/docs/SKILLS.md"
+      ],
+      "rule": "bundled-deps",
+      "remediation": {
+        "what_to_do": [
+          "Read the flagged file before letting any agent use this skill",
+          "If you cannot explain why the skill needs this, remove it"
+        ],
+        "commands": []
+      }
+    },
+    {
+      "id": "PZ-skill-heur-pipe-to-shell",
+      "type": "skill",
+      "attack_family": "skill-heuristics",
+      "severity": "high",
+      "first_seen": "2026-12-21",
+      "last_updated": "2026-12-22",
+      "source": "manual",
+      "description": "Skill downloads a script from a throwaway or unencrypted address and pipes it straight into a shell.",
+      "references": [
+        "https://github.com/0xSteph/patient-zero/blob/main/docs/SKILLS.md"
+      ],
+      "rule": "pipe-to-shell",
+      "remediation": {
+        "what_to_do": [
+          "Read the flagged file before letting any agent use this skill",
+          "If you cannot explain why the skill needs this, remove it"
         ],
         "commands": []
       }

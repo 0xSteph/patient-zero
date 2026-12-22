@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
+import { fetchCampaigns } from '../aggregator/sources/campaigns.js';
 import { fetchManual } from '../aggregator/sources/manual.js';
 import { merge } from '../aggregator/normalize.js';
 import { validate } from '../aggregator/validate.js';
@@ -57,7 +58,7 @@ test('merge dedupes indicators by id', () => {
 });
 
 test('validate accepts a well-formed document', async () => {
-  const sources = await Promise.all([fetchManual()]);
+  const sources = await Promise.all([fetchManual(), fetchCampaigns()]);
   const merged = merge(sources);
   const doc = {
     schema_version: '1.0',

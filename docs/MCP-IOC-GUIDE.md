@@ -2,18 +2,11 @@
 
 MCP (Model Context Protocol) servers are a fresh attack surface as of 2025–2026. Each MCP server is essentially an installable package — typically published to npm or PyPI — that an AI agent (Claude Desktop, Claude Code, Cursor, Cline, Continue, etc.) executes on your behalf with permission to call its tools. Compromising an MCP server gives an attacker direct, agent-mediated access to your filesystem, terminal, browser, or whatever capability that server advertises.
 
-patient-zero is the only free, no-execution scanner targeting this layer today. Snyk's `agent-scan` is the only mainstream alternative; it requires a token *and executes* the servers it scans, which is its own risk surface. We don't execute anything — we match config files against a normalized IoC database.
+patient-zero reads your MCP config files and compares them with a public indicator list. It never starts the servers.
 
 ## What patient-zero scans
 
-`src/scanners/mcp.js` reads:
-
-- `~/Library/Application Support/Claude/claude_desktop_config.json` (Claude Desktop, macOS)
-- `~/.config/Claude/claude_desktop_config.json` (Claude Desktop, Linux)
-- `~/.claude.json`, `~/.claude/mcp.json`, `~/.claude/settings.json` (Claude Code)
-- `~/.cursor/mcp.json` (Cursor)
-- `~/.config/cline/mcp_settings.json` (Cline)
-- `~/Library/Application Support/cline/mcp_settings.json` (Cline, macOS)
+`src/scanners/mcp.js` reads the user-level configs of Claude Desktop, Claude Code (including per-project servers in `~/.claude.json`), Cursor, VS Code, Cline, Windsurf, Codex and Gemini, plus `.mcp.json`, `.cursor/mcp.json`, `.vscode/mcp.json` and `.codex/config.toml` in the scanned project.
 
 For each, it extracts the configured MCP server entries (name, command, args, url) and matches against IoC indicators of `type: "mcp"`. See [`docs/IOC-SCHEMA.md`](IOC-SCHEMA.md) for the per-field contract.
 
@@ -38,7 +31,7 @@ These are the categories most commonly seen in MCP supply-chain attacks across n
 
 ### 2. Non-HTTPS MCP server URL in remote-server config
 
-A `"url": "http://..."` (not `https://`) in an MCP server config means traffic is unencrypted and tamperable. There is no legitimate reason for an MCP server to use plaintext HTTP. Treat any such config as suspicious.
+A `"url": "http://..."` (not `https://`) in an MCP server config means traffic is unencrypted and tamperable. Servers on your own machine (`localhost`, `127.0.0.1`) are fine and are not flagged.
 
 ### 3. Sensitive credentials in MCP server `env` block
 
@@ -59,9 +52,10 @@ Less obviously malicious, but legacy versions of even legitimate servers often h
    - A new `attack_families[<key>]` if your finding represents a named incident.
    - One or more indicators of `type: "mcp"`.
 3. Make sure each indicator has:
-   - `mcp_server_names` (regex matched against the entry's name key)
-   - `mcp_server_urls` (regex matched against `url`)
-   - `config_content_patterns` (regex matched against the full config file content)
+   - `mcp_server_names` (exact name)
+   - `mcp_server_urls` (exact URL) or `mcp_server_url_patterns` (regex)
+   - `mcp_env_names` (names of environment variables passed to the server)
+   - `config_content_patterns` (regex matched against name, command, args and url)
    - At least one of the above filled. Otherwise it can't match anything.
 4. Open the PR with title `add MCP IoCs for <attack-family-name>`.
 

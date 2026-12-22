@@ -37,7 +37,7 @@ jobs:
         continue-on-error: true
         run: |
           set +e
-          node bin/cli.js scan --offline --no-github --json --sarif patient-zero.sarif > patient-zero.json
+          node bin/cli.js scan --no-user --no-github --json --sarif patient-zero.sarif > patient-zero.json
           echo "exit-code=$?" >> "$GITHUB_OUTPUT"
 
       - name: Upload SARIF to GitHub Security tab
@@ -62,6 +62,7 @@ jobs:
           node -e "
             const order = { critical:0, high:1, medium:2, low:3, info:4 };
             const d = JSON.parse(require('fs').readFileSync('patient-zero.json','utf8'));
+            if (d.errors.length > 0) { console.error('dogfood incomplete: ' + d.errors.join('; ')); process.exit(1); }
             const hit = (d.findings ?? []).filter(f => (order[f.severity] ?? 99) <= 2);
             if (hit.length > 0) { console.error('dogfood failed: ' + hit.length + ' finding(s) ≥ medium'); process.exit(1); }
             console.log('dogfood passed: 0 findings ≥ medium');

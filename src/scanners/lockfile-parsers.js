@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { parse as parseYaml } from 'yaml';
 import { parse as parseToml } from 'smol-toml';
+import { parseJsonc } from '../jsonc.js';
 
 /**
  * Each parser reads a lockfile and returns an array of { name, version, ecosystem }.
@@ -30,15 +31,12 @@ export async function parsePackageLock(filePath) {
   return dedupe(out);
 }
 
+/** "node_modules/a/node_modules/@s/b" and "packages/x/node_modules/b" both name the LAST package. */
 function extractNameFromNodeModulesPath(p) {
-  if (!p.startsWith('node_modules/')) return null;
-  const rest = p.slice('node_modules/'.length);
-  if (rest.startsWith('@')) {
-    const slash2 = rest.indexOf('/', rest.indexOf('/') + 1);
-    return slash2 > 0 ? rest.slice(0, slash2).split('/node_modules/')[0] : rest;
-  }
-  const slash = rest.indexOf('/');
-  return slash > 0 ? rest.slice(0, slash).split('/node_modules/')[0] : rest;
+  const marker = 'node_modules/';
+  const at = p.lastIndexOf(marker);
+  if (at === -1) return null; // workspace folder, not an installed package
+  return p.slice(at + marker.length) || null;
 }
 
 function walkV5Tree(deps, out) {
@@ -98,9 +96,8 @@ export async function parseYarnLock(filePath) {
     if (!headerLine || headerLine.startsWith('#')) continue;
     if (!headerLine.endsWith(':')) continue;
 
-    const versionLine = lines.find((l) => /^\s*version\s+/.test(l));
-    if (!versionLine) continue;
-    const m = versionLine.match(/version\s+"?([^"\s]+)"?/);
+    // Classic: `version "1.2.3"`. Berry: `version: 1.2.3`.
+    const m = block.match(/^\s*version:?\s+"?([^"\s]+)"?/m);
     if (!m) continue;
     const version = m[1];
 
@@ -121,9 +118,11 @@ export async function parseYarnLock(filePath) {
 function extractNameFromYarnSpec(spec) {
   // spec like: "react@^17.0.0" or "@scope/pkg@^1.0.0" or "react@npm:^17.0.0"
   // Find the @ that splits name from range. For scoped pkgs, name itself starts with @.
-  const at = spec.lastIndexOf('@');
+  const at = spec.indexOf('@', 1);
   if (at <= 0) return null;
-  return spec.slice(0, at);
+  // Aliases: "nice-name@npm:real-package@^1.0.0" installs real-package.
+  const alias = spec.slice(at + 1).match(/^npm:(@?[^@]+)@/);
+  return alias ? alias[1] : spec.slice(0, at);
 }
 
 export async function parseRequirementsTxt(filePath) {
@@ -154,6 +153,17 @@ export async function parsePoetryLock(filePath) {
   return dedupe(out);
 }
 
+export async function parseBunLock(filePath) {
+  const doc = parseJsonc(await readFile(filePath, 'utf8'));
+  const out = [];
+  for (const entry of Object.values(doc?.packages ?? {})) {
+    const spec = Array.isArray(entry) ? entry[0] : null;
+    const at = typeof spec === 'string' ? spec.lastIndexOf('@') : -1;
+    if (at > 0) out.push({ name: spec.slice(0, at), version: spec.slice(at + 1), ecosystem: 'npm' });
+  }
+  return dedupe(out);
+}
+
 function dedupe(entries) {
   const seen = new Set();
   return entries.filter((e) => {
@@ -166,8 +176,11 @@ function dedupe(entries) {
 
 export const LOCKFILE_PARSERS = {
   'package-lock.json': parsePackageLock,
+  'npm-shrinkwrap.json': parsePackageLock,
+  'bun.lock': parseBunLock,
   'pnpm-lock.yaml': parsePnpmLock,
   'yarn.lock': parseYarnLock,
   'requirements.txt': parseRequirementsTxt,
   'poetry.lock': parsePoetryLock,
+  'uv.lock': parsePoetryLock, // same [[package]] shape
 };

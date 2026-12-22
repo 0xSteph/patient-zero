@@ -1,5 +1,5 @@
 # Test fixture
-evil-pkg==2.3.4
+evil-p0-fixture-pkg==2.3.4
 requests==2.28.0
 flask==2.0.0
 # Range pin — should not be picked up by our exact-match parser

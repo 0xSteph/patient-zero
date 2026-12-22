@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { writeFile, readFile } from 'node:fs/promises';
+import { readFile, stat, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { Command } from 'commander';
@@ -15,6 +15,10 @@ import { scan as scanMcp } from '../src/scanners/mcp.js';
 import { scan as scanLocalFiles } from '../src/scanners/local-files.js';
 import { scan as scanProcesses } from '../src/scanners/processes.js';
 import { scan as scanGithub } from '../src/scanners/github.js';
+import { scan as scanSkills } from '../src/scanners/skills.js';
+import { fetchSource } from '../src/skill-source.js';
+import { evaluate, isRelevant } from '../src/guard.js';
+import { installGuard, removeGuard } from '../src/guard-installer.js';
 import { runInterceptor } from '../src/install-interceptor.js';
 import { installHook, removeHook, detectHookSystem } from '../src/hook-installer.js';
 
@@ -28,10 +32,13 @@ const EXIT_CLEAN = 0;
 const EXIT_FINDING = 1;
 const EXIT_ERROR = 2;
 
+const PROJECT_MCP_CONFIGS = ['.mcp.json', '.cursor/mcp.json', '.vscode/mcp.json', '.codex/config.toml'];
+const GUARD_DEADLINE_MS = 150_000;
+
 const program = new Command();
 program
   .name('patient-zero')
-  .description('Scans Node, Python, and AI-agent configs for supply-chain attack IoCs.')
+  .description('Finds malicious packages, AI agent skills and MCP servers, and blocks them before they run.')
   .version(VERSION, '-v, --version');
 
 // Default "scan" command — invoked when no subcommand specified.
@@ -43,7 +50,8 @@ program
   .option('--ecosystem <name>', 'restrict to one ecosystem: npm|pypi')
   .option('--no-github', 'skip GitHub account scan (default off if non-TTY)')
   .option('--github', 'force-enable GitHub account scan')
-  .option('--offline', 'use bundled IoC snapshot; never reach the network')
+  .option('--offline', 'never reach the network: named campaigns only, no live OSV.dev lookup')
+  .option('--no-user', 'check only --dir, not this machine\'s processes, home folder or user-level skills')
   .option('--json', 'emit JSON output instead of pretty terminal')
   .option('--report <file>', 'also write a markdown report to <file>')
   .option('--sarif <file>', 'also write a SARIF v2.1.0 file (for GitHub Security tab)')
@@ -55,10 +63,27 @@ program
   .command('install <pkg...>')
   .description('Resolve a proposed install, scan it against IoCs, block on hit')
   .option('--pm <name>', 'force package manager: npm|pnpm|yarn (default: detect from lockfile)')
-  .option('--offline', 'use bundled IoC snapshot; never reach the network')
+  .option('--offline', 'never reach OSV.dev: check named campaigns only')
   .option('--json', 'emit JSON output')
   .option('--debug', 'verbose error output')
   .action(runInstall);
+
+program
+  .command('check-skill <source>')
+  .description('Check an agent skill before you install it (owner/repo, URL or folder)')
+  .option('--offline', 'use the bundled IoC database')
+  .option('--json', 'emit JSON output')
+  .action(runCheckSkill);
+
+program
+  .command('install-guard')
+  .description('Make Claude Code check skills before installing or running them')
+  .option('--project', 'add to this project\'s .claude/settings.json instead of your user settings')
+  .option('--remove', 'remove the guard')
+  .action(runInstallGuard);
+
+// Called by the Claude Code hook; not meant to be typed.
+program.command('guard', { hidden: true }).action(runGuard);
 
 // install-hook subcommand: wire patient-zero into the project's pre-commit pipeline.
 program
@@ -111,38 +136,28 @@ async function runScanImpl(opts) {
   else runGithub = false; // default off
 
   const scanSpinner = useSpinners ? ora({ text: 'Scanning…', color: 'cyan' }).start() : null;
-  const [rLockfiles, rMcp, rLocalFiles, rProcesses, rGithub] = await Promise.all([
-    scanLockfiles(iocs, { root: opts.dir, depth: parseInt(opts.depth, 10), ecosystem: opts.ecosystem }),
-    scanMcp(iocs),
-    scanLocalFiles(iocs),
-    scanProcesses(iocs),
+  const root = path.resolve(opts.dir);
+  const depth = Number.parseInt(opts.depth, 10);
+  if (!Number.isInteger(depth) || depth < 0) throw new Error(`--depth must be a whole number, got "${opts.depth}"`);
+  if (!(await stat(root).catch(() => null))?.isDirectory()) throw new Error(`${root} is not a folder`);
+  const nothing = { findings: [], scanned: {}, errors: [] };
+  const results = await Promise.all([
+    scanLockfiles(iocs, { root, depth, ecosystem: opts.ecosystem, osv: !opts.offline }),
+    scanSkills(iocs, { root, depth, home: opts.user ? undefined : null }),
+    scanMcp(iocs, opts.user ? { root } : { configPaths: PROJECT_MCP_CONFIGS.map((p) => path.join(root, p)) }),
+    scanLocalFiles(iocs, opts.user ? { root } : { root, home: root, localAppData: [] }),
+    opts.user ? scanProcesses(iocs) : nothing,
     scanGithub(iocs, { enabled: runGithub }),
   ]);
+  const rGithub = results[5];
   scanSpinner?.succeed('Scan complete');
 
-  const allFindings = [
-    ...rLockfiles.findings,
-    ...rMcp.findings,
-    ...rLocalFiles.findings,
-    ...rProcesses.findings,
-    ...rGithub.findings,
-  ];
-  const allErrors = [
-    ...rLockfiles.errors,
-    ...rMcp.errors,
-    ...rLocalFiles.errors,
-    ...rProcesses.errors,
-    ...rGithub.errors,
-  ];
-  const scanned = {
-    ...rLockfiles.scanned,
-    ...rMcp.scanned,
-    ...rLocalFiles.scanned,
-    ...rProcesses.scanned,
-    ...rGithub.scanned,
-  };
+  const allFindings = results.flatMap((r) => r.findings).map((f) => withFamilyRemediation(f, iocs));
+  const allErrors = results.flatMap((r) => r.errors);
+  const scanned = Object.assign({}, ...results.map((r) => r.scanned));
   const skipped = [];
-  if (rGithub.skipped) skipped.push(`github (${rGithub.skipped})`);
+  if (rGithub.skipped) skipped.push('GitHub account, add --github');
+  if (opts.offline) skipped.push('live OSV.dev lookup, offline');
 
   const durationMs = Number(process.hrtime.bigint() - start) / 1_000_000;
   const reportArgs = { iocs, findings: allFindings, scanned, errors: allErrors, skipped, durationMs, iocSource, iocAgeMs };
@@ -198,6 +213,7 @@ async function runInstallImpl(pkgs, opts) {
     pkgs,
     iocs,
     pm: opts.pm,
+    osv: !opts.offline,
     onProgress: (event, data) => {
       if (event === 'detect') resolveSpinner && (resolveSpinner.text = `Resolving install (${data.pm})…`);
       if (event === 'resolved') resolveSpinner?.succeed(`Resolved ${data.count} packages`);
@@ -207,6 +223,7 @@ async function runInstallImpl(pkgs, opts) {
     },
   });
 
+  result.findings = result.findings.map((f) => withFamilyRemediation(f, iocs));
   if (result.error) {
     resolveSpinner?.fail(result.error);
     process.stderr.write(pc.red(`patient-zero install: ${result.error}\n`));
@@ -250,6 +267,97 @@ async function runInstallImpl(pkgs, opts) {
   }
 
   process.exit(result.exitCode);
+}
+
+/** Campaign packages share one set of steps, kept on the attack family. */
+function withFamilyRemediation(finding, iocs) {
+  if (finding.indicator.remediation) return finding;
+  const remediation = iocs.attack_families?.[finding.indicator.attack_family]?.remediation;
+  return remediation ? { ...finding, indicator: { ...finding.indicator, remediation } } : finding;
+}
+
+// ---------- check-skill ----------
+
+async function runCheckSkill(source, opts) {
+  let fetched;
+  let code = EXIT_ERROR;
+  try {
+    const start = Date.now();
+    const { iocs, source: iocSource, ageMs: iocAgeMs } = await loadIocs({ offline: Boolean(opts.offline) });
+    fetched = await fetchSource(source);
+    const result = await scanSkills(iocs, { root: fetched.dir, home: null, depth: 12, strict: true });
+    if (result.scanned.skills_found === 0) throw new Error(`no skills found in ${source}`);
+    // Report paths inside the source, not the temporary download folder.
+    const findings = result.findings.map((f) => ({
+      ...f,
+      artifact: { ...f.artifact, path: path.relative(fetched.dir, f.artifact.path) || f.artifact.file },
+    }));
+    const report = { iocs, findings, scanned: result.scanned, errors: result.errors, skipped: [], durationMs: Date.now() - start, iocSource, iocAgeMs };
+    if (opts.json) {
+      process.stdout.write(renderJson(report) + '\n');
+    } else {
+      process.stdout.write(renderTerminal(report));
+      if (fetched.revision) process.stdout.write(pc.dim(`Checked commit ${fetched.revision}. Later commits are not covered.\n\n`));
+    }
+    if (findings.some((f) => severityRank(f.indicator.severity) <= severityRank('medium'))) code = EXIT_FINDING;
+    else code = result.errors.length > 0 ? EXIT_ERROR : EXIT_CLEAN;
+  } catch (err) {
+    process.stderr.write(pc.red(`patient-zero check-skill: ${err.message}\n`));
+  } finally {
+    await fetched?.cleanup();
+  }
+  process.exitCode = code;
+}
+
+// ---------- guard ----------
+
+async function runInstallGuard(opts) {
+  try {
+    if (opts.remove) {
+      const { removed, path: file } = await removeGuard({ project: opts.project });
+      process.stdout.write(removed ? pc.green(`✅  Guard removed from ${file}\n`) : pc.dim(`No guard found in ${file}\n`));
+      return;
+    }
+    const { action, path: file } = await installGuard({ project: opts.project, cliPath: fileURLToPath(import.meta.url) });
+    process.stdout.write(pc.green(`✅  Guard ${action} in ${file}\n`));
+    process.stdout.write(pc.dim('     Claude Code now checks skills before installing or running them. Restart open sessions.\n'));
+    process.stdout.write(pc.dim('     To remove: patient-zero install-guard --remove\n'));
+  } catch (err) {
+    process.stderr.write(pc.red(`patient-zero install-guard: ${err.message}\n`));
+    process.exitCode = EXIT_ERROR;
+  }
+}
+
+/** Claude Code hook contract: exit 2 blocks the tool call and shows stderr to the agent. */
+async function runGuard() {
+  let event;
+  try {
+    const chunks = [];
+    for await (const chunk of process.stdin) chunks.push(chunk);
+    event = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+  } catch {
+    process.exit(EXIT_CLEAN); // not a hook call
+  }
+  if (!isRelevant(event)) process.exit(EXIT_CLEAN);
+
+  // Claude Code lets the call through if a hook times out, so decide before it does.
+  const deadline = setTimeout(() => {
+    process.stderr.write('patient-zero ran out of time checking this skill, so it was stopped. Tell the user.\n');
+    process.exit(2);
+  }, GUARD_DEADLINE_MS);
+  try {
+    const { iocs } = await loadIocs();
+    const verdict = await evaluate(event, iocs);
+    clearTimeout(deadline);
+    if (verdict.block) {
+      process.stderr.write(`${verdict.reason}\n`);
+      process.exit(2);
+    }
+    process.exit(EXIT_CLEAN);
+  } catch (err) {
+    process.stderr.write(`patient-zero could not check this skill (${err.message}), so it was stopped. Tell the user.\n`);
+    process.exit(2);
+  }
 }
 
 function severityRank(s) {

@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 
 const FETCH_URL = 'https://raw.githubusercontent.com/0xSteph/patient-zero/main/data/iocs.json';
 const ONE_HOUR_MS = 60 * 60 * 1000;
+const FETCH_TIMEOUT_MS = 10_000;
 const SUPPORTED_SCHEMA_MAJOR = 1;
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -48,7 +49,7 @@ export async function loadIocs(options = {}) {
       try {
         const cached = JSON.parse(await readFile(cachePath, 'utf8'));
         verifySchema(cached);
-        return { iocs: cached, source: 'cache-fresh', ageMs };
+        if (!(await olderThanBundled(cached))) return { iocs: cached, source: 'cache-fresh', ageMs };
       } catch {
         // cache corrupt — fall through to fetch
       }
@@ -57,12 +58,17 @@ export async function loadIocs(options = {}) {
 
   // Try network
   try {
-    const resp = await fetchFn(fetchUrl);
+    const resp = await fetchFn(fetchUrl, { signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
     if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
     const data = await resp.json();
     verifySchema(data);
-    await mkdir(cacheDir, { recursive: true });
-    await writeFile(cachePath, JSON.stringify(data), 'utf8');
+    if (await olderThanBundled(data)) throw new Error('fetched database is older than the bundled one');
+    try {
+      await mkdir(cacheDir, { recursive: true });
+      await writeFile(cachePath, JSON.stringify(data), 'utf8');
+    } catch {
+      // read-only home directory: carry on uncached
+    }
     return { iocs: data, source: 'fetched', ageMs: 0 };
   } catch (fetchErr) {
     // Stale cache fallback
@@ -70,7 +76,9 @@ export async function loadIocs(options = {}) {
       try {
         const cached = JSON.parse(await readFile(cachePath, 'utf8'));
         verifySchema(cached);
-        return { iocs: cached, source: 'cache-stale', ageMs: Date.now() - cacheStat.mtimeMs };
+        if (!(await olderThanBundled(cached))) {
+          return { iocs: cached, source: 'cache-stale', ageMs: Date.now() - cacheStat.mtimeMs };
+        }
       } catch {
         // fall through
       }
@@ -79,6 +87,11 @@ export async function loadIocs(options = {}) {
     const iocs = await loadBundled();
     return { iocs, source: 'bundled', ageMs: 0 };
   }
+}
+
+/** Right after an upgrade the cache can still hold the previous release's database, missing newer checks. */
+async function olderThanBundled(doc) {
+  return Date.parse(doc.generated_at ?? 0) < Date.parse((await loadBundled()).generated_at);
 }
 
 async function loadBundled() {

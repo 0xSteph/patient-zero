@@ -46,27 +46,34 @@ export async function resolveInstallTree({ pm, pkgs, cwd, execFn = execFileAsync
   throw new Error(`unsupported package manager: ${pm}`);
 }
 
+/**
+ * npm and pnpm are .cmd shims on Windows, which Node only runs through a shell.
+ * Quote each argument and refuse the characters cmd.exe would still interpret.
+ */
+export function packageManagerCommand(pm, args, plat = process.platform) {
+  if (plat !== 'win32') return { file: pm, args, options: {} };
+  const bad = args.find((a) => /["%\r\n]/.test(a));
+  if (bad !== undefined) throw new Error(`unsupported character in argument: ${bad}`);
+  return { file: pm, args: args.map((a) => `"${a}"`), options: { shell: true } };
+}
+
 async function resolveViaTempDir(pm, pkgs, cwd, execFn) {
+  const run = (args, dir) => {
+    const cmd = packageManagerCommand(pm, args);
+    return execFn(cmd.file, cmd.args, { cwd: dir, maxBuffer: 32 * 1024 * 1024, ...cmd.options });
+  };
   const dir = await mkdtemp(path.join(tmpdir(), 'p0-resolve-'));
   try {
     await stageManifest(dir, cwd, pm);
 
     if (pm === 'npm') {
-      await execFn(
-        'npm',
-        ['install', '--package-lock-only', '--ignore-scripts', ...pkgs],
-        { cwd: dir, maxBuffer: 32 * 1024 * 1024 },
-      );
-      return parsePackageLock(path.join(dir, 'package-lock.json'));
+      await run(['install', '--package-lock-only', '--ignore-scripts', ...pkgs], dir);
+      return await parsePackageLock(path.join(dir, 'package-lock.json'));
     }
 
     if (pm === 'pnpm') {
-      await execFn(
-        'pnpm',
-        ['add', '--lockfile-only', '--ignore-scripts', '--reporter=silent', ...pkgs],
-        { cwd: dir, maxBuffer: 32 * 1024 * 1024 },
-      );
-      return parsePnpmLock(path.join(dir, 'pnpm-lock.yaml'));
+      await run(['add', '--lockfile-only', '--ignore-scripts', '--reporter=silent', ...pkgs], dir);
+      return await parsePnpmLock(path.join(dir, 'pnpm-lock.yaml'));
     }
 
     throw new Error(`unsupported package manager in resolveViaTempDir: ${pm}`);

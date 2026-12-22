@@ -51,18 +51,16 @@ export function renderMarkdown(args) {
     lines.push('');
     lines.push(`**${[...families].join(', ')}** has a known destructive failsafe.`);
     lines.push('');
-    lines.push('**Do NOT revoke npm or GitHub tokens until the host is isolated.**');
-    lines.push('Read [`docs/SHAI-HULUD-FAILSAFE.md`](docs/SHAI-HULUD-FAILSAFE.md) before any defensive action.');
+    for (const w of new Set(failsafeFindings.map((f) => iocs.attack_families[f.indicator.attack_family].failsafe_warning).filter(Boolean))) {
+      lines.push(`**${w}**`);
+      lines.push('');
+    }
+    lines.push('Read [SHAI-HULUD-FAILSAFE.md](https://github.com/0xSteph/patient-zero/blob/main/docs/SHAI-HULUD-FAILSAFE.md) before any defensive action.');
     lines.push('');
   }
 
   if (findings.length === 0) {
-    lines.push('## ✅ No known IoCs matched');
-    lines.push('');
-    lines.push(
-      'patient-zero scanned this machine against every indicator in the database and found nothing. ' +
-        'This means: at the time of scan, no known supply-chain attack family had a positive match here.',
-    );
+    lines.push(errors?.length ? '## ⚠️ Nothing found, but the scan is incomplete' : '## ✅ Nothing malicious found');
     lines.push('');
   } else {
     lines.push('## Findings');
@@ -70,7 +68,7 @@ export function renderMarkdown(args) {
     const byFamily = groupByFamily(findings);
     for (const [familyKey, group] of byFamily) {
       const fam = iocs.attack_families?.[familyKey];
-      lines.push(`### ${fam?.display_name ?? familyKey}`);
+      lines.push(`### ${fam?.display_name ?? group[0].indicator.attack_family_display ?? familyKey}`);
       if (fam?.primary_external_source) {
         lines.push('');
         lines.push(`Source: [${fam.primary_external_source.name}](${fam.primary_external_source.url})`);
@@ -91,6 +89,8 @@ export function renderMarkdown(args) {
   lines.push('| Scanner | Counted |');
   lines.push('|---|---|');
   if (scanned.lockfiles_found != null) lines.push(`| Lockfiles | ${scanned.lockfiles_found} |`);
+  if (scanned.packages_checked != null) lines.push(`| Packages | ${scanned.packages_checked}${scanned.packages_checked_osv ? ' (live OSV.dev)' : ''} |`);
+  if (scanned.skills_found != null) lines.push(`| Agent skills | ${scanned.skills_found} |`);
   if (scanned.configs_found != null) lines.push(`| MCP configs | ${scanned.configs_found} |`);
   if (scanned.paths_checked != null) lines.push(`| Local paths | ${scanned.paths_checked} |`);
   if (scanned.processes_checked != null) lines.push(`| Processes | ${scanned.processes_checked} |`);
@@ -137,7 +137,7 @@ function renderFindingMd(finding) {
 }
 
 function labelForType(t) {
-  return { package: 'Package', file: 'File', process: 'Process', github: 'Repo', network: 'Network', mcp: 'MCP server' }[t] ?? 'Artifact';
+  return { package: 'Package', file: 'File', process: 'Process', github: 'Repo', network: 'Network', mcp: 'MCP server', skill: 'Skill' }[t] ?? 'Artifact';
 }
 
 function describeArtifact(finding) {
@@ -153,6 +153,8 @@ function describeArtifact(finding) {
       return `\`${a.repo}\` (${(a.reasons ?? []).join(', ')})`;
     case 'mcp':
       return `\`${a.server}\` in \`${a.config}\`${a.url ? ` (url: \`${a.url}\`)` : ''}`;
+    case 'skill':
+      return `\`${a.path.replace(/[\x00-\x1f`]/g, '?')}${a.line ? `:${a.line}` : ''}\`${a.evidence ? ` (matched: \`${a.evidence.replace(/`/g, "'")}\`)` : ''}`;
     default:
       return '`' + JSON.stringify(a) + '`';
   }

@@ -1,39 +1,43 @@
 import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
+import { parse as parseToml } from 'smol-toml';
+import { parseJsonc } from '../jsonc.js';
 
-/**
- * Known AI-agent MCP config locations across tools and platforms.
- * Each entry is a candidate absolute path (after ~ expansion).
- */
-function defaultConfigPaths() {
-  const home = homedir();
+/** MCP config locations: per-user for each tool, then per-project under `root`. */
+export function defaultConfigPaths({ home = homedir(), root, env = process.env } = {}) {
+  const appSupport = path.join(home, 'Library/Application Support');
+  const appData = env.APPDATA ?? path.join(home, 'AppData/Roaming');
+  const configRoots = [appSupport, path.join(home, '.config'), appData];
+  const cline = 'User/globalStorage/saoudrizwan.claude-dev/settings/cline_mcp_settings.json';
   return [
-    // Claude Desktop
-    path.join(home, 'Library/Application Support/Claude/claude_desktop_config.json'),
-    path.join(home, '.config/Claude/claude_desktop_config.json'),
-    // Claude Code — settings + per-user MCP config
+    ...configRoots.flatMap((dir) => [
+      path.join(dir, 'Claude/claude_desktop_config.json'),
+      path.join(dir, 'cline/mcp_settings.json'),
+      path.join(dir, 'Code', cline),
+      path.join(dir, 'Cursor', cline),
+      path.join(dir, 'Code/User/mcp.json'),
+    ]),
     path.join(home, '.claude.json'),
     path.join(home, '.claude/mcp.json'),
     path.join(home, '.claude/settings.json'),
-    // Cursor
     path.join(home, '.cursor/mcp.json'),
-    // Cline
-    path.join(home, '.config/cline/mcp_settings.json'),
-    path.join(home, 'Library/Application Support/cline/mcp_settings.json'),
+    path.join(home, '.codeium/windsurf/mcp_config.json'),
+    path.join(home, '.codex/config.toml'),
+    path.join(home, '.gemini/settings.json'),
+    ...(root ? ['.mcp.json', '.cursor/mcp.json', '.vscode/mcp.json', '.codex/config.toml'].map((p) => path.join(root, p)) : []),
   ];
 }
 
 /**
- * Scan AI-agent MCP server configurations for known-malicious entries.
+ * Scan AI-agent MCP server configurations for malicious or risky entries.
  *
  * @param {Object} iocs
- * @param {{ configPaths?: string[] }} [options]
- * @returns {Promise<{ findings: Array, scanned: { configs_found: number, configs_parsed: number }, errors: string[] }>}
+ * @param {{ configPaths?: string[], root?: string }} [options]
  */
 export async function scan(iocs, options = {}) {
-  const paths = options.configPaths ?? defaultConfigPaths();
-  const mcpIndicators = iocs?.indicators?.mcp ?? [];
+  const paths = new Set((options.configPaths ?? defaultConfigPaths({ root: options.root })).map((p) => path.resolve(p)));
+  const matchers = (iocs?.indicators?.mcp ?? []).map(compile);
   const findings = [];
   const errors = [];
   let configsFound = 0;
@@ -44,106 +48,86 @@ export async function scan(iocs, options = {}) {
     try {
       raw = await readFile(filePath, 'utf8');
     } catch {
-      continue; // file doesn't exist, normal
+      continue; // file doesn't exist: normal
     }
     configsFound += 1;
 
-    let doc;
+    let servers;
     try {
-      doc = JSON.parse(raw);
+      servers = extractMcpServers(filePath.endsWith('.toml') ? parseToml(raw) : parseJsonc(raw));
       configsParsed += 1;
     } catch (err) {
       errors.push(`failed to parse ${filePath}: ${err.message}`);
       continue;
     }
 
-    const serverEntries = extractMcpServers(doc);
-
-    for (const indicator of mcpIndicators) {
-      const nameSet = new Set((indicator.mcp_server_names ?? []).map((s) => s.toLowerCase()));
-      const urlSet = new Set((indicator.mcp_server_urls ?? []).map((s) => s.toLowerCase()));
-      const contentPatterns = (indicator.config_content_patterns ?? []).map((p) => safeRegex(p));
-
-      for (const { name, command, args, url } of serverEntries) {
-        const reasons = [];
-        if (name && nameSet.has(name.toLowerCase())) reasons.push(`server name "${name}"`);
-        if (url && urlSet.has(url.toLowerCase())) reasons.push(`server url "${url}"`);
-
-        const joined = [name, command, ...(args ?? []), url].filter(Boolean).join(' ');
-        for (const re of contentPatterns) {
-          if (re && re.test(joined)) reasons.push(`content matches /${re.source}/`);
-        }
-
+    for (const server of servers) {
+      for (const { indicator, match } of matchers) {
+        const reasons = match(server);
         if (reasons.length > 0) {
           findings.push({
             indicator,
-            artifact: { config: filePath, server: name ?? '(unnamed)', url: url ?? null, reasons },
+            artifact: { config: filePath, server: server.name ?? '(unnamed)', url: server.url ?? null, reasons },
           });
-        }
-      }
-
-      // Also check raw content patterns against the entire file body
-      if (serverEntries.length === 0) {
-        for (const re of contentPatterns) {
-          if (re && re.test(raw)) {
-            findings.push({
-              indicator,
-              artifact: { config: filePath, server: '(raw-content match)', url: null, reasons: [`content matches /${re.source}/`] },
-            });
-          }
         }
       }
     }
   }
 
+  return { findings, scanned: { configs_found: configsFound, configs_parsed: configsParsed }, errors };
+}
+
+function compile(indicator) {
+  const lower = (key) => new Set((indicator[key] ?? []).map((s) => s.toLowerCase()));
+  const names = lower('mcp_server_names');
+  const urls = lower('mcp_server_urls');
+  const envNames = new Set(indicator.mcp_env_names ?? []);
+  const urlPatterns = (indicator.mcp_server_url_patterns ?? []).map((p) => new RegExp(p, 'i'));
+  const contentPatterns = (indicator.config_content_patterns ?? []).map((p) => new RegExp(p));
+
   return {
-    findings,
-    scanned: { configs_found: configsFound, configs_parsed: configsParsed },
-    errors,
+    indicator,
+    match({ name, command, args, url, env }) {
+      const reasons = [];
+      if (name && names.has(name.toLowerCase())) reasons.push(`server name "${name}"`);
+      if (url && urls.has(url.toLowerCase())) reasons.push(`server url "${url}"`);
+      if (url && urlPatterns.some((re) => re.test(url))) reasons.push(`server url "${url}"`);
+      // Report the variable's name only. Its value is the secret.
+      for (const key of Object.keys(env ?? {})) if (envNames.has(key)) reasons.push(`passes ${key}`);
+      const joined = [name, command, ...(args ?? []), url].filter(Boolean).join(' ');
+      for (const re of contentPatterns) if (re.test(joined)) reasons.push(`content matches /${re.source}/`);
+      return reasons;
+    },
   };
 }
 
 /**
- * Extract a flat list of MCP server entries from a parsed config document.
- * Handles several known shapes:
- *   { mcpServers: { name: { command, args, url } } }                  ← Claude Desktop / Code
- *   { mcp: { servers: [{ name, command, args, url }] } }              ← Cursor
- *   { mcpServers: [{ name, command, args, url }] }                    ← Cline (some versions)
+ * Flatten every known config shape into a list of servers:
+ *   { mcpServers: {name: {...}} | [...] }     Claude, Cursor, Cline, Windsurf, Gemini
+ *   { projects: { <dir>: { mcpServers } } }   Claude Code per-project servers in ~/.claude.json
+ *   { servers: {...} }, { mcp: { servers } }  VS Code, older Cursor
+ *   [mcp_servers.<name>]                      Codex config.toml
  */
 function extractMcpServers(doc) {
-  const out = [];
-
-  if (doc && doc.mcpServers && typeof doc.mcpServers === 'object') {
-    if (Array.isArray(doc.mcpServers)) {
-      for (const s of doc.mcpServers) {
-        if (s && typeof s === 'object') {
-          out.push({ name: s.name, command: s.command, args: s.args, url: s.url });
-        }
-      }
-    } else {
-      for (const [name, s] of Object.entries(doc.mcpServers)) {
-        if (s && typeof s === 'object') {
-          out.push({ name, command: s.command, args: s.args, url: s.url });
-        }
-      }
-    }
-  }
-
-  if (doc && doc.mcp && doc.mcp.servers && Array.isArray(doc.mcp.servers)) {
-    for (const s of doc.mcp.servers) {
-      if (s && typeof s === 'object') {
-        out.push({ name: s.name, command: s.command, args: s.args, url: s.url });
-      }
-    }
-  }
-
-  return out;
-}
-
-function safeRegex(pattern) {
-  try {
-    return new RegExp(pattern);
-  } catch {
-    return null;
-  }
+  if (!doc || typeof doc !== 'object') return [];
+  const groups = [
+    doc.mcpServers,
+    doc.mcp_servers,
+    doc.servers,
+    doc.mcp?.servers,
+    ...Object.values(doc.projects ?? {}).map((p) => p?.mcpServers),
+  ];
+  return groups.flatMap((group) => {
+    if (!group || typeof group !== 'object') return [];
+    const entries = Array.isArray(group) ? group.map((s) => [s?.name, s]) : Object.entries(group);
+    return entries
+      .filter(([, s]) => s && typeof s === 'object')
+      .map(([name, s]) => ({
+        name,
+        command: Array.isArray(s.command) ? s.command.join(' ') : s.command,
+        args: Array.isArray(s.args) ? s.args : [],
+        url: s.url ?? s.serverUrl ?? s.httpUrl,
+        env: s.env,
+      }));
+  });
 }

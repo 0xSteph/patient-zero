@@ -1,6 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -23,22 +25,26 @@ function runCli(args, env = {}) {
   });
 }
 
-test('cli: --offline against empty dir, no findings, exits 0', async () => {
-  // Run from the repo root but --dir to a tmpdir that has no lockfiles
-  const tmpDir = path.join(HERE, 'fixtures/empty-project');
-  // Ensure tmpDir exists empty (we'll just point at fixtures dir minus the sample project)
-  const result = await runCli(['--offline', '--no-github', '--dir', tmpDir]);
-  // 0 (clean) is expected because the empty dir has no lockfiles and the bundled
-  // iocs only has file/process/github indicators (no package matches possible against an empty dir).
-  // Process scanner may match on the dev's host — that's fine for this assertion;
-  // we test the exit code path separately below with a deterministic env-override.
-  assert.ok(result.code === 0 || result.code === 1, `expected exit 0 or 1, got ${result.code}\nstdout:\n${result.stdout}\nstderr:\n${result.stderr}`);
-  assert.match(result.stdout, /patient-zero v/);
+test('cli: an empty folder is clean and exits 0', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'p0-empty-'));
+  try {
+    const result = await runCli(['--offline', '--no-user', '--dir', dir]);
+    assert.equal(result.code, 0, result.stderr);
+    assert.match(result.stdout, /Nothing malicious found/);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('cli: a folder that does not exist is an error, not a clean scan', async () => {
+  const result = await runCli(['--offline', '--no-user', '--dir', path.join(HERE, 'no-such-folder')]);
+  assert.equal(result.code, 2);
+  assert.doesNotMatch(result.stdout, /Nothing malicious found/);
 });
 
 test('cli: env-override + fixture project produces findings and exits 1', async () => {
   const result = await runCli(
-    ['--no-github', '--dir', FIXTURE_PROJECT],
+    ['--offline', '--no-user', '--no-github', '--dir', FIXTURE_PROJECT],
     { PATIENT_ZERO_IOCS_PATH: FIXTURE_IOCS },
   );
   assert.equal(result.code, 1, `expected exit 1 (finding), got ${result.code}\nstdout:\n${result.stdout}\nstderr:\n${result.stderr}`);
@@ -49,7 +55,7 @@ test('cli: env-override + fixture project produces findings and exits 1', async 
 
 test('cli: --json mode produces parseable JSON and exits 1 with findings', async () => {
   const result = await runCli(
-    ['--no-github', '--json', '--dir', FIXTURE_PROJECT],
+    ['--offline', '--no-user', '--no-github', '--json', '--dir', FIXTURE_PROJECT],
     { PATIENT_ZERO_IOCS_PATH: FIXTURE_IOCS },
   );
   assert.equal(result.code, 1);
@@ -70,7 +76,7 @@ test('cli: --report writes a markdown file with the findings', async () => {
   const reportPath = path.join(HERE, `cli-test-report-${Date.now()}.md`);
   try {
     const result = await runCli(
-      ['--no-github', '--report', reportPath, '--dir', FIXTURE_PROJECT],
+      ['--offline', '--no-user', '--no-github', '--report', reportPath, '--dir', FIXTURE_PROJECT],
       { PATIENT_ZERO_IOCS_PATH: FIXTURE_IOCS },
     );
     assert.equal(result.code, 1);
@@ -121,12 +127,12 @@ test('cli: install --help shows install-specific options', async () => {
 
 test('cli: --ecosystem npm filters out pypi findings', async () => {
   const result = await runCli(
-    ['--no-github', '--json', '--ecosystem', 'npm', '--dir', FIXTURE_PROJECT],
+    ['--offline', '--no-user', '--no-github', '--json', '--ecosystem', 'npm', '--dir', FIXTURE_PROJECT],
     { PATIENT_ZERO_IOCS_PATH: FIXTURE_IOCS },
   );
   assert.equal(result.code, 1);
   const parsed = JSON.parse(result.stdout);
   for (const f of parsed.findings.filter((f) => f.type === 'package')) {
-    assert.notEqual(f.artifact.name, 'evil-pkg', 'pypi package should be filtered out');
+    assert.notEqual(f.artifact.name, 'evil-p0-fixture-pkg', 'pypi package should be filtered out');
   }
 });

@@ -1,60 +1,69 @@
-# If patient-zero flagged a Shai-Hulud finding
+# Before you revoke any token
 
-**Read this entire page before taking any defensive action.**
+Two npm attacks can delete your home folder, and they are triggered by **opposite** things. Find out which one you have first.
 
-The Shai-Hulud npm worm (and its successor Shai-Hulud 2.0) installs a persistence daemon called `gh-token-monitor` that watches for **token revocation** as a signal that the compromise has been detected. If the daemon observes revocation, it triggers a destructive failsafe.
+| Attack | What triggers the wipe | First step |
+|---|---|---|
+| **Mini Shai-Hulud** (May 2026: TanStack, Mistral AI, UiPath, AntV and others) | **Revoking the stolen GitHub token** | Remove `gh-token-monitor`, then revoke |
+| **Shai-Hulud 2.0** (November 2025) | The malware **failing** to find credentials or reach GitHub while it runs | If it may still be running, power off |
 
-Reported behavior of the failsafe: `rm -rf ~/` on the affected user account.
+The original Shai-Hulud (September 2025) has no reported wiper. SANDWORM_MODE (February 2026) is [reported to contain a dead switch](https://socket.dev/blog/sandworm-mode-npm-worm-ai-toolchain-poisoning), so treat it with the same care.
 
-This means the **standard incident-response reflex of "rotate tokens immediately" is the most dangerous thing you can do** on a machine that has the daemon armed.
+> **Correction:** versions before 0.3.0 blamed `gh-token-monitor` on the 2025 attacks and said the TanStack one had no failsafe. That was wrong.
 
-## The correct order
+## Mini Shai-Hulud: remove `gh-token-monitor` first
 
-1. **Isolate the machine from the network.**
-   - Wi-Fi off. Ethernet unplugged. Cellular hotspots disabled.
-   - Do not skip this step. The daemon needs network access to detect revocation.
+It asks GitHub every 60 seconds whether the stolen token still works. If GitHub answers with an error in the 400 range, which is what revoking causes, it runs `rm -rf ~/`. It is reported to stop by itself after 24 hours, but don't rely on that.
 
-2. **Identify the persistence.**
-   - macOS: `ls -la ~/Library/LaunchAgents/ | grep gh-token` and `ls -la /Library/LaunchDaemons/ | grep gh-token`
-   - Linux: `systemctl --user list-units | grep gh-token` and `systemctl list-units | grep gh-token`
-   - Note the exact plist or unit file path.
+1. **Disconnect from the network.** No connection is not the same as a rejected token, so this doesn't trigger it.
+2. **Look for it.**
 
-3. **From a SEPARATE, isolated terminal — disable the persistence.**
-   - macOS: `launchctl unload <plist-path>` then `rm <plist-path>`
-   - Linux: `systemctl --user stop <unit>` then `systemctl --user disable <unit>` then remove the unit file
-   - Verify the process is no longer running: `ps aux | grep gh-token-monitor`
+   ```sh
+   ls ~/Library/LaunchAgents/com.user.gh-token-monitor.plist   # macOS
+   ls ~/.config/systemd/user/gh-token-monitor.service          # Linux
+   ls ~/.local/bin/gh-token-monitor.sh ~/.config/gh-token-monitor
+   ps aux | grep gh-token-monitor
+   ```
 
-4. **Only after persistence is fully removed: rotate credentials.**
-   - npm: revoke all access tokens, regenerate, update `.npmrc`
-   - GitHub: revoke all PATs and OAuth apps you don't recognize, regenerate, update `gh` auth
-   - Any other tokens that were in environment variables during the install window
+3. **Stop it and remove it.**
 
-5. **Audit recent activity.**
-   - GitHub: `https://github.com/settings/security-log`
-   - npm: `https://www.npmjs.com/settings/<username>/audit-log`
-   - Look for: new repos you didn't create, new tokens you didn't issue, packages published from your account, packages with names matching Shai-Hulud patterns.
+   ```sh
+   # macOS
+   launchctl unload ~/Library/LaunchAgents/com.user.gh-token-monitor.plist
+   rm ~/Library/LaunchAgents/com.user.gh-token-monitor.plist
 
-6. **Reconnect to the network only after steps 1–5 are complete.**
+   # Linux
+   systemctl --user disable --now gh-token-monitor.service
+   rm ~/.config/systemd/user/gh-token-monitor.service
 
-## What we don't know
+   # Both
+   pkill -f gh-token-monitor
+   rm -rf ~/.local/bin/gh-token-monitor.sh ~/.config/gh-token-monitor
+   ```
 
-- Whether every variant of Shai-Hulud has the same failsafe behavior.
-- Whether the failsafe trigger has evolved beyond token revocation.
-- Whether a partially-disabled persistence (process killed but plist still present) can re-arm on reboot.
+4. **Check that it's gone:** run the `ps` command again.
+5. **Back up your home folder.**
+6. **Now revoke and replace credentials, from a different, clean machine:** GitHub, npm, cloud, SSH, and anything else stored on this one.
+7. **Before you open the affected repository again,** remove `.claude/setup.mjs`, `.claude/router_runtime.js`, `.vscode/setup.mjs`, and the entries in `.claude/settings.json` and `.vscode/tasks.json` that call them. They restart the malware when you open the folder.
 
-Given these unknowns, treat **every** Shai-Hulud finding as if the failsafe is armed. The cost of caution is two extra steps; the cost of the wrong reflex is your home directory.
+A later variant is reported to have a Windows version that deletes your user folder. The files above don't cover it, so on Windows, disconnect and back up before revoking anything.
 
-## If you've already revoked a token before reading this
+## Shai-Hulud 2.0: power off if it may still be running
 
-- Stop. Don't take more actions.
-- Power-cycle the machine (do not reboot — power off, wait 30 seconds, power on).
-- Boot to recovery / a live USB if available.
-- Back up critical files from the disk to external storage before booting the affected user account again.
-- Treat the user account as compromised regardless.
+It runs during `npm install`. If it can't find credentials or a way to send them, it tries to destroy your home folder. Pulling the network while it runs could cause exactly that.
 
-## Primary sources
+1. If the install is running or only just finished, **hold the power button**.
+2. Start from a recovery disk or USB stick and back up your files.
+3. Replace all credentials from a clean machine.
+4. Look on GitHub for repositories described as "Sha1-Hulud: The Second Coming" and self-hosted runners you didn't add.
 
-- [StepSecurity — Shai-Hulud: The npm Worm Explained](https://www.stepsecurity.io/blog/shai-hulud-the-npm-worm-explained)
-- [Microsoft Security — Shai-Hulud 2.0 detection guidance](https://www.microsoft.com/en-us/security/blog/2025/12/09/shai-hulud-2-0-guidance-for-detecting-investigating-and-defending-against-the-supply-chain-attack/)
+If the install was days ago and your files are still there, that moment has most likely passed. Go straight to step 3.
 
-If you found a difference between what we've documented here and what you observed in the wild, please [report it](../SECURITY.md). Accurate failsafe guidance is the highest-leverage thing this project ships.
+## Sources
+
+- [StepSecurity: Mini Shai-Hulud](https://www.stepsecurity.io/blog/mini-shai-hulud-is-back-a-self-spreading-supply-chain-attack-hits-the-npm-ecosystem)
+- [Wiz: Mini Shai-Hulud](https://www.wiz.io/blog/mini-shai-hulud-strikes-again-tanstack-more-npm-packages-compromised)
+- [Checkmarx: the token monitor, including Windows](https://checkmarx.com/zero-post/mini-shai-hulud-in-tensorlake-a-token-monitor-that-can-wipe-your-home-directory/)
+- [Unit 42: Shai-Hulud and Shai-Hulud 2.0](https://unit42.paloaltonetworks.com/npm-supply-chain-attack/)
+
+Seen something different? Please [report it](../SECURITY.md).

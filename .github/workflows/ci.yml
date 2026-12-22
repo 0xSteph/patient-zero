@@ -26,6 +26,42 @@ jobs:
           cache: 'npm'
       - run: npm ci
       - name: Validate manual IoC data
-        run: node aggregator/build.js --manual-only --no-write
+        run: node aggregator/build.js --no-write
       - name: Run test suite
         run: npm test
+
+  # The unit tests fake the network. This job proves the tool works against the real services.
+  live:
+    name: live end-to-end
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+      - run: npm ci
+      - name: Database is up to date with its sources
+        run: |
+          node aggregator/build.js | tee build.log
+          grep -q 'nothing to write' build.log
+      - name: OSV.dev flags a malicious package the bundled database does not list
+        run: |
+          mkdir -p "$RUNNER_TEMP/osv" && cd "$RUNNER_TEMP/osv"
+          echo '{"lockfileVersion":3,"packages":{"":{},"node_modules/@ads-core/types":{"version":"11.7.7"},"node_modules/semver":{"version":"7.6.3"}}}' > package-lock.json
+          set +e
+          node "$GITHUB_WORKSPACE/bin/cli.js" scan --no-user --json > out.json; code=$?
+          node -e "
+            const r = JSON.parse(require('fs').readFileSync('out.json', 'utf8'));
+            console.log(r.errors, r.scanned, r.findings.map((f) => f.id + ' ' + f.artifact.name));
+            const names = r.findings.map((f) => f.artifact.name);
+            if (r.scanned.packages_checked_osv !== 2 || !names.includes('@ads-core/types') || names.includes('semver')) process.exit(1);
+          " && test "$code" = 1
+      - name: The install command installs a clean package
+        run: |
+          mkdir -p "$RUNNER_TEMP/install" && cd "$RUNNER_TEMP/install" && npm init -y > /dev/null
+          node "$GITHUB_WORKSPACE/bin/cli.js" install semver@7.6.3
+          test -d node_modules/semver
+      - name: Genuine published skills pass
+        run: |
+          for repo in anthropics/skills vercel-labs/agent-skills; do node bin/cli.js check-skill "$repo"; done

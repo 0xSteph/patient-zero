@@ -8,7 +8,15 @@ const REQUIRED_TOP_LEVEL = [
   'indexes',
   'sources',
 ];
-const INDICATOR_TYPES = ['package', 'file', 'process', 'github', 'network', 'mcp'];
+const INDICATOR_TYPES = ['package', 'file', 'process', 'github', 'network', 'mcp', 'skill'];
+const MATCHERS = {
+  package: ['name'],
+  file: ['path_patterns', 'project_files'],
+  process: ['process_names'],
+  github: ['repo_name_patterns', 'repo_description_patterns'],
+  mcp: ['mcp_server_names', 'mcp_server_urls', 'mcp_server_url_patterns', 'mcp_env_names', 'config_content_patterns'],
+  skill: ['sha256', 'strings', 'instruction_patterns', 'rule'],
+};
 const VALID_SEVERITIES = ['critical', 'high', 'medium', 'low', 'info'];
 
 /**
@@ -48,7 +56,10 @@ export function validate(doc) {
   }
 
   if (doc.attack_families && typeof doc.attack_families === 'object') {
+    const covered = new Set(INDICATOR_TYPES.flatMap((t) => (doc.indicators?.[t] ?? []).map((i) => i.attack_family)));
     for (const [key, fam] of Object.entries(doc.attack_families)) {
+      // Listing an attack we cannot detect tells users they are safe when nobody looked.
+      if (!covered.has(key)) errors.push(`attack_family[${key}] has no indicators, so it can never be detected`);
       errors.push(...validateAttackFamily(key, fam));
     }
   }
@@ -76,8 +87,25 @@ function validateIndicator(ind, expectedType, attackFamilies) {
 
   // Required-fields rule: critical/high need remediation with at least one what_to_do step
   if (ind.severity === 'critical' || ind.severity === 'high') {
-    if (!ind.remediation || !Array.isArray(ind.remediation.what_to_do) || ind.remediation.what_to_do.length === 0) {
+    const steps = (ind.remediation ?? attackFamilies[ind.attack_family]?.remediation)?.what_to_do;
+    if (!Array.isArray(steps) || steps.length === 0) {
       errors.push(`[${id}] severity=${ind.severity} requires remediation.what_to_do with at least one step`);
+    }
+  }
+
+  // An indicator with nothing to match on, or a broken pattern, is silently dead.
+  const matchers = MATCHERS[expectedType];
+  if (matchers && !matchers.some((k) => (Array.isArray(ind[k]) ? ind[k].length > 0 : Boolean(ind[k])))) {
+    errors.push(`[${id}] has nothing to match on (needs one of: ${matchers.join(', ')})`);
+  }
+  for (const [field, value] of Object.entries(ind)) {
+    if (!field.endsWith('_patterns') || !Array.isArray(value)) continue;
+    for (const p of value) {
+      try {
+        new RegExp(p);
+      } catch (err) {
+        errors.push(`[${id}] invalid regex in ${field}: ${err.message}`);
+      }
     }
   }
 

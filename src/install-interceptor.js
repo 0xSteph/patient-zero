@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
-import semver from 'semver';
-import { detectPackageManager, resolveInstallTree } from './scanners/install-tree.js';
+import { createPackageMatcher } from './package-match.js';
+import { osvFindings } from './osv.js';
+import { detectPackageManager, packageManagerCommand, resolveInstallTree } from './scanners/install-tree.js';
 
 /**
  * Cross-reference resolved install tree against IoC package indicators.
@@ -10,44 +11,13 @@ import { detectPackageManager, resolveInstallTree } from './scanners/install-tre
  * @returns {Array<{indicator: Object, artifact: {name: string, version: string, source: 'install-tree'}}>}
  */
 export function matchTreeAgainstIocs(resolved, iocs) {
-  const lookup = iocs?.indexes?.packages_by_ecosystem_name ?? {};
-  const indicators = iocs?.indicators?.package ?? [];
-  const byId = new Map(indicators.map((i) => [i.id, i]));
-  const findings = [];
-
-  for (const entry of resolved) {
-    const key = `${entry.ecosystem}:${entry.name.toLowerCase()}`;
-    const ids = lookup[key];
-    if (!ids?.length) continue;
-    for (const id of ids) {
-      const ind = byId.get(id);
-      if (!ind) continue;
-      if (versionMatches(entry.version, ind)) {
-        findings.push({
-          indicator: ind,
-          artifact: { name: entry.name, version: entry.version, source: 'install-tree' },
-        });
-      }
-    }
-  }
-  return findings;
+  const match = createPackageMatcher(iocs);
+  return resolved.flatMap((entry) =>
+    match(entry).map((indicator) => ({ indicator, artifact: installArtifact(entry) })),
+  );
 }
 
-function versionMatches(installed, indicator) {
-  const spec = indicator.versions;
-  if (!spec) return true;
-  if (indicator.version_range === 'exact') return installed === spec;
-  if (indicator.version_range === 'list') return spec.split('||').includes(installed);
-  if (indicator.ecosystem === 'npm') {
-    if (installed === spec) return true;
-    try {
-      return semver.satisfies(installed, spec, { includePrerelease: true });
-    } catch {
-      return installed === spec;
-    }
-  }
-  return installed === spec;
-}
+const installArtifact = (entry) => ({ name: entry.name, version: entry.version, source: 'install-tree' });
 
 /**
  * Run the install-interception flow:
@@ -62,6 +32,7 @@ function versionMatches(installed, indicator) {
  *   iocs: Object,
  *   cwd?: string,
  *   pm?: 'npm'|'pnpm'|'yarn',
+ *   osv?: boolean,
  *   resolveFn?: typeof resolveInstallTree,
  *   passThroughFn?: (pm: string, pkgs: string[], cwd: string) => Promise<{code: number}>,
  *   onProgress?: (event: string, data: Object) => void
@@ -99,6 +70,24 @@ export async function runInterceptor(args) {
   onProgress('resolved', { count: resolved.length });
 
   const findings = matchTreeAgainstIocs(resolved, args.iocs);
+  if (args.osv) {
+    const packages = resolved.map((entry) => ({ ...entry, artifact: installArtifact(entry) }));
+    try {
+      findings.push(...(await osvFindings(packages, findings, { fetchFn: args.fetchFn })));
+    } catch (err) {
+      // A blocker that waves installs through when it cannot check them is not a blocker.
+      if (findings.length === 0) {
+        return {
+          pm,
+          resolvedCount: resolved.length,
+          findings: [],
+          passedThrough: false,
+          exitCode: 2,
+          error: `could not check packages on OSV.dev: ${err.message}. Nothing was installed. Retry, or use --offline to check named campaigns only.`,
+        };
+      }
+    }
+  }
   onProgress('scanned', { findings: findings.length });
 
   if (findings.length > 0) {
@@ -113,7 +102,9 @@ export async function runInterceptor(args) {
 function defaultPassThrough(pm, pkgs, cwd) {
   return new Promise((resolve) => {
     const args = pm === 'yarn' ? ['add', ...pkgs] : ['install', ...pkgs];
-    const child = spawn(pm, args, { cwd, stdio: 'inherit' });
-    child.on('close', (code) => resolve({ code: code ?? 0 }));
+    const cmd = packageManagerCommand(pm, args);
+    const child = spawn(cmd.file, cmd.args, { cwd, stdio: 'inherit', ...cmd.options });
+    child.on('error', () => resolve({ code: 2 }));
+    child.on('close', (code) => resolve({ code: code ?? 1 })); // null = killed by a signal
   });
 }

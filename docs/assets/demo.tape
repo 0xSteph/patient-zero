@@ -3,9 +3,9 @@
 # Render with:    vhs docs/assets/demo.tape
 # Output:         docs/assets/demo.gif
 #
-# Demo: scan a project that pulled chalk@4.0.0 (the Sept 2025 maintainer-phish
-# version). Uses a local fixture IoC database so the demo is self-contained
-# and reproducible from a clean checkout — no real machine state required.
+# Demo: scan a project that pulled chalk@5.6.1 (the September 2025 compromise)
+# against the real bundled database. The lockfile is created on the fly, so this
+# repository never contains one that its own daily self-scan would flag.
 #
 # Implementation note: we use a shell *function* (not an alias) so the
 # absolute path to bin/cli.js gets resolved once at definition time. An
@@ -25,11 +25,9 @@ Set PlaybackSpeed 1.0
 Hide
 Type "PZ_BIN=$PWD/bin/cli.js"
 Enter
-Type "PZ_IOCS=$PWD/docs/assets/demo-iocs.json"
+Type 'patient-zero() { node "$PZ_BIN" scan --offline --no-user "$@"; }'
 Enter
-Type 'patient-zero() { PATIENT_ZERO_IOCS_PATH="$PZ_IOCS" node "$PZ_BIN" --no-github "$@"; }'
-Enter
-Type "cd docs/assets/demo-project"
+Type `cd $(mktemp -d) && echo '{"packages":{"node_modules/chalk":{"version":"5.6.1"}}}' > package-lock.json`
 Enter
 Type "clear"
 Enter

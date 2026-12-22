@@ -12,8 +12,7 @@ on:
     branches: [main]
     paths:
       - 'docs/assets/demo.tape'
-      - 'docs/assets/demo-project/**'
-      - 'docs/assets/demo-iocs.json'
+      - 'src/reporter.js'
 
 permissions:
   contents: write

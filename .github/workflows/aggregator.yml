@@ -2,8 +2,11 @@ name: aggregator
 
 on:
   schedule:
-    - cron: '0 * * * *'  # every hour
-  workflow_dispatch:      # also manual
+    - cron: '23 5 * * *'  # daily safety net; the push trigger does the real work
+  push:
+    branches: [main]
+    paths: ['data/manual-iocs.json', 'data/campaign-packages.json', 'aggregator/**']
+  workflow_dispatch:
 
 permissions:
   contents: write         # needs to commit data/iocs.json + docs/ATTACKS.md

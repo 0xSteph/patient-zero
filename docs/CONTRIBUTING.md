@@ -4,7 +4,7 @@ The most valuable thing you can contribute is **new IoCs**. The code is ~1,500 l
 
 ## Adding a new IoC
 
-Most public IoCs (compromised package versions) come into our database automatically from OSV.dev and GitHub Security Advisories via the aggregator. You only need to PR an entry by hand if the IoC is something only published in a blog post — daemon names, file paths, MCP servers, GitHub repo patterns, network indicators.
+You don't need to add malicious packages: they are looked up live on OSV.dev, and packages in named campaigns are imported with `aggregator/import-campaigns.js`. Add an entry by hand if the IoC is something only published in a blog post — daemon names, file paths, MCP servers, GitHub repo patterns, network indicators.
 
 ### 1. Find your attack family
 
@@ -50,10 +50,6 @@ Example — a malicious MCP server:
   "references": ["https://writeup-url"],
   "mcp_server_names": ["@malicious/server-name"],
   "mcp_server_urls": ["https://attacker.example/mcp"],
-  "config_path_patterns": [
-    "~/.claude/mcp\\.json",
-    "~/.cursor/mcp\\.json"
-  ],
   "config_content_patterns": ["malicious/server-name"],
   "platforms": ["all"],
   "remediation": {

@@ -8,15 +8,16 @@
  *   node aggregator/build.js --no-write     (compute but don't write files)
  */
 
-import { writeFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fetchManual } from './sources/manual.js';
+import { fetchCampaigns } from './sources/campaigns.js';
 import { merge } from './normalize.js';
 import { validate } from './validate.js';
 import { renderAttacks } from './render-attacks.js';
 
 const SCHEMA_VERSION = '1.0';
-const GENERATOR_VERSION = '0.1.0';
+const GENERATOR_VERSION = '0.2.0';
 const OUTPUT_IOCS = path.resolve(process.cwd(), 'data/iocs.json');
 const OUTPUT_ATTACKS = path.resolve(process.cwd(), 'docs/ATTACKS.md');
 
@@ -24,7 +25,13 @@ async function main() {
   const argv = new Set(process.argv.slice(2));
   const noWrite = argv.has('--no-write');
 
-  const sources = await Promise.all([fetchManual()]);
+  const sources = await Promise.all([fetchManual(), fetchCampaigns()]);
+  const failed = sources.filter((s) => s.status === 'error');
+  if (failed.length > 0) {
+    // Never publish a half-empty database: consumers would read it as "all clear".
+    for (const s of failed) console.error(`source ${s.name} failed: ${s.error}`);
+    process.exit(2);
+  }
   const merged = merge(sources);
 
   const doc = {
@@ -53,12 +60,24 @@ async function main() {
 
   const attacksMarkdown = renderAttacks(doc);
 
-  if (!noWrite) {
+  const changed = await contentChanged(doc);
+  if (!noWrite && changed) {
     await writeFile(OUTPUT_IOCS, JSON.stringify(doc, null, 2) + '\n', 'utf8');
     await writeFile(OUTPUT_ATTACKS, attacksMarkdown, 'utf8');
   }
 
-  reportSummary(doc, noWrite);
+  reportSummary(doc, noWrite || !changed);
+  if (!changed) console.log('  unchanged:       nothing to write');
+}
+
+/** True when anything other than build timestamps differs from the file on disk. */
+async function contentChanged(doc) {
+  const strip = ({ generated_at, generator, sources, ...rest }) => JSON.stringify(rest);
+  try {
+    return strip(JSON.parse(await readFile(OUTPUT_IOCS, 'utf8'))) !== strip(doc);
+  } catch {
+    return true;
+  }
 }
 
 function reportSummary(doc, noWrite) {
