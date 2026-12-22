@@ -1,6 +1,6 @@
 {
   "schema_version": "1.0",
-  "generated_at": "2026-12-21T21:31:44.137Z",
+  "generated_at": "2026-12-22T03:07:33.995Z",
   "coverage_window": {
     "start": "2025-09-08",
     "end": "present"
@@ -10,12 +10,12 @@
   "generator": {
     "name": "patient-zero-aggregator",
     "version": "0.1.0",
-    "run_id": "50903912446"
+    "run_id": "50960173595"
   },
   "sources": [
     {
       "name": "manual",
-      "fetched_at": "2026-12-21T21:31:44.136Z",
+      "fetched_at": "2026-12-22T03:07:33.994Z",
       "indicator_count": 6,
       "status": "ok"
     }
