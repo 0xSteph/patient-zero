@@ -105,7 +105,7 @@ For packages from a GitHub repository (`github:owner/repo`), the install scripts
 ## In CI
 
 ```yaml
-- uses: 0xSteph/patient-zero@v0.4.1
+- uses: 0xSteph/patient-zero@v0.4.2
   with:
     fail-on: medium   # critical | high | medium | low | info
 
