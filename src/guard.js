@@ -1,12 +1,13 @@
-import { readdir, readFile, realpath, stat } from 'node:fs/promises';
+import { readdir, readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { allowPrints, approvedAtInstall, compareFiles, keyFor, loadApprovals, recordAnswer, rememberQuestion, typedAgain, updateApprovals } from './approvals.js';
-import { addCommand, describe, DOWNLOAD_AND_RUN, emptyCapabilities, newAbilities } from './capabilities.js';
+import { describe, DOWNLOAD_AND_RUN, emptyCapabilities, newAbilities } from './capabilities.js';
 import { collect } from './components.js';
 import { parseJsonc } from './jsonc.js';
+import { changedParts, checkServerPackage, describeServer, installedPlugins, launchLine, serverParts, serversOnDisk } from './mcp-servers.js';
 import { checkTree, filesUnder, fingerprint } from './repo-check.js';
-import { agentInstalls, isReadOnly, nestedCommands, shellWords } from './shell-commands.js';
-import { findSkill, isBuiltIn, marketplaceOwner } from './skill-finder.js';
+import { agentInstalls, isReadOnly, nestedCommands, onlyLooks, shellWords } from './shell-commands.js';
+import { findSkill, isBuiltIn, marketplaceOwner, realPath as real } from './skill-finder.js';
 import { fetchSource, parseSource } from './skill-source.js';
 import { githubRepo, sourceAge } from './source-age.js';
 import { clean } from './text.js';
@@ -31,11 +32,11 @@ const ask = (reason, answer = {}) => ({ decision: 'ask', reason, answer });
 /**
  * @param {Object} event hook input from Claude Code
  * @param {Object} iocs
- * @param {{ home: string, fetchOptions?: Object }} options
+ * @param {{ home: string, fetchOptions?: Object, online?: boolean }} options `online` allows package lookups
  * @returns {Promise<{ decision: 'allow'|'ask'|'block', reason?: string }>}
  */
-export async function evaluate(event, iocs, { home, fetchOptions = {} }) {
-  const ctx = { iocs, home, fetchOptions, cwd: event.cwd ?? process.cwd() };
+export async function evaluate(event, iocs, { home, fetchOptions = {}, online = false }) {
+  const ctx = { iocs, home, fetchOptions, online, cwd: event.cwd ?? process.cwd() };
   switch (event.hook_event_name ?? 'PreToolUse') {
     case 'PostToolUse':
       await recordAnswer(home, event.tool_use_id);
@@ -172,6 +173,7 @@ async function shellCommand(event, ctx) {
   if (touchesGuard(command)) return block('patient-zero: only the user can approve skills or change the guard. Tell them what you wanted to do and let them run it in their own terminal.');
 
   const installs = await each(agentInstalls(command, ctx.cwd), (i) => checkInstall(i, ctx));
+  if (changesSettings(command)) installs.push(ask("patient-zero: this changes Claude Code's own settings, which can switch this guard off or let things run without asking. Allow it only if you asked for it."));
   const worst = combine(installs);
   if (worst.decision === 'block') return worst;
 
@@ -189,11 +191,20 @@ function touchesGuard(command) {
   );
 }
 
+/** Commands that write to the files where hooks, permissions and MCP servers are set. */
+function changesSettings(command) {
+  return nestedCommands(command).some((c) => /\.claude[\\/]settings(?:\.local)?\.json|\.claude\.json|managed-settings|\bdisableAllHooks\b/.test(c) && !onlyLooks(c));
+}
+
 async function checkInstall({ kind, value, command }, ctx) {
   if (kind === 'opaque') return ask(`patient-zero: "${clean(value)}" cannot be checked before it is installed. It will be checked when it is first used.`);
   if (kind === 'mcp') {
     if (DOWNLOAD_AND_RUN.test(command)) return block(`patient-zero blocked this: the MCP server "${clean(value)}" would download code and run it: ${clean(command)}`);
-    return ask([`patient-zero: this adds the MCP server "${clean(value)}", which runs on your machine whenever Claude Code is open.`, `  Starts       ${clean(command) || 'not shown'}`].join('\n'));
+    const words = shellWords(command).map((w) => w.text).filter(Boolean);
+    const pkg = ctx.online ? await checkServerPackage(words, ctx.iocs, ctx.fetchOptions) : null;
+    if (pkg?.malicious) return block(`patient-zero blocked this: ${pkg.line}. It would run as the MCP server "${clean(value)}". Tell the user.`);
+    const server = /^https?:\/\//.test(command) ? { args: [], url: command } : { command: words[0], args: words.slice(1) };
+    return ask([`patient-zero: this adds the MCP server "${clean(value)}", which runs on your machine whenever Claude Code is open.`, ...indent([...describeServer(server), ...(pkg ? [pkg.line] : [])])].join('\n'));
   }
   if (kind === 'plugin') {
     const source = await pluginSource(value, ctx.home);
@@ -299,56 +310,26 @@ async function mcpTool(event, ctx) {
   const servers = (await serversOnDisk(ctx)).filter((s) => s.name === name || `plugin:${s.plugin}:${s.name}` === name);
   if (servers.length > 0 && (await each(servers, async (s) => isTrusted(s.file, trusted, ctx.home))).every(Boolean)) return ALLOW;
 
-  const print = fingerprint(Object.fromEntries(servers.map((s, i) => [String(i), `${s.command}\0${s.url ?? ''}`])));
+  const parts = await serverParts(servers);
   const key = keyFor('mcp', `${source}:${name}:${source === 'project' ? path.resolve(ctx.cwd) : ''}`);
-  if (approved[key]?.files.server === print) return ALLOW;
-  if (servers.some((s) => DOWNLOAD_AND_RUN.test(s.command))) return block(`patient-zero blocked the MCP server "${clean(name)}": it downloads code and runs it. Tell the user to remove it from their settings.`);
+  const before = approved[key];
+  const changed = before && servers.length > 0 ? changedParts(before.files, parts) : [];
+  if (before && changed?.length === 0) return ALLOW;
+  if (servers.some((s) => DOWNLOAD_AND_RUN.test(launchLine(s)))) return block(`patient-zero blocked the MCP server "${clean(name)}": it downloads code and runs it. Tell the user to remove it from their settings.`);
+
+  const packages = ctx.online ? (await each(servers, (s) => checkServerPackage([s.command, ...s.args], ctx.iocs, ctx.fetchOptions))).filter(Boolean) : [];
+  const known = packages.find((p) => p.malicious);
+  if (known) return block(`patient-zero blocked the MCP server "${clean(name)}": ${known.line}. It may already have run. Tell the user to remove it and to treat this machine as compromised.`);
+  const why = !before ? 'is new and you have not approved it yet' : changed === null ? 'needs your approval once more, because patient-zero now checks more about MCP servers' : 'has changed since you approved it';
   return ask(
     [
-      `patient-zero: the MCP server "${clean(name)}" ${approved[key] ? 'has changed since you approved it' : 'is new and you have not approved it yet'}.`,
-      ...(servers.length > 0 ? servers.map((s) => `  Starts       ${clean(s.url ?? s.command)}`) : ['  Its settings could not be found, so there is nothing to show you.']),
+      `patient-zero: the MCP server "${clean(name)}" ${why}.`,
+      ...(changed?.length > 0 ? [`  Changed      ${names(changed)}`] : []),
+      ...(servers.length > 0 ? servers.flatMap((s) => indent(describeServer(s))) : ['  Its settings could not be found, so there is nothing to show you.']),
+      ...packages.map((p) => `  ${p.line}`),
     ].join('\n'),
-    { key, prints: [print], records: { [key]: { name: clean(name), files: { server: print }, at: now() } } },
+    { key, prints: [fingerprint(parts)], records: { [key]: { name: clean(name), files: parts, at: now() } } },
   );
-}
-
-/** Every MCP server configured in files on this machine that applies to this folder. */
-export async function serversOnDisk({ home, cwd }) {
-  const { extractMcpServers } = await import('./scanners/mcp.js');
-  const out = [];
-  const add = async (file, pick = (d) => d) => {
-    const doc = await readFile(file, 'utf8').then(parseJsonc, () => null);
-    if (doc) for (const s of extractMcpServers(pick(doc) ?? {})) out.push({ name: String(s.name), command: [s.command, ...s.args].filter(Boolean).join(' '), url: s.url, file });
-  };
-  await add(path.join(home, '.claude.json'), ({ mcpServers }) => ({ mcpServers }));
-  await add(path.join(home, '.claude.json'), (d) => Object.entries(d.projects ?? {}).find(([dir]) => path.resolve(dir) === path.resolve(cwd))?.[1]);
-  for (let dir = cwd; ; dir = path.dirname(dir)) {
-    await add(path.join(dir, '.mcp.json'));
-    if (dir === path.dirname(dir)) break;
-  }
-  for (const plugin of await installedPlugins(home)) {
-    const { mcp } = await collect(plugin.path, { depth: 2 });
-    for (const s of mcp) out.push({ name: s.name, command: s.command, url: s.url, file: path.join(plugin.path, s.rel), plugin: plugin.name });
-  }
-  return out;
-}
-
-/** Plugins on disk, found by their manifest. The marketplaces folder only lists what is available. */
-export async function installedPlugins(home) {
-  const out = [];
-  async function walk(dir, level) {
-    const manifest = path.join(dir, '.claude-plugin/plugin.json');
-    if (await stat(manifest).then((s) => s.isFile(), () => false)) {
-      const doc = await readFile(manifest, 'utf8').then(parseJsonc, () => ({}));
-      out.push({ name: String(doc?.name ?? path.basename(dir)), path: await real(dir) });
-      return;
-    }
-    if (level >= 5) return;
-    const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
-    await Promise.all(entries.filter((e) => e.isDirectory() && e.name !== 'node_modules' && e.name !== '.git' && !(level === 0 && e.name === 'marketplaces')).map((e) => walk(path.join(dir, e.name), level + 1)));
-  }
-  await walk(path.join(home, '.claude/plugins'), 0);
-  return out.sort((a, b) => a.path.localeCompare(b.path));
 }
 
 /**
@@ -365,7 +346,9 @@ export async function sessionNotice({ home, cwd }) {
   }
   for (const s of await serversOnDisk({ home, cwd })) {
     if (s.plugin || (await isTrusted(s.file, trusted, home))) continue;
-    if (!Object.entries(approved).some(([key, v]) => key.startsWith('mcp:') && v.name === clean(s.name))) names.add(`MCP server "${clean(s.name)}"`);
+    const parts = await serverParts([s]);
+    const same = Object.entries(approved).some(([key, v]) => key.startsWith('mcp:') && v.name === clean(s.name) && changedParts(v.files, parts)?.length === 0);
+    if (!same) names.add(`MCP server "${clean(s.name)}"`);
   }
   if (names.size === 0) return null;
   return `patient-zero: not approved yet, and may already be running: ${[...names].slice(0, 6).join(', ')}${names.size > 6 ? ` and ${names.size - 6} more` : ''}. To review one, run "patient-zero approve <name>" in a terminal.`;
@@ -414,9 +397,6 @@ async function each(items, fn) {
   for (const item of items) out.push(await fn(item));
   return out;
 }
-
-/** Where a path really leads. Installers link skills between agents, and one folder must have one name. */
-const real = (p) => realpath(p).catch(() => path.resolve(p));
 
 const names = (files) => files.slice(0, 4).map((f) => clean(f, 60)).join(', ') + (files.length > 4 ? ` and ${files.length - 4} more` : '');
 const indent = (lines) => lines.map((l) => `  ${l}`);

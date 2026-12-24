@@ -114,4 +114,7 @@ export async function marketplaceOwner(dir, home) {
   }
 }
 
+/** Where a path really leads. Installers link skills between agents, and one folder must have one name. */
+export const realPath = (p) => realpath(p).catch(() => path.resolve(p));
+
 const isFile = (p) => stat(p).then((s) => s.isFile(), () => false);

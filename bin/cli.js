@@ -25,6 +25,7 @@ import { approve, approveExisting, revoke, setTrust } from '../src/approve-cli.j
 import { describe } from '../src/capabilities.js';
 import { installGuard, MIN_CLAUDE_CODE, removeGuard } from '../src/guard-installer.js';
 import { realHome, runGuard } from '../src/guard-run.js';
+import { checkServerPackage } from '../src/mcp-servers.js';
 import { checkTree } from '../src/repo-check.js';
 import { fetchSource, parseSource } from '../src/skill-source.js';
 import { sourceAge } from '../src/source-age.js';
@@ -326,6 +327,7 @@ async function runCheck(source, opts) {
     ]);
     const result = await checkTree(iocs, fetched.dir, { strict: true, installScripts: true });
     if (result.scanned.skills_found + result.scanned.agent_parts_found === 0) throw new Error(`found nothing in ${source} that an AI agent would read or run`);
+    if (!opts.offline) result.findings.push(...(await maliciousServers(result, iocs)));
     const ai = await secondOpinion(result.texts, opts);
     // Report paths inside the source, not the temporary download folder.
     const findings = [
@@ -347,6 +349,20 @@ async function runCheck(source, opts) {
     await fetched?.cleanup();
   }
   process.exitCode = code;
+}
+
+/** MCP servers in this repo whose npm or PyPI package is known malware. */
+async function maliciousServers({ mcp, root }, iocs) {
+  const out = [];
+  for (const { rel, server } of mcp) {
+    const pkg = await checkServerPackage([server.command, ...server.args], iocs);
+    if (!pkg?.malicious) continue;
+    out.push({
+      indicator: { id: 'PZ-mcp-malicious-package', type: 'skill', attack_family: 'osv-malicious', attack_family_display: 'Known malicious package (OSV.dev)', severity: 'critical', description: `An MCP server in this file would run it: ${pkg.line}.`, references: [], remediation: { what_to_do: ['Do not open this folder in an AI coding agent', 'If the server has already run, treat the machine as compromised and rotate credentials from a clean one'], commands: [] } },
+      artifact: { part: rel, path: path.join(root, rel), file: rel, line: null, evidence: null },
+    });
+  }
+  return out;
 }
 
 /** Only when asked for: it sends file contents to a model. */
@@ -378,7 +394,7 @@ function approvalCommand(fn) {
 
 async function runApprove(name, opts) {
   const { iocs } = await loadIocs({ offline: Boolean(opts.offline) });
-  const count = await approve(name, iocs, { home: realHome(), cwd: process.cwd(), print, review: (texts) => secondOpinion(texts, opts) });
+  const count = await approve(name, iocs, { home: realHome(), cwd: process.cwd(), print, review: (texts) => secondOpinion(texts, opts), online: !opts.offline });
   print(count > 0 ? pc.green('✅  Approved. You will be asked again if it changes.\n') : 'Nothing was approved.\n');
 }
 
@@ -418,7 +434,7 @@ async function runInstallGuard(opts) {
     const { action, path: file } = await installGuard({ ...where, guardPath: path.join(HERE, 'guard.js') });
     print(pc.green(`✅  Guard ${action} in ${file}\n`));
 
-    const { passed, review, failed } = await approveExisting(iocs, { home: realHome(), cwd: process.cwd() });
+    const { passed, review, failed } = await approveExisting(iocs, { home: realHome(), cwd: process.cwd(), online: true });
     if (passed.length > 0) print(`\nChecked and approved what you already have:\n  ${passed.map((n) => clean(n)).join(', ')}\n`);
     for (const r of review) print(pc.yellow(`\nLeft for you to decide: ${clean(r.name)}\n  ${r.reason}\n`));
     for (const f of failed) print(pc.red(`\nNot approved: ${clean(f.name)}\n${f.reason}\n`));

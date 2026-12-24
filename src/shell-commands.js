@@ -45,6 +45,22 @@ export function isReadOnly(command) {
   return true;
 }
 
+const LOOKS = new Set(['ls', 'dir', 'cat', 'type', 'head', 'tail', 'less', 'more', 'grep', 'rg', 'stat', 'wc', 'diff', 'jq', 'cd', 'pwd', 'get-content', 'get-childitem', 'select-string']);
+
+/** Stricter than isReadOnly: nothing is written, copied or moved either. */
+export function onlyLooks(command) {
+  if (/(?<![0-9&])>(?!&|\s*\/dev\/null)/.test(command)) return false;
+  let start = true;
+  for (const w of shellWords(command)) {
+    if (w.op) start = true;
+    else if (start) {
+      if (!LOOKS.has(w.text.toLowerCase())) return false;
+      start = false;
+    }
+  }
+  return true;
+}
+
 /** Arguments after position `at`, without options, up to the next shell operator. */
 function positionals(words, at) {
   const out = [];

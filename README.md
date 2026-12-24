@@ -65,6 +65,8 @@ Before Claude Code loads a skill, runs one, installs one or calls an MCP server'
 | **Changed since you approved it** | You are asked again, and shown what is new |
 | **Approved and unchanged** | Nothing happens |
 
+For an MCP server, "changed" covers how it starts, its environment settings, and the script it runs. If it comes from npm or PyPI, that package is looked up in the malware lists too.
+
 If you type a new skill's command yourself, it is stopped once with the summary. Send it again to approve it.
 
 ```sh
@@ -129,7 +131,7 @@ Package versions are checked against two sources:
 
 ### What leaves your machine
 
-Package names and versions from your lockfiles go to `api.osv.dev`. If you have private package names you don't want to send, use `--offline`: only named attacks are checked then. The threat list is downloaded from this repo. When you check something from GitHub, or the guard sees one being installed, GitHub is asked how old the repository and its account are. Nothing else is sent.
+Package names and versions from your lockfiles go to `api.osv.dev`. If you have private package names you don't want to send, use `--offline`: only named attacks are checked then. The threat list is downloaded from this repo. When you check something from GitHub, or the guard sees one being installed, GitHub is asked how old the repository and its account are. For an MCP server that runs an npm or PyPI package, the package's name goes to OSV.dev and to that registry. Nothing else is sent.
 
 With `--ai`, the contents of the files being checked go to Anthropic through your own Claude Code login, and count towards your plan. Files that usually hold secrets, such as `.env` and private keys, are left out. With `--ai-command`, they go to the program you name instead.
 

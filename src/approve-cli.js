@@ -3,8 +3,9 @@ import path from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { keyFor, loadApprovals, updateApprovals } from './approvals.js';
 import { describe } from './capabilities.js';
-import { inspect, installedPlugins, isTrusted, malicious, record, serversOnDisk } from './guard.js';
-import { checkTree, filesUnder, fingerprint } from './repo-check.js';
+import { inspect, isTrusted, malicious, record } from './guard.js';
+import { checkServerPackage, describeServer, installedPlugins, pluginServers, serverParts, serversOnDisk } from './mcp-servers.js';
+import { checkTree, filesUnder } from './repo-check.js';
 import { describeAi } from './reporter.js';
 import { skillDirs, findSkill } from './skill-finder.js';
 import { clean } from './text.js';
@@ -13,7 +14,7 @@ import { clean } from './text.js';
  * Everything on this machine that a name could mean.
  * @returns {Promise<Array<{ label: string, key: string, records: Object, lines: string[], blocked: string|null }>>}
  */
-export async function lookUp(name, iocs, { home, cwd }) {
+export async function lookUp(name, iocs, { home, cwd, online = false }) {
   const out = [];
   for (const target of await findSkill(name, { home, cwd })) {
     const result = await inspect(target, iocs);
@@ -21,7 +22,7 @@ export async function lookUp(name, iocs, { home, cwd }) {
     out.push({ label: `${target.kind} ${target.path}`, key, records: { [key]: record(result, target) }, lines: describe(result.capabilities), blocked: malicious(result, clean(name))?.reason ?? null, odd: oddities(result), texts: result.texts });
   }
   for (const plugin of (await installedPlugins(home)).filter((p) => p.name === name)) out.push(await pluginEntry(plugin, iocs));
-  for (const s of (await serversOnDisk({ home, cwd })).filter((x) => x.name === name && !x.plugin)) out.push(serverEntry(s, { home, cwd }));
+  for (const s of (await serversOnDisk({ home, cwd })).filter((x) => x.name === name && !x.plugin)) out.push(await serverEntry(s, iocs, { cwd, online }));
   return out;
 }
 
@@ -32,27 +33,25 @@ async function pluginEntry(plugin, iocs) {
   const key = keyFor('plugin', plugin.path);
   const records = { [key]: { ...record({ ...result, relFiles: filesUnder(result.files, result.root) }, target), name: clean(plugin.name) } };
   for (const dir of result.skillDirs) records[keyFor('skill', dir)] = record({ relFiles: filesUnder(result.files, dir), capabilities: result.capabilities }, { path: dir });
-  for (const s of result.mcp) Object.assign(records, serverRecord('plugin', `plugin:${plugin.name}:${s.name}`, [s], ''));
+  for (const s of await pluginServers(plugin)) Object.assign(records, await serverRecord('plugin', `plugin:${plugin.name}:${s.name}`, s, ''));
   return { label: `plugin ${plugin.path}`, key, records, lines: describe(result.capabilities), blocked: malicious(result, clean(plugin.name))?.reason ?? null, odd: oddities(result), texts: result.texts };
 }
 
 /** Things worth a look that are not enough to block. */
 const oddities = ({ findings }) => findings.filter((f) => f.indicator.severity === 'medium').map((f) => `${f.indicator.description} (${clean(f.artifact.file)})`);
 
-function serverRecord(source, name, servers, cwd) {
-  const print = fingerprint(Object.fromEntries(servers.map((s, i) => [String(i), `${s.command}\0${s.url ?? ''}`])));
-  return { [keyFor('mcp', `${source}:${name}:${source === 'project' ? path.resolve(cwd) : ''}`)]: { name: clean(name), files: { server: print }, at: new Date().toISOString() } };
-}
+const serverRecord = async (source, name, server, cwd) => ({ [keyFor('mcp', `${source}:${name}:${source === 'project' ? path.resolve(cwd) : ''}`)]: { name: clean(name), files: await serverParts([server]), at: new Date().toISOString() } });
 
-function serverEntry(s, { home, cwd }) {
+async function serverEntry(s, iocs, { cwd, online }) {
   const inProject = path.basename(s.file) === '.mcp.json';
-  const records = inProject ? serverRecord('project', s.name, [s], cwd) : { ...serverRecord('user', s.name, [s], ''), ...serverRecord('local', s.name, [s], '') };
-  return { label: `MCP server in ${s.file}`, key: Object.keys(records)[0], records, lines: [`Starts       ${clean(s.url ?? s.command)}`], blocked: null };
+  const records = inProject ? await serverRecord('project', s.name, s, cwd) : { ...(await serverRecord('user', s.name, s, '')), ...(await serverRecord('local', s.name, s, '')) };
+  const pkg = online ? await checkServerPackage([s.command, ...s.args], iocs) : null;
+  return { label: `MCP server in ${s.file}`, key: Object.keys(records)[0], records, lines: [...describeServer(s), ...(pkg && !pkg.malicious ? [pkg.line] : [])], blocked: pkg?.malicious ? `patient-zero blocked this: ${pkg.line}.` : null };
 }
 
 /** Show what `name` is and record it as approved if the person at the terminal agrees. */
-export async function approve(name, iocs, { home, cwd, print, confirm = askInTerminal, review = async () => null }) {
-  const entries = await lookUp(name, iocs, { home, cwd });
+export async function approve(name, iocs, { home, cwd, print, confirm = askInTerminal, review = async () => null, online = false }) {
+  const entries = await lookUp(name, iocs, { home, cwd, online });
   if (entries.length === 0) throw new Error(`nothing called "${name}" was found on this machine`);
   let approved = 0;
   for (const entry of entries) {
@@ -97,7 +96,7 @@ export async function setTrust(what, on, { home, cwd }) {
 }
 
 /** What is already installed when the guard is added. Approve what passes, so day one is not all prompts. */
-export async function approveExisting(iocs, { home, cwd }) {
+export async function approveExisting(iocs, { home, cwd, online = false }) {
   const passed = [];
   const failed = [];
   const review = [];
@@ -121,7 +120,7 @@ export async function approveExisting(iocs, { home, cwd }) {
       add({ key, records: { [key]: record(result, target) }, blocked: malicious(result, clean(path.basename(dir)))?.reason ?? null, odd: oddities(result) }, path.basename(dir));
     }
   }
-  for (const s of await serversOnDisk({ home, cwd: home })) if (!s.plugin) add(serverEntry(s, { home, cwd }), `${s.name} (MCP server)`);
+  for (const s of await serversOnDisk({ home, cwd: home })) if (!s.plugin) add(await serverEntry(s, iocs, { cwd, online }), `${s.name} (MCP server)`);
   await updateApprovals(home, (doc) => void Object.assign(doc.approved, ...passed.map((p) => p.records)));
   return { passed: passed.map((p) => p.name), review, failed };
 }
