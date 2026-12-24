@@ -105,12 +105,20 @@ How detection works, and what it can miss: [docs/SKILLS.md](docs/SKILLS.md).
 ## Install packages safely
 
 ```sh
-npx patient-zero@latest install <package>
+npm install -g patient-zero
+patient-zero install <package>
 ```
 
-Works out everything the install would pull in, checks all of it, and only then installs. If something is malicious, or can't be checked, nothing is installed and no install script runs. Supports npm and pnpm.
+Works out everything the install would pull in, checks all of it, and only then installs. That covers the rest of the project too: its lockfile, workspaces and registry settings. If something is malicious, or can't be checked, nothing is installed and no install script runs. Supports npm and pnpm.
 
-For packages from a GitHub repository (`github:owner/repo`), the install scripts and agent files are read first. The rest of the package's code is not reviewed.
+It also stops, and says why, when a package comes from a place the malware lists don't cover:
+
+- **A web address or repository**, even when a normal package asks for it. One that is already installed in the project is named, but does not stop the install.
+- **A registry that only the project names.** If you trust it, add `--allow-registry <url>` or put it in your own npm settings. Its packages are then checked by name only, and you are told so.
+
+For packages you ask for from a GitHub repository (`github:owner/repo`), the install scripts and agent files are read first. The rest of the package's code is not reviewed.
+
+`npx patient-zero@latest install` works as well, but not in a project you don't trust: npx follows the project's registry before patient-zero starts. [Details and limits](docs/SKILLS.md#packages-and-lockfiles).
 
 ## In CI
 
@@ -125,17 +133,19 @@ For packages from a GitHub repository (`github:owner/repo`), the install scripts
     sarif_file: patient-zero.sarif
 ```
 
-The job also fails if the scan could not finish. For a pre-commit hook, run `npx patient-zero install-hook` (husky, lefthook, pre-commit or plain git).
+The job also fails if the scan could not finish.
+
+For a pre-commit hook, run `npx patient-zero install-hook` (husky, lefthook, pre-commit or plain git). Before every commit it runs `npx --yes patient-zero@latest scan --no-user`: the npm and Python lockfiles, agent files and MCP servers of the project, with a live lookup. It needs the network, and stops the commit when it can't finish. `git commit --no-verify` skips it. With `install-hook --offline` it sends no package names, but only finds the packages in named attacks.
 
 ## What it checks
 
 | | |
 |---|---|
-| **Packages** | `package-lock.json`, `npm-shrinkwrap.json`, `pnpm-lock.yaml`, `yarn.lock`, `bun.lock`, `requirements.txt` (pinned versions), `poetry.lock`, `uv.lock` |
+| **Packages** | `package-lock.json`, `npm-shrinkwrap.json`, `pnpm-lock.yaml`, `yarn.lock`, `bun.lock`, `requirements.txt` (pinned versions, also in files it includes), `poetry.lock`, `uv.lock` |
 | **Agent skills** | Skills in your project and in `~/.<agent>/skills`, plus `CLAUDE.md`, `AGENTS.md`, `.cursorrules`, commands and agents |
 | **Your own instruction files** | `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md` and `~/.gemini/GEMINI.md`, which apply to every project |
 | **Things that start by themselves** | Hooks, plugins, mods, background monitors, VS Code tasks and risky project settings |
-| **MCP servers** | Claude, Cursor, VS Code, Cline, Windsurf, Codex and Gemini configs |
+| **MCP servers** | Claude, Cursor, VS Code, Cline, Windsurf, Codex and Gemini configs, and the npm or PyPI packages that servers and hooks start |
 | **Your machine** | Known malware processes and files left behind |
 | **GitHub account** | Repositories created with stolen credentials. Off unless you add `--github` |
 
@@ -144,9 +154,11 @@ Package versions are checked against two sources:
 - **[OSV.dev](https://osv.dev), live.** Every malicious npm and PyPI package reported to the OpenSSF database.
 - **A bundled list** of the packages in [named attacks](docs/ATTACKS.md), which also works offline.
 
+A lockfile entry is judged by the address it downloads from, not by the name it gives itself. What no list can answer for is listed under "Not checked" and not counted, such as Python packages without an exact version or packages from a web address.
+
 ### What leaves your machine
 
-Package names and versions from your lockfiles go to `api.osv.dev`. If you have private package names you don't want to send, use `--offline`: only named attacks are checked then. The threat list is downloaded from this repo. When you check something from GitHub, or the guard sees one being installed, GitHub is asked how old the repository and its account are. For an MCP server that runs an npm or PyPI package, the package's name goes to OSV.dev and to that registry. Nothing else is sent.
+Package names and versions from your lockfiles go to `api.osv.dev`. If you have private package names you don't want to send, use `--offline`: only named attacks are checked then. The threat list is downloaded from this repo. When you check something from GitHub, or the guard sees one being installed, GitHub is asked how old the repository and its account are. For an MCP server or hook that runs an npm or PyPI package, the package's name goes to OSV.dev and to that registry. `install` asks your package manager to work out the packages, which contacts the registries in your settings. Nothing else is sent.
 
 With `--ai`, the contents of the files being checked go to Anthropic through your own Claude Code login, and count towards your plan. Files that usually hold secrets, such as `.env` and private keys, are left out. With `--ai-command`, they go to the program you name instead. If you turned this on for the guard, it happens whenever you are asked about something new or changed.
 

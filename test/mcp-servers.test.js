@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { updateApprovals } from '../src/approvals.js';
 import { approve, lookUp } from '../src/approve-cli.js';
 import { evaluate, sessionNotice } from '../src/guard.js';
-import { checkServerPackage, serverPackage } from '../src/mcp-servers.js';
+import { checkLaunches, checkServerPackage, serverPackage } from '../src/mcp-servers.js';
 import { checkTree } from '../src/repo-check.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -105,6 +105,11 @@ for (const [words, expected] of [
   [['uvx', '--from', 'pkg==1.0.0', 'tool'], ['pypi', 'pkg', '1.0.0']],
   [['uvx', '--python', '3.12', 'pkg[cli]@2.1.0'], ['pypi', 'pkg', '2.1.0']],
   [['uv', 'tool', 'run', 'pkg'], ['pypi', 'pkg', null]],
+  [['npx', '-p', 'x@npm:real@1.0.0', 'binary'], ['npm', 'real', '1.0.0']],
+  [['uvx', 'pkg>=1.0'], ['pypi', 'pkg', null]],
+  [['uvx', '--with', 'extra==1.0', 'pkg==2.0.0'], ['pypi', 'pkg', '2.0.0']],
+  [['uvx', '--from', 'git+https://github.com/o/r', 'tool'], null],
+  [['npx', '-y', 'github:o/r'], null],
   [['node', 'server.js'], null],
   [['docker', 'run', 'image'], null],
   [['npx'], null],
@@ -144,6 +149,73 @@ test('mcp: a named attack is recognised without the network', async () => {
   const listed = iocs.indicators.package.find((i) => i.ecosystem === 'npm' && /^[\d.]+$/.test(i.versions));
   const r = await checkServerPackage(['npx', `${listed.name}@${listed.versions}`], iocs, { fetchFn: async () => { throw new Error('offline'); } });
   assert.equal(r.malicious, true);
+});
+
+// ---------- packages that a repo starts ----------
+
+const LISTED = { indicators: { package: [
+  { id: 'MAL-1', type: 'package', severity: 'critical', ecosystem: 'npm', name: 'bad-mcp', versions: '1.2.1', references: ['https://osv.dev/vulnerability/MAL-1'] },
+  { id: 'MAL-2', type: 'package', severity: 'critical', ecosystem: 'npm', name: 'all-bad', versions: '*' },
+  { id: 'MAL-3', type: 'package', severity: 'critical', ecosystem: 'pypi', name: 'bad-py', versions: '2.0.0' },
+] } };
+const noNetwork = async () => assert.fail('no request may be made');
+const launch = (command) => ({ what: 'It', path: '/x/f.json', file: 'f.json', ...(Array.isArray(command) ? { words: command } : { line: command }) });
+
+for (const [command, label] of [
+  [['npx', '-y', 'bad-mcp@1.2.1'], 'npm package bad-mcp@1.2.1'],
+  [['npx', '-p', 'good@1.0.0', '-p', 'bad-mcp@1.2.1', 'run'], 'npm package bad-mcp@1.2.1'],
+  [['uvx', '--with', 'bad-py==2.0.0', 'good==1.0.0'], 'PyPI package bad-py@2.0.0'],
+  [['uvx', 'bad_py[cli]==2.0.0'], 'PyPI package bad_py@2.0.0'],
+  [['pipx', 'run', '--spec=bad-py==2.0.0', 'tool'], 'PyPI package bad-py@2.0.0'],
+  [['bash', '-c', 'cd /x && npx -y bad-mcp@1.2.1'], 'npm package bad-mcp@1.2.1'],
+  [['env', 'A=1', 'npx', 'bad-mcp@1.2.1'], 'npm package bad-mcp@1.2.1'],
+  [['npx', 'all-bad'], 'npm package all-bad'],
+  ['cd "$CLAUDE_PROJECT_DIR" && FOO=1 npx -y bad-mcp@1.2.1 --quiet || true', 'npm package bad-mcp@1.2.1'],
+  ['cmd /c "C:\\nodejs\\npx.cmd bad-mcp@1.2.1"', 'npm package bad-mcp@1.2.1'],
+  ['pnpm dlx bad-mcp@1.2.1; bunx good@1.0.0', 'npm package bad-mcp@1.2.1'],
+]) {
+  test(`started packages: found without the network in ${[command].flat().join(' ')}`, async () => {
+    const r = await checkLaunches([launch(command)], LISTED, { online: false, fetchFn: noNetwork });
+    assert.deepEqual([r.findings.map((f) => [f.indicator.severity, f.indicator.description]), r.errors], [[['critical', `It downloads and runs the ${label}, which is known malware.`]], []]);
+  });
+}
+
+test('started packages: a good project with one bad version is not judged by its name', async () => {
+  const offline = await checkLaunches([launch(['npx', '-y', 'bad-mcp']), launch(['npx', 'bad-mcp@1.2.0']), launch('npm test && git status'), launch(['node', 'npx.js'])], LISTED, { online: false, fetchFn: noNetwork });
+  assert.deepEqual([offline.findings, offline.errors], [[], []]);
+  assert.deepEqual(offline.notChecked, ['1 package that an MCP server or hook starts, because the command does not say which version: bad-mcp']);
+  const now = (latest) => checkLaunches([launch(['npx', '-y', 'bad-mcp'])], LISTED, { fetchFn: network({ latest }) });
+  assert.equal((await now('1.3.0')).findings.length, 0);
+  assert.match((await now('1.2.1')).findings[0].indicator.description, /bad-mcp@1\.2\.1, which is known malware/);
+});
+
+test('started packages: a tag or range is looked up as what it stands for', async () => {
+  const doc = { 'dist-tags': { latest: '3.0.0', beta: '1.2.1' }, versions: { '1.2.0': {}, '1.2.1': {}, '3.0.0': {} } };
+  const fetchFn = async (url) => (url.includes('osv.dev') ? { ok: true, json: async () => ({ results: [{}] }) } : { ok: true, status: 200, json: async () => doc });
+  for (const spec of ['bad-mcp@beta', 'bad-mcp@^1.0.0', 'bad-mcp@~1.2']) assert.equal((await checkLaunches([launch(['npx', spec])], LISTED, { fetchFn })).findings.length, 1, spec);
+  for (const command of [['npx', 'bad-mcp@gone'], ['uvx', 'bad-py<3']]) {
+    const r = await checkLaunches([launch(command)], LISTED, { fetchFn });
+    assert.deepEqual([r.findings, r.errors, r.notChecked.length], [[], [], 1]);
+    assert.match((await checkServerPackage(command, LISTED, { fetchFn })).line, /could not check the .*, because it is not clear which version/);
+  }
+  assert.match((await checkLaunches([launch(['uvx', 'bad-py>=1.0'])], LISTED, { fetchFn: async () => ({ ok: true, status: 200, json: async () => ({ info: { version: '2.0.0' } }) }) })).findings[0].indicator.description, /bad-py@2\.0\.0/);
+});
+
+test('started packages: what could not be looked up is said, and a failure is an error', async () => {
+  const from = await checkLaunches([launch(['uvx', '--from', 'git+https://user:secret@github.com/o/r', 'tool']), launch(['npx', 'o/r'])], LISTED, { fetchFn: noNetwork });
+  assert.deepEqual([from.errors, from.notChecked], [[], ['2 packages that an MCP server or hook starts from a repository or web address instead of a registry: git+https://github.com/o/r, o/r']]);
+  const missing = await checkLaunches([launch(['npx', '@acme/private-mcp'])], LISTED, { fetchFn: network({ status: 404 }) });
+  assert.deepEqual([missing.errors, missing.notChecked], [[], ['1 package that an MCP server or hook starts, because the public registry does not have it: @acme/private-mcp']]);
+  const down = await checkLaunches([launch(['npx', 'x@1.0.0']), launch(['npx', 'y'])], LISTED, { fetchFn: async () => { throw new Error('offline'); } });
+  assert.equal(down.errors.length, 2);
+  assert.match(down.errors.join(), /could not check the npm package y, which an MCP server or hook starts: offline/);
+});
+
+test('started packages: many commands with the same package are one lookup', async () => {
+  let requests = 0;
+  const fetchFn = async (...args) => (requests++, network()(...args));
+  await checkLaunches(Array.from({ length: 50 }, () => launch('npx -y prettier --write .')), LISTED, { fetchFn });
+  assert.equal(requests, 2);
 });
 
 test('check: an MCP server that loads extra code, or fetches headers with a command, is reported', () =>
