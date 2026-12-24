@@ -1,4 +1,6 @@
 import pc from 'picocolors';
+import { describe, warnings } from './capabilities.js';
+import { clean } from './text.js';
 
 const SEVERITY_ORDER = { critical: 0, high: 1, medium: 2, low: 3, info: 4 };
 const SEVERITY_STYLES = {
@@ -51,10 +53,13 @@ export function renderTerminal(args) {
 
   if (findings.length === 0) {
     // Never print a green tick over a scan that did not finish.
+    const unread = args.capabilities?.not_read.length ?? 0;
+    // A green tick above a warning is what people would remember.
+    const worries = args.sourceAge?.hold || (args.capabilities && warnings(args.capabilities).length > 0);
     lines.push(
       errors.length > 0
         ? `${pc.yellow('⚠️ ')} Nothing found, but the scan is incomplete. See the errors below.`
-        : `${pc.green('✅')}  Nothing malicious found.`,
+        : `${worries ? pc.yellow('⚠️ ') : pc.green('✅')}  No known threats found${worries ? ', but read the warnings below' : ''}.${unread > 0 ? pc.yellow(` ${unread} file${unread === 1 ? '' : 's'} could not be read.`) : ''}`,
     );
     lines.push('');
   } else {
@@ -77,6 +82,14 @@ export function renderTerminal(args) {
       }
       lines.push('');
     }
+  }
+
+  if (args.capabilities) {
+    lines.push(pc.bold('What it can do'));
+    lines.push(pc.dim('──────────────'));
+    for (const fact of args.sourceAge?.facts ?? []) lines.push(pc.yellow(`  New source   ${clean(fact)}`));
+    for (const line of describe(args.capabilities)) lines.push(`  ${line.startsWith('Warning:') ? pc.yellow(line) : line}`);
+    lines.push('');
   }
 
   // Summary line
@@ -137,7 +150,7 @@ function renderArtifact(finding) {
     case 'mcp':
       return `${pc.bold('MCP server:')} ${art.server} in ${art.config}${art.url ? ` (url: ${art.url})` : ''}`;
     case 'skill':
-      return `${pc.bold('Skill:')} ${art.skill} · ${printable(art.path)}${art.line ? `:${art.line}` : ''}${art.evidence ? `\n     ${pc.bold('Matched:')} ${art.evidence}` : ''}`;
+      return `${art.part ? pc.bold('File:') : `${pc.bold('Skill:')} ${art.skill}`} · ${printable(art.path)}${art.line ? `:${art.line}` : ''}${art.evidence ? `\n     ${pc.bold('Matched:')} ${art.evidence}` : ''}`;
     default:
       return JSON.stringify(art);
   }
@@ -165,6 +178,7 @@ function renderScanLine(scanned, skipped) {
     parts.push(`${scanned.packages_checked} packages${scanned.packages_checked_osv ? ' (live OSV.dev)' : ''}`);
   }
   if (scanned.skills_found != null) parts.push(`${scanned.skills_found} agent skills`);
+  if (scanned.agent_parts_found) parts.push(`${scanned.agent_parts_found} other agent parts`);
   if (scanned.processes_checked != null) parts.push(`${scanned.processes_checked} processes`);
   if (scanned.configs_found != null) parts.push(`${scanned.configs_found} MCP configs`);
   if (scanned.repos_checked != null) parts.push(`${scanned.repos_checked} repos`);
@@ -220,6 +234,8 @@ export function renderJson(args) {
       scanned: args.scanned,
       skipped: args.skipped,
       errors: args.errors,
+      ...(args.capabilities ? { capabilities: args.capabilities } : {}),
+      ...(args.sourceAge ? { source_age: args.sourceAge } : {}),
       findings: args.findings.map((f) => ({
         id: f.indicator.id,
         type: f.indicator.type,

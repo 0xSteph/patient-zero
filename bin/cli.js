@@ -1,10 +1,13 @@
 #!/usr/bin/env node
+import { execFile } from 'node:child_process';
 import { readFile, stat, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
+import { promisify } from 'node:util';
 import { Command } from 'commander';
 import ora from 'ora';
 import pc from 'picocolors';
+import semver from 'semver';
 
 import { loadIocs } from '../src/ioc-loader.js';
 import { renderTerminal, renderJson } from '../src/reporter.js';
@@ -16,9 +19,15 @@ import { scan as scanLocalFiles } from '../src/scanners/local-files.js';
 import { scan as scanProcesses } from '../src/scanners/processes.js';
 import { scan as scanGithub } from '../src/scanners/github.js';
 import { scan as scanSkills } from '../src/scanners/skills.js';
-import { fetchSource } from '../src/skill-source.js';
-import { evaluate, isRelevant } from '../src/guard.js';
-import { installGuard, removeGuard } from '../src/guard-installer.js';
+import { loadApprovals } from '../src/approvals.js';
+import { approve, approveExisting, revoke, setTrust } from '../src/approve-cli.js';
+import { describe } from '../src/capabilities.js';
+import { installGuard, MIN_CLAUDE_CODE, removeGuard } from '../src/guard-installer.js';
+import { realHome, runGuard } from '../src/guard-run.js';
+import { checkTree } from '../src/repo-check.js';
+import { fetchSource, parseSource } from '../src/skill-source.js';
+import { sourceAge } from '../src/source-age.js';
+import { clean } from '../src/text.js';
 import { runInterceptor } from '../src/install-interceptor.js';
 import { installHook, removeHook, detectHookSystem } from '../src/hook-installer.js';
 
@@ -33,7 +42,6 @@ const EXIT_FINDING = 1;
 const EXIT_ERROR = 2;
 
 const PROJECT_MCP_CONFIGS = ['.mcp.json', '.cursor/mcp.json', '.vscode/mcp.json', '.codex/config.toml'];
-const GUARD_DEADLINE_MS = 150_000;
 
 const program = new Command();
 program
@@ -69,21 +77,33 @@ program
   .action(runInstall);
 
 program
-  .command('check-skill <source>')
-  .description('Check an agent skill before you install it (owner/repo, URL or folder)')
+  .command('check <source>')
+  .alias('check-skill')
+  .description('Check a repo, plugin or skill before you install or open it (owner/repo, URL or folder)')
   .option('--offline', 'use the bundled IoC database')
   .option('--json', 'emit JSON output')
-  .action(runCheckSkill);
+  .action(runCheck);
 
 program
   .command('install-guard')
-  .description('Make Claude Code check skills before installing or running them')
+  .description('Make Claude Code check skills, plugins and MCP servers before using them')
   .option('--project', 'add to this project\'s .claude/settings.json instead of your user settings')
+  .option('--managed', 'add to the machine-wide settings, which a project cannot switch off (needs administrator rights)')
   .option('--remove', 'remove the guard')
   .action(runInstallGuard);
 
-// Called by the Claude Code hook; not meant to be typed.
-program.command('guard', { hidden: true }).action(runGuard);
+program
+  .command('approve <name>')
+  .description('Review a skill, plugin or MCP server on this machine and approve it')
+  .option('--offline', 'use the bundled IoC database')
+  .action(approvalCommand(runApprove));
+program.command('revoke <name>').description('Take back an approval').action(approvalCommand(runRevoke));
+program.command('approvals').description('List what you have approved').action(approvalCommand(runApprovals));
+program.command('trust <owner-or-folder>').description('Stop asking about a GitHub owner, or a folder where you write skills').action(approvalCommand(runTrust(true)));
+program.command('untrust <owner-or-folder>').description('Undo trust').action(approvalCommand(runTrust(false)));
+
+// The hook installed by 0.3.0 still calls this. Newer ones start bin/guard.js, which loads faster.
+program.command('guard', { hidden: true }).option('--offline').option('--home <dir>').action((opts) => runGuard([...(opts.offline ? ['--offline'] : []), ...(opts.home ? ['--home', opts.home] : [])]));
 
 // install-hook subcommand: wire patient-zero into the project's pre-commit pipeline.
 program
@@ -143,18 +163,23 @@ async function runScanImpl(opts) {
   const nothing = { findings: [], scanned: {}, errors: [] };
   const results = await Promise.all([
     scanLockfiles(iocs, { root, depth, ecosystem: opts.ecosystem, osv: !opts.offline }),
-    scanSkills(iocs, { root, depth, home: opts.user ? undefined : null }),
+    opts.user ? scanSkills(iocs, { depth }) : { ...nothing, dirs: [] },
     scanMcp(iocs, opts.user ? { root } : { configPaths: PROJECT_MCP_CONFIGS.map((p) => path.join(root, p)) }),
     scanLocalFiles(iocs, opts.user ? { root } : { root, home: root, localAppData: [] }),
     opts.user ? scanProcesses(iocs) : nothing,
     scanGithub(iocs, { enabled: runGithub }),
+    checkTree(iocs, root, { depth }),
   ]);
   const rGithub = results[5];
   scanSpinner?.succeed('Scan complete');
 
-  const allFindings = results.flatMap((r) => r.findings).map((f) => withFamilyRemediation(f, iocs));
+  // A skill can be reached from the home folder and from the scanned one. Report it once.
+  const once = new Map(results.flatMap((r) => r.findings).map((f) => [JSON.stringify([f.indicator.id, f.artifact]), f]));
+  const allFindings = [...once.values()].map((f) => withFamilyRemediation(f, iocs));
   const allErrors = results.flatMap((r) => r.errors);
   const scanned = Object.assign({}, ...results.map((r) => r.scanned));
+  scanned.skills_found = new Set([...results[1].dirs, ...results[6].skillDirs]).size;
+  scanned.skill_files_checked = (results[1].scanned.skill_files_checked ?? 0) + results[6].scanned.skill_files_checked;
   const skipped = [];
   if (rGithub.skipped) skipped.push('GitHub account, add --github');
   if (opts.offline) skipped.push('live OSV.dev lookup, offline');
@@ -216,6 +241,9 @@ async function runInstallImpl(pkgs, opts) {
     osv: !opts.offline,
     onProgress: (event, data) => {
       if (event === 'detect') resolveSpinner && (resolveSpinner.text = `Resolving install (${data.pm})…`);
+      if (event === 'repositories' && !opts.json) {
+        for (const r of data.checked) process.stdout.write(`\n${pc.bold(clean(r.source))}: no known threats in its install scripts or agent files. The rest of its code was not reviewed.\n${describe(r.capabilities).map((l) => `  ${l}`).join('\n')}\n\n`);
+      }
       if (event === 'resolved') resolveSpinner?.succeed(`Resolved ${data.count} packages`);
       if (event === 'scanned' && data.findings === 0) {
         if (useSpinners) process.stdout.write(pc.green(`✅  No known IoCs in proposed install. Passing through.\n\n`));
@@ -276,23 +304,27 @@ function withFamilyRemediation(finding, iocs) {
   return remediation ? { ...finding, indicator: { ...finding.indicator, remediation } } : finding;
 }
 
-// ---------- check-skill ----------
+// ---------- check ----------
 
-async function runCheckSkill(source, opts) {
+async function runCheck(source, opts) {
   let fetched;
   let code = EXIT_ERROR;
   try {
     const start = Date.now();
     const { iocs, source: iocSource, ageMs: iocAgeMs } = await loadIocs({ offline: Boolean(opts.offline) });
-    fetched = await fetchSource(source);
-    const result = await scanSkills(iocs, { root: fetched.dir, home: null, depth: 12, strict: true });
-    if (result.scanned.skills_found === 0) throw new Error(`no skills found in ${source}`);
+    const parsed = parseSource(source);
+    const [age] = await Promise.all([
+      opts.offline || parsed.type === 'local' ? null : sourceAge(parsed),
+      fetchSource(source).then((f) => (fetched = f)),
+    ]);
+    const result = await checkTree(iocs, fetched.dir, { strict: true, installScripts: true });
+    if (result.scanned.skills_found + result.scanned.agent_parts_found === 0) throw new Error(`found nothing in ${source} that an AI agent would read or run`);
     // Report paths inside the source, not the temporary download folder.
     const findings = result.findings.map((f) => ({
       ...f,
-      artifact: { ...f.artifact, path: path.relative(fetched.dir, f.artifact.path) || f.artifact.file },
+      artifact: { ...f.artifact, path: path.relative(result.root, f.artifact.path) || f.artifact.file },
     }));
-    const report = { iocs, findings, scanned: result.scanned, errors: result.errors, skipped: [], durationMs: Date.now() - start, iocSource, iocAgeMs };
+    const report = { iocs, findings, scanned: result.scanned, errors: result.errors, capabilities: result.capabilities, sourceAge: age, skipped: [], durationMs: Date.now() - start, iocSource, iocAgeMs };
     if (opts.json) {
       process.stdout.write(renderJson(report) + '\n');
     } else {
@@ -302,61 +334,94 @@ async function runCheckSkill(source, opts) {
     if (findings.some((f) => severityRank(f.indicator.severity) <= severityRank('medium'))) code = EXIT_FINDING;
     else code = result.errors.length > 0 ? EXIT_ERROR : EXIT_CLEAN;
   } catch (err) {
-    process.stderr.write(pc.red(`patient-zero check-skill: ${err.message}\n`));
+    process.stderr.write(pc.red(`patient-zero check: ${err.message}\n`));
   } finally {
     await fetched?.cleanup();
   }
   process.exitCode = code;
 }
 
+// ---------- approvals ----------
+
+function print(text) {
+  process.stdout.write(text);
+}
+
+/** Run a command that changes or shows approvals, with one place for errors. */
+function approvalCommand(fn) {
+  return async (...args) => {
+    try {
+      await fn(...args);
+    } catch (err) {
+      process.stderr.write(pc.red(`patient-zero: ${err.message}\n`));
+      process.exitCode = EXIT_ERROR;
+    }
+  };
+}
+
+async function runApprove(name, opts) {
+  const { iocs } = await loadIocs({ offline: Boolean(opts.offline) });
+  const count = await approve(name, iocs, { home: realHome(), cwd: process.cwd(), print });
+  print(count > 0 ? pc.green('✅  Approved. You will be asked again if it changes.\n') : 'Nothing was approved.\n');
+}
+
+async function runRevoke(name) {
+  const count = await revoke(name, { home: realHome() });
+  print(count > 0 ? pc.green(`✅  Approval removed for ${name}\n`) : `${name} was not approved.\n`);
+}
+
+async function runApprovals() {
+  const { approved, trusted } = await loadApprovals(realHome());
+  const rows = Object.entries(approved).map(([key, v]) => `  ${key.split(':')[0].padEnd(8)}${clean(v.name).padEnd(32)}${String(v.at).slice(0, 10)}`);
+  print(`${rows.length > 0 ? `Approved\n${rows.sort().join('\n')}` : 'Nothing approved yet.'}\n\nTrusted: ${trusted.map((t) => clean(t)).join(', ') || 'nobody'}\n`);
+}
+
+function runTrust(on) {
+  return async (what) => {
+    const value = await setTrust(what, on, { home: realHome(), cwd: process.cwd() });
+    print(pc.green(`✅  ${value} is ${on ? 'trusted: still checked for threats, but you will not be asked about it' : 'no longer trusted'}\n`));
+  };
+}
+
 // ---------- guard ----------
 
 async function runInstallGuard(opts) {
+  const where = { project: opts.project, managed: opts.managed };
   try {
     if (opts.remove) {
-      const { removed, path: file } = await removeGuard({ project: opts.project });
-      process.stdout.write(removed ? pc.green(`✅  Guard removed from ${file}\n`) : pc.dim(`No guard found in ${file}\n`));
+      const { removed, path: file } = await removeGuard(where);
+      print(removed ? pc.green(`✅  Guard removed from ${file}\n`) : pc.dim(`No guard found in ${file}\n`));
       return;
     }
-    const { action, path: file } = await installGuard({ project: opts.project, cliPath: fileURLToPath(import.meta.url) });
-    process.stdout.write(pc.green(`✅  Guard ${action} in ${file}\n`));
-    process.stdout.write(pc.dim('     Claude Code now checks skills before installing or running them. Restart open sessions.\n'));
-    process.stdout.write(pc.dim('     To remove: patient-zero install-guard --remove\n'));
+    const version = await claudeVersion();
+    if (version && semver.lt(version, MIN_CLAUDE_CODE)) {
+      print(pc.yellow(`⚠️  You have Claude Code ${version}. Some checks need ${MIN_CLAUDE_CODE} or later. Run "claude update".\n`));
+    }
+    const { iocs } = await loadIocs();
+    const { action, path: file } = await installGuard({ ...where, guardPath: path.join(HERE, 'guard.js') });
+    print(pc.green(`✅  Guard ${action} in ${file}\n`));
+
+    const { passed, failed } = await approveExisting(iocs, { home: realHome(), cwd: process.cwd() });
+    if (passed.length > 0) print(`\nChecked and approved what you already have:\n  ${passed.map((n) => clean(n)).join(', ')}\n`);
+    for (const f of failed) print(pc.red(`\nNot approved: ${clean(f.name)}\n${f.reason}\n`));
+
+    print(pc.dim('\nClaude Code now checks skills, plugins and MCP servers before it uses them. Restart open sessions.\n'));
+    if (!opts.managed) print(pc.dim('A project can switch off all hooks in its own settings. To prevent that, run "patient-zero install-guard --managed" as administrator.\n'));
+    print(pc.dim('Before you uninstall patient-zero, run: patient-zero install-guard --remove\n'));
   } catch (err) {
-    process.stderr.write(pc.red(`patient-zero install-guard: ${err.message}\n`));
+    const hint = opts.managed && ['EACCES', 'EPERM'].includes(err.code) ? ' Run this from an administrator terminal.' : '';
+    process.stderr.write(pc.red(`patient-zero install-guard: ${err.message}${hint}\n`));
     process.exitCode = EXIT_ERROR;
   }
 }
 
-/** Claude Code hook contract: exit 2 blocks the tool call and shows stderr to the agent. */
-async function runGuard() {
-  let event;
+/** The installed Claude Code version, or null when it cannot be found. */
+async function claudeVersion() {
   try {
-    const chunks = [];
-    for await (const chunk of process.stdin) chunks.push(chunk);
-    event = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    const { stdout } = await promisify(execFile)('claude', ['--version'], { timeout: 10_000 });
+    return semver.coerce(stdout)?.version ?? null;
   } catch {
-    process.exit(EXIT_CLEAN); // not a hook call
-  }
-  if (!isRelevant(event)) process.exit(EXIT_CLEAN);
-
-  // Claude Code lets the call through if a hook times out, so decide before it does.
-  const deadline = setTimeout(() => {
-    process.stderr.write('patient-zero ran out of time checking this skill, so it was stopped. Tell the user.\n');
-    process.exit(2);
-  }, GUARD_DEADLINE_MS);
-  try {
-    const { iocs } = await loadIocs();
-    const verdict = await evaluate(event, iocs);
-    clearTimeout(deadline);
-    if (verdict.block) {
-      process.stderr.write(`${verdict.reason}\n`);
-      process.exit(2);
-    }
-    process.exit(EXIT_CLEAN);
-  } catch (err) {
-    process.stderr.write(`patient-zero could not check this skill (${err.message}), so it was stopped. Tell the user.\n`);
-    process.exit(2);
+    return null;
   }
 }
 

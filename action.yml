@@ -32,9 +32,9 @@ inputs:
     required: false
     default: 'false'
   version:
-    description: 'Pin a specific patient-zero version (e.g. 0.3.0). Default: latest.'
+    description: 'Run a different published version (e.g. 0.4.0 or latest). Default: the code of the action version you pinned.'
     required: false
-    default: 'latest'
+    default: ''
 
 outputs:
   findings:
@@ -65,12 +65,19 @@ runs:
         PZ_JSON: ${{ inputs.json }}
         PZ_OFFLINE: ${{ inputs.offline }}
         PZ_VERSION: ${{ inputs.version }}
+        PZ_ACTION: ${{ github.action_path }}
       run: |
         set +e
         ARGS=(scan --no-github --no-user --depth "$PZ_DEPTH" --json --sarif "$PZ_SARIF" --report patient-zero.md)
         if [ -n "$PZ_ECOSYSTEM" ]; then ARGS+=(--ecosystem "$PZ_ECOSYSTEM"); fi
         if [ "$PZ_OFFLINE" = "true" ]; then ARGS+=(--offline); fi
-        npx -y "patient-zero@$PZ_VERSION" "${ARGS[@]}" > "$PZ_JSON"
+        if [ -n "$PZ_VERSION" ]; then
+          npx -y "patient-zero@$PZ_VERSION" "${ARGS[@]}" > "$PZ_JSON"
+        else
+          # Run the exact commit the workflow pinned, not whatever was published last.
+          npm ci --prefix "$PZ_ACTION" --omit=dev --ignore-scripts --no-audit --no-fund >&2
+          node "$PZ_ACTION/bin/cli.js" "${ARGS[@]}" > "$PZ_JSON"
+        fi
         CODE=$?
         echo "exit-code=$CODE" >> "$GITHUB_OUTPUT"
         FINDINGS=$(node -e "try { console.log(JSON.parse(require('fs').readFileSync(process.env.PZ_JSON,'utf8')).findings.length) } catch { console.log(0) }")

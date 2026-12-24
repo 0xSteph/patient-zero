@@ -19,7 +19,7 @@ export async function parsePackageLock(filePath) {
       if (key === '' || !entry?.version) continue;
       const name = entry.name ?? extractNameFromNodeModulesPath(key);
       if (!name) continue;
-      out.push({ name, version: entry.version, ecosystem: 'npm' });
+      out.push({ name, version: entry.version, ecosystem: 'npm', ...(/^git[+:]/.test(entry.resolved ?? '') ? { git: entry.resolved } : {}) });
     }
   }
 

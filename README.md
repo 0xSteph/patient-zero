@@ -18,21 +18,62 @@ Thousands of fake skills on skills.sh tell Claude Code, Cursor and Codex to run 
 
 **Already installed some skills?** Run `npx patient-zero@latest`. It checks the skills of every agent on your machine and looks for the stealer itself, including from WSL.
 
-**About to install one?** Check it first. Nothing from it is run:
+**About to install or open something?** Check it first. Nothing from it is run:
 
 ```sh
-npx patient-zero@latest check-skill owner/repo
-npx patient-zero@latest check-skill https://some-site.example
+npx patient-zero@latest check owner/repo
+npx patient-zero@latest check https://some-site.example
 ```
 
-**Want your agent stopped automatically?** Add the guard to Claude Code:
+It reads everything Claude Code would act on: skills, hooks, plugins, MCP servers, commands, agents and project settings. Then it tells you what the thing can do:
+
+```text
+⚠️   No known threats found, but read the warnings below. 1 file could not be read.
+
+What it can do
+  New source   the repository is 3 days old
+  Runs         2 scripts (Node, PowerShell)
+  Starts       by itself: when a session opens
+  Reads        your AWS keys, .env files
+  Contacts     api.example.com
+  Not read     1 file (helper.pyc)
+  Warning: It can read credentials and also reach the internet.
+```
+
+## A gatekeeper for Claude Code
 
 ```sh
 npm install -g patient-zero
 patient-zero install-guard
 ```
 
-Claude Code then checks every skill before it installs, loads or runs it, and blocks anything that looks malicious or can't be checked. Remove it with `patient-zero install-guard --remove`. The guard supports Claude Code only for now; `check-skill` and the scan work for every agent.
+Before Claude Code loads a skill, runs one, installs one or calls an MCP server's tools, patient-zero checks it:
+
+| | |
+|---|---|
+| **Looks malicious, or can't be checked** | Blocked |
+| **New to you** | You are asked, with a summary of what it can do |
+| **Changed since you approved it** | You are asked again, and shown what is new |
+| **Approved and unchanged** | Nothing happens |
+
+If you type a new skill's command yourself, it is stopped once with the summary. Send it again to approve it.
+
+```sh
+patient-zero approvals              # what you have approved
+patient-zero approve <name>         # review something and approve it
+patient-zero revoke <name>          # take an approval back
+patient-zero trust <owner|folder>   # stop asking about a publisher, or a folder where you write skills
+```
+
+Skills from your own claude.ai account and from Anthropic are trusted from the start. Trusted things are still checked for threats.
+
+**Three limits to know about:**
+
+- **A plugin or MCP server you install yourself can start before patient-zero sees it**, because Claude Code has no event for that. Run `check` first. You are told about unapproved ones when a session starts.
+- **A project can switch off all hooks in its own settings**, this guard included. `check` reports that setting. To make it impossible, run `patient-zero install-guard --managed` as administrator.
+- **Without anyone to ask**, such as in `claude -p` scripts, anything you have not approved is refused.
+
+Needs Claude Code 2.1.332 or later. Before you uninstall patient-zero, run `patient-zero install-guard --remove`, or Claude Code will block actions because the check is missing.
 
 How detection works, and what it can miss: [docs/SKILLS.md](docs/SKILLS.md).
 
@@ -44,10 +85,12 @@ npx patient-zero@latest install <package>
 
 Works out everything the install would pull in, checks all of it, and only then installs. If something is malicious, or can't be checked, nothing is installed and no install script runs. Supports npm and pnpm.
 
+For packages from a GitHub repository (`github:owner/repo`), the install scripts and agent files are read first. The rest of the package's code is not reviewed.
+
 ## In CI
 
 ```yaml
-- uses: 0xSteph/patient-zero@v0.3.0
+- uses: 0xSteph/patient-zero@v0.4.0
   with:
     fail-on: medium   # critical | high | medium | low | info
 
@@ -64,7 +107,8 @@ The job also fails if the scan could not finish. For a pre-commit hook, run `npx
 | | |
 |---|---|
 | **Packages** | `package-lock.json`, `npm-shrinkwrap.json`, `pnpm-lock.yaml`, `yarn.lock`, `bun.lock`, `requirements.txt` (pinned versions), `poetry.lock`, `uv.lock` |
-| **Agent skills** | Skills in your project and in `~/.<agent>/skills`, plus `CLAUDE.md`, `AGENTS.md`, `.cursorrules` and similar files |
+| **Agent skills** | Skills in your project and in `~/.<agent>/skills`, plus `CLAUDE.md`, `AGENTS.md`, `.cursorrules`, commands and agents |
+| **Things that start by themselves** | Hooks, plugins, background monitors, VS Code tasks and risky project settings |
 | **MCP servers** | Claude, Cursor, VS Code, Cline, Windsurf, Codex and Gemini configs |
 | **Your machine** | Known malware processes and files left behind |
 | **GitHub account** | Repositories created with stolen credentials. Off unless you add `--github` |
@@ -76,7 +120,7 @@ Package versions are checked against two sources:
 
 ### What leaves your machine
 
-Package names and versions from your lockfiles go to `api.osv.dev`. If you have private package names you don't want to send, use `--offline`: only named attacks are checked then. The threat list is downloaded from this repo. Nothing else is sent.
+Package names and versions from your lockfiles go to `api.osv.dev`. If you have private package names you don't want to send, use `--offline`: only named attacks are checked then. The threat list is downloaded from this repo. When you check something from GitHub, or the guard sees one being installed, GitHub is asked how old the repository and its account are. Nothing else is sent.
 
 ## Exit codes
 
@@ -92,7 +136,7 @@ Read [docs/RESPONSE.md](docs/RESPONSE.md) before you act. **Don't revoke tokens 
 
 ## What it is not
 
-It's not antivirus or a sandbox, and it doesn't look for ordinary vulnerabilities (CVEs). It recognises known malware and suspicious patterns in skills. A clean result means nothing known was found, not that something is safe.
+It's not antivirus or a sandbox, and it doesn't look for ordinary vulnerabilities (CVEs). It recognises known malware and suspicious patterns in skills. "No known threats" means exactly that, not that something is safe.
 
 ## Contributing
 
