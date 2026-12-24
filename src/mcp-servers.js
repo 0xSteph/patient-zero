@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { readdir, readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
+import { keyFor } from './approvals.js';
 import { collect } from './components.js';
 import { parseJsonc } from './jsonc.js';
 import { loadsExtraCode } from './patterns.js';
@@ -60,6 +61,12 @@ export async function installedPlugins(home) {
   await walk(path.join(home, '.claude/plugins'), 0);
   return out.sort((a, b) => a.path.localeCompare(b.path));
 }
+
+/**
+ * Where an approval for a server is kept. A project's server belongs to the folder of its .mcp.json,
+ * wherever inside it Claude Code was started.
+ */
+export const serverKey = (source, name, servers) => keyFor('mcp', `${source}:${name}:${source === 'project' ? servers.filter((s) => path.basename(s.file) === '.mcp.json').map((s) => path.dirname(s.file))[0] ?? '' : ''}`);
 
 export const launchLine = (s) => [s.command, ...s.args].filter(Boolean).join(' ');
 

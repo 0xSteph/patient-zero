@@ -67,13 +67,14 @@ Before Claude Code loads a skill, runs one, installs one or calls an MCP server'
 
 For an MCP server, "changed" covers how it starts, its environment settings, and the script it runs. If it comes from npm or PyPI, that package is looked up in the malware lists too.
 
-If you type a new skill's command yourself, it is stopped once with the summary. Send it again to approve it.
+If you type a new skill's command yourself, it is stopped once with the summary. Send it again in the same session to approve it.
 
 ```sh
 patient-zero approvals              # what you have approved
 patient-zero approve <name>         # review something and approve it
 patient-zero revoke <name>          # take an approval back
-patient-zero trust <owner|folder>   # stop asking about a publisher, or a folder where you write skills
+patient-zero trust github:<owner>   # stop asking about a publisher
+patient-zero trust ./my-skills      # stop asking about a folder where you write skills
 ```
 
 Skills from your own claude.ai account and from Anthropic are trusted from the start. Trusted things are still checked for threats.

@@ -1,10 +1,10 @@
-import { realpath } from 'node:fs/promises';
+import { realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { createInterface } from 'node:readline/promises';
-import { keyFor, loadApprovals, updateApprovals } from './approvals.js';
+import { forgetRecent, keyFor, loadApprovals, updateApprovals } from './approvals.js';
 import { describe } from './capabilities.js';
 import { inspect, isTrusted, malicious, record } from './guard.js';
-import { checkServerPackage, describeServer, installedPlugins, pluginServers, serverParts, serversOnDisk } from './mcp-servers.js';
+import { checkServerPackage, describeServer, installedPlugins, pluginServers, serverKey, serverParts, serversOnDisk } from './mcp-servers.js';
 import { checkTree, filesUnder } from './repo-check.js';
 import { describeAi } from './reporter.js';
 import { skillDirs, findSkill } from './skill-finder.js';
@@ -33,18 +33,18 @@ async function pluginEntry(plugin, iocs) {
   const key = keyFor('plugin', plugin.path);
   const records = { [key]: { ...record({ ...result, relFiles: filesUnder(result.files, result.root) }, target), name: clean(plugin.name) } };
   for (const dir of result.skillDirs) records[keyFor('skill', dir)] = record({ relFiles: filesUnder(result.files, dir), capabilities: result.capabilities }, { path: dir });
-  for (const s of await pluginServers(plugin)) Object.assign(records, await serverRecord('plugin', `plugin:${plugin.name}:${s.name}`, s, ''));
+  for (const s of await pluginServers(plugin)) Object.assign(records, await serverRecord('plugin', `plugin:${plugin.name}:${s.name}`, s));
   return { label: `plugin ${plugin.path}`, key, records, lines: describe(result.capabilities), blocked: malicious(result, clean(plugin.name))?.reason ?? null, odd: oddities(result), texts: result.texts };
 }
 
 /** Things worth a look that are not enough to block. */
 const oddities = ({ findings }) => findings.filter((f) => f.indicator.severity === 'medium').map((f) => `${f.indicator.description} (${clean(f.artifact.file)})`);
 
-const serverRecord = async (source, name, server, cwd) => ({ [keyFor('mcp', `${source}:${name}:${source === 'project' ? path.resolve(cwd) : ''}`)]: { name: clean(name), files: await serverParts([server]), at: new Date().toISOString() } });
+const serverRecord = async (source, name, server) => ({ [serverKey(source, name, [server])]: { name: clean(name), files: await serverParts([server]), at: new Date().toISOString() } });
 
-async function serverEntry(s, iocs, { cwd, online }) {
+async function serverEntry(s, iocs, { online }) {
   const inProject = path.basename(s.file) === '.mcp.json';
-  const records = inProject ? await serverRecord('project', s.name, s, cwd) : { ...(await serverRecord('user', s.name, s, '')), ...(await serverRecord('local', s.name, s, '')) };
+  const records = inProject ? await serverRecord('project', s.name, s) : { ...(await serverRecord('user', s.name, s)), ...(await serverRecord('local', s.name, s)) };
   const pkg = online ? await checkServerPackage([s.command, ...s.args], iocs) : null;
   return { label: `MCP server in ${s.file}`, key: Object.keys(records)[0], records, lines: [...describeServer(s), ...(pkg && !pkg.malicious ? [pkg.line] : [])], blocked: pkg?.malicious ? `patient-zero blocked this: ${pkg.line}.` : null };
 }
@@ -69,9 +69,13 @@ export async function approve(name, iocs, { home, cwd, print, confirm = askInTer
   return approved;
 }
 
+/** An agent's shell has no terminal, so it cannot answer for the user. */
+export function needPerson(what) {
+  if (!process.stdin.isTTY || !process.stdout.isTTY) throw new Error(`${what} needs a person. Run this in your own terminal.`);
+}
+
 async function askInTerminal(question) {
-  // An agent's shell has no terminal, so it cannot answer for the user.
-  if (!process.stdin.isTTY || !process.stdout.isTTY) throw new Error('approving needs a person. Run this in your own terminal.');
+  needPerson('approving');
   const rl = createInterface({ input: process.stdin, output: process.stdout });
   try {
     return /^y(?:es)?$/i.test((await rl.question(question)).trim());
@@ -80,19 +84,31 @@ async function askInTerminal(question) {
   }
 }
 
+/** Take back an approval, together with everything approved as part of it. */
 export async function revoke(name, { home }) {
+  await forgetRecent(home);
   return updateApprovals(home, (doc) => {
-    const keys = Object.keys(doc.approved).filter((k) => doc.approved[k].name === name);
-    for (const k of keys) delete doc.approved[k];
-    return keys.length;
+    const named = Object.keys(doc.approved).filter((k) => doc.approved[k].name === name);
+    const plugins = named.filter((k) => k.startsWith('plugin:')).map((k) => k.slice('plugin:'.length));
+    const within = (k) => plugins.some((p) => k.replace(/^\w+:/, '').startsWith(p + path.sep)) || (plugins.length > 0 && k.startsWith(`mcp:plugin:plugin:${name.toLowerCase()}:`)) || (plugins.length > 0 && k.startsWith(`mcp:plugin:plugin:${name}:`));
+    const all = new Set([...named, ...Object.keys(doc.approved).filter(within)]);
+    for (const k of all) delete doc.approved[k];
+    return all.size;
   });
 }
 
-/** Trust a GitHub owner, or a folder such as one where you write your own skills. */
+/**
+ * Trust a GitHub owner, or a folder such as one where you write your own skills. A bare name that is
+ * also a folder here is refused, because trusting the wrong one trusts a stranger.
+ */
 export async function setTrust(what, on, { home, cwd }) {
-  const value = /^[\w.-]+$/.test(what) && what !== '.' && what !== '..' ? what : await realpath(path.resolve(cwd, what)).catch(() => path.resolve(cwd, what));
+  const owner = /^(?:github:)?([\w-][\w.-]*)$/.exec(what)?.[1];
+  const isFolder = (p) => stat(path.resolve(cwd, p)).then((s) => s.isDirectory(), () => false);
+  if (owner && !what.startsWith('github:') && (await isFolder(what))) throw new Error(`"${what}" is a folder here and could also be a GitHub account. Say which: ./${what} or github:${what}`);
+  if (!owner && on && !(await isFolder(what))) throw new Error(`${what} is not a folder`);
+  const value = owner ?? (await realpath(path.resolve(cwd, what)).catch(() => path.resolve(cwd, what)));
   await updateApprovals(home, (doc) => void (doc.trusted = on ? [...new Set([...doc.trusted, value])] : doc.trusted.filter((t) => t !== value)));
-  return value;
+  return { value, kind: owner ? 'GitHub account' : 'folder' };
 }
 
 /** What is already installed when the guard is added. Approve what passes, so day one is not all prompts. */

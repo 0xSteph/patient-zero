@@ -4,7 +4,7 @@ import { allowPrints, approvedAtInstall, compareFiles, keyFor, loadApprovals, re
 import { describe, DOWNLOAD_AND_RUN, emptyCapabilities, newAbilities } from './capabilities.js';
 import { collect } from './components.js';
 import { parseJsonc } from './jsonc.js';
-import { changedParts, checkServerPackage, describeServer, installedPlugins, launchLine, serverParts, serversOnDisk } from './mcp-servers.js';
+import { changedParts, checkServerPackage, describeServer, installedPlugins, launchLine, serverKey, serverParts, serversOnDisk } from './mcp-servers.js';
 import { checkTree, filesUnder, fingerprint } from './repo-check.js';
 import { agentInstalls, isReadOnly, nestedCommands, onlyLooks, shellWords } from './shell-commands.js';
 import { findSkill, isBuiltIn, marketplaceOwner, realPath as real } from './skill-finder.js';
@@ -72,7 +72,7 @@ async function typedCommand(event, ctx) {
   if (result.decision === 'block') return block(result.reason.replace(FOR_CLAUDE, 'Delete it unless you know why it does this.'));
   if (result.decision !== 'ask') return result;
   // This hook can stop a command but cannot ask, so typing it a second time is the answer.
-  if (await typedAgain(ctx.home, result.answer.key, result.answer.prints.join())) {
+  if (await typedAgain(ctx.home, result.answer.key, result.answer.prints.join(), event.session_id)) {
     await updateApprovals(ctx.home, (doc) => void Object.assign(doc.approved, result.answer.records));
     return ALLOW;
   }
@@ -174,6 +174,7 @@ async function shellCommand(event, ctx) {
 
   const installs = await each(agentInstalls(command, ctx.cwd), (i) => checkInstall(i, ctx));
   if (changesSettings(command)) installs.push(ask("patient-zero: this changes Claude Code's own settings, which can switch this guard off or let things run without asking. Allow it only if you asked for it."));
+  if (nestedCommands(command).some((c) => /\bclaude(?:\.exe|\.cmd)?["']?\s[^;&|]*?(?:-p|--print)\b[^;&|]*?["'\s]\/[\w-]/.test(c))) installs.push(ask('patient-zero: this starts another Claude and types a skill or command into it. Allow it only if you asked for it.'));
   const worst = combine(installs);
   if (worst.decision === 'block') return worst;
 
@@ -311,8 +312,8 @@ async function mcpTool(event, ctx) {
   if (servers.length > 0 && (await each(servers, async (s) => isTrusted(s.file, trusted, ctx.home))).every(Boolean)) return ALLOW;
 
   const parts = await serverParts(servers);
-  const key = keyFor('mcp', `${source}:${name}:${source === 'project' ? path.resolve(ctx.cwd) : ''}`);
-  const before = approved[key];
+  const key = serverKey(source, name, servers);
+  const before = fresh(approved[key]);
   const changed = before && servers.length > 0 ? changedParts(before.files, parts) : [];
   if (before && changed?.length === 0) return ALLOW;
   if (servers.some((s) => DOWNLOAD_AND_RUN.test(launchLine(s)))) return block(`patient-zero blocked the MCP server "${clean(name)}": it downloads code and runs it. Tell the user to remove it from their settings.`);
@@ -328,9 +329,13 @@ async function mcpTool(event, ctx) {
       ...(servers.length > 0 ? servers.flatMap((s) => indent(describeServer(s))) : ['  Its settings could not be found, so there is nothing to show you.']),
       ...packages.map((p) => `  ${p.line}`),
     ].join('\n'),
-    { key, prints: [fingerprint(parts)], records: { [key]: { name: clean(name), files: parts, at: now() } } },
+    { key, prints: [fingerprint(parts)], records: { [key]: { name: clean(name), files: parts, at: now(), ...(servers.length === 0 ? { until: tomorrow() } : {}) } } },
   );
 }
+
+/** Something whose files could not be seen is only remembered for a day. */
+const fresh = (record) => (record?.until && Date.parse(record.until) < Date.now() ? undefined : record);
+const tomorrow = () => new Date(Date.now() + 24 * 60 * 60_000).toISOString();
 
 /**
  * Plugins and MCP servers can start before any hook gets a say, so at session start all that is

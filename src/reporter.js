@@ -99,6 +99,9 @@ export function renderTerminal(args) {
     lines.push('');
   }
 
+  // Findings say something was found, not that everything was looked at.
+  if (findings.length > 0 && errors.length > 0) lines.push(pc.yellow('⚠️  This scan is incomplete. See the errors below.'), '');
+
   // Summary line
   lines.push(pc.dim(renderScanLine(scanned, skipped)));
   lines.push(pc.dim(renderMetaLine(iocs, durationMs, iocSource, iocAgeMs)));
@@ -106,7 +109,7 @@ export function renderTerminal(args) {
   if (errors.length > 0) {
     lines.push('');
     lines.push(pc.yellow(`Scanner errors (${errors.length}):`));
-    for (const e of errors) lines.push(pc.yellow(`  - ${e}`));
+    for (const e of errors) lines.push(pc.yellow(`  - ${printable(e)}`));
   }
 
   lines.push('');
@@ -155,26 +158,29 @@ function renderArtifact(finding) {
   const { indicator: ind, artifact: art } = finding;
   switch (ind.type) {
     case 'package':
-      return `${pc.bold('Package:')} ${art.name}@${art.version} in ${art.lockfile}`;
+      return `${pc.bold('Package:')} ${printable(art.name)}@${printable(art.version)} in ${printable(art.lockfile)}`;
     case 'file':
-      return `${pc.bold('File:')} ${art.path}`;
+      return `${pc.bold('File:')} ${printable(art.path)}`;
     case 'process':
-      return `${pc.bold('Process:')} ${art.process}`;
+      return `${pc.bold('Process:')} ${printable(art.process)}`;
     case 'github':
-      return `${pc.bold('Repo:')} ${art.repo}${art.reasons ? ` (${art.reasons.join(', ')})` : ''}`;
+      return `${pc.bold('Repo:')} ${printable(art.repo)}${art.reasons ? ` (${printable(art.reasons.join(', '))})` : ''}`;
     case 'network':
-      return `${pc.bold('Network:')} ${art.value ?? JSON.stringify(art)}`;
+      return `${pc.bold('Network:')} ${printable(art.value ?? JSON.stringify(art))}`;
     case 'mcp':
-      return `${pc.bold('MCP server:')} ${art.server} in ${art.config}${art.url ? ` (url: ${art.url})` : ''}`;
+      return `${pc.bold('MCP server:')} ${printable(art.server)} in ${printable(art.config)}${art.url ? ` (url: ${printable(art.url)})` : ''}`;
     case 'skill':
-      return `${art.part ? pc.bold('File:') : `${pc.bold('Skill:')} ${art.skill} ·`} ${printable(art.path)}${art.line ? `:${art.line}` : ''}${art.evidence ? `\n     ${pc.bold('Matched:')} ${art.evidence}` : ''}`;
+      return `${art.part ? pc.bold('File:') : `${pc.bold('Skill:')} ${printable(art.skill)} ·`} ${printable(art.path)}${art.line ? `:${art.line}` : ''}${art.evidence ? `\n     ${pc.bold('Matched:')} ${printable(art.evidence)}` : ''}`;
     default:
-      return JSON.stringify(art);
+      return printable(JSON.stringify(art));
   }
 }
 
-/** File names in a hostile skill may contain terminal escape codes. */
-function printable(s) {
+/**
+ * Names, values and error messages can come from a hostile file. Terminal codes in them could wipe
+ * the report and draw another one.
+ */
+export function printable(s) {
   return String(s).replace(/[\x00-\x1f\x7f-\x9f]/g, '?');
 }
 

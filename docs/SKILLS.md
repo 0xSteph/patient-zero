@@ -101,7 +101,7 @@ These are small sets and the answer can differ between runs. A cleverer attempt 
 
 ## The Claude Code guard
 
-`patient-zero install-guard` adds hooks to `~/.claude/settings.json` (or the project's, with `--project`, or the machine's, with `--managed`):
+`patient-zero install-guard` adds hooks to `~/.claude/settings.json` (or to your own `.claude/settings.local.json` in one project, with `--project`, or to the machine's settings, with `--managed`):
 
 | Hook | What it covers |
 |---|---|
@@ -121,7 +121,9 @@ For MCP servers, the approval covers the launch command, address, headers, envir
 
 The guard also asks before a command changes Claude Code's own settings files.
 
-Claude cannot approve anything itself: `patient-zero approve` needs a terminal, and the guard stops Claude from running it or editing the approvals.
+`revoke` also forgets everything you allowed in the last day, so nothing brings the approval back. An MCP server whose settings can't be found is only remembered for a day.
+
+Claude cannot approve anything itself: `patient-zero approve`, `trust` and `install-guard --remove` need a terminal, and the guard stops Claude from running it or editing the approvals.
 
 ## What it can miss
 
