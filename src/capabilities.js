@@ -1,5 +1,5 @@
-import { ENV_DUMP, NETWORK } from './patterns.js';
-import { clean } from './text.js';
+import { ENV_DUMP, NETWORK, reverseShell, runsDecoded, runsDownload, runsSavedDownload } from './patterns.js';
+import { clean, joinLines } from './text.js';
 
 /**
  * States what a skill, plugin or repo can do. These are facts for a person to weigh, not
@@ -32,18 +32,16 @@ const REGISTRY = /\b(?:npm|pnpm|yarn)\s+config\s+set\s+(?:\S*:)?registry\b|^\s*(
 const HOME_REGISTRY = /https?:\/\/(?:registry\.npmjs\.org|registry\.yarnpkg\.com|pypi\.org|proxy\.golang\.org)\b/i;
 const INSTALLS = /\b(?:npm|pnpm|yarn|bun)\s+(?:i|install|add)\s+(?!-)[@\w]|\bnpx\s+(?:-y\s+|--yes\s+)?[@\w]|\bpip3?\s+install\s+(?!-r)|\buvx\s+\w|\bcargo\s+install\b|\bgo\s+install\b|\bbrew\s+install\b/i;
 
-/** Downloads code and hands it straight to an interpreter, or decodes it into one. */
-export const DOWNLOAD_AND_RUN = new RegExp(
-  [
-    String.raw`\b(?:curl|wget|iwr|irm|Invoke-WebRequest|Invoke-RestMethod)\b[^\n|;&]{0,2000}\|\s*(?:sudo\s+(?:-\w+\s+)*)?(?:(?:ba|z|da)?sh|iex|Invoke-Expression|node|bun|python3?)\b`,
-    String.raw`\b(?:ba|z|da)?sh\b[^\n|;&]{0,20}(?:<\(|\$\()\s*(?:curl|wget)\b`,
-    String.raw`\beval\s+["']?\$\(\s*(?:curl|wget)\b`,
-    String.raw`\b(?:iex|Invoke-Expression)\b[^\n]{0,80}(?:DownloadString|\biwr\b|\birm\b|Invoke-WebRequest|Invoke-RestMethod)`,
-    String.raw`\bbase64\s+(?:-d|-D|--decode)\b[^\n|]{0,2000}\|\s*(?:ba|z|da)?sh\b`,
-    String.raw`\b(?:powershell|pwsh)(?:\.exe)?\b[^\n|;]{0,2000}?\s-e(?:nc|ncodedcommand)?\s+[A-Za-z0-9+/=]{40,}`,
-  ].join('|'),
-  'i',
-);
+/**
+ * Downloads code and runs it, or decodes it and runs that, or takes commands from another machine.
+ * Used for things that start by themselves, so unlike the rules it accepts no address as normal.
+ */
+export const DOWNLOAD_AND_RUN = {
+  test(command) {
+    const { text } = joinLines(command);
+    return Boolean(runsDownload(text) || runsDecoded(text) || runsSavedDownload(text) || reverseShell(text));
+  },
+};
 
 export function emptyCapabilities() {
   return { scripts: {}, starts: [], reads: [], contacts: [], runs_downloads: false, redirects_packages: [], installs_packages: false, preapproved: [], not_read: [] };
