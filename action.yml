@@ -72,7 +72,9 @@ runs:
         if [ -n "$PZ_ECOSYSTEM" ]; then ARGS+=(--ecosystem "$PZ_ECOSYSTEM"); fi
         if [ "$PZ_OFFLINE" = "true" ]; then ARGS+=(--offline); fi
         if [ -n "$PZ_VERSION" ]; then
-          npx -y "patient-zero@$PZ_VERSION" "${ARGS[@]}" > "$PZ_JSON"
+          # From an empty folder: npm would obey an .npmrc in the repo and could fetch another package.
+          (cd "$(mktemp -d)" && npm install --no-save --ignore-scripts --no-audit --no-fund --prefix . "patient-zero@$PZ_VERSION" >&2 && pwd > "$RUNNER_TEMP/pz-dir")
+          node "$(cat "$RUNNER_TEMP/pz-dir")/node_modules/patient-zero/bin/cli.js" "${ARGS[@]}" > "$PZ_JSON"
         else
           # Run the exact commit the workflow pinned, not whatever was published last.
           npm ci --prefix "$PZ_ACTION" --omit=dev --ignore-scripts --no-audit --no-fund >&2

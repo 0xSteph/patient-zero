@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import '../src/safe-start.js';
 import { execFile } from 'node:child_process';
 import { readFile, stat, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';

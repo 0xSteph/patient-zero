@@ -38,6 +38,6 @@ function resolve(value, text) {
 
 /** Environment settings that put extra code into a program before it does anything else. */
 export function loadsExtraCode(name, value) {
-  if (name === 'NODE_OPTIONS') return /(?:^|\s)(?:-r|--require|--import|--loader|--experimental-loader)\b/.test(String(value));
+  if (name === 'NODE_OPTIONS') return /(?:^|[\s"'])(?:-r|--require|--import|--loader|--experimental-loader)\b/.test(String(value));
   return /^(?:LD_PRELOAD|DYLD_INSERT_LIBRARIES|BASH_ENV|PYTHONSTARTUP)$/i.test(name);
 }

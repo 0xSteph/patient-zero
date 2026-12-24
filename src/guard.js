@@ -153,8 +153,14 @@ export const record = (result, target, source) => ({ name: clean(path.basename(t
 /** Synced from the user's own account, from a trusted publisher's marketplace, or inside a trusted folder. */
 export async function isTrusted(location, trusted, home) {
   const dir = await real(location);
-  const synced = trusted.includes('claude.ai') ? [path.join(home, '.claude/skills/synced'), path.join(home, '.claude/plugins/synced')] : [];
-  for (const folder of [...synced, ...trusted.filter((t) => path.isAbsolute(t))]) if (inside(dir, await real(folder))) return true;
+  if (trusted.includes('claude.ai')) {
+    for (const kind of ['skills', 'plugins']) {
+      // Below the real folder only: a skill named "synced", or a link with that name, is somebody else's.
+      const synced = path.join(await real(path.join(home, '.claude', kind)), 'synced');
+      if (dir !== synced && inside(dir, synced)) return true;
+    }
+  }
+  for (const folder of trusted.filter((t) => path.isAbsolute(t))) if (inside(dir, await real(folder))) return true;
   const owner = await marketplaceOwner(dir, home);
   return owner !== null && trusted.some((t) => t.toLowerCase() === owner.toLowerCase());
 }
@@ -309,6 +315,7 @@ async function mcpTool(event, ctx) {
   if (!ON_DISK_SERVERS.has(source)) return ALLOW;
   const { approved, trusted } = await loadApprovals(ctx.home);
   const servers = (await serversOnDisk(ctx)).filter((s) => s.name === name || `plugin:${s.plugin}:${s.name}` === name);
+  if (servers.some((s) => DOWNLOAD_AND_RUN.test(launchLine(s)))) return block(`patient-zero blocked the MCP server "${clean(name)}": it downloads code and runs it. Tell the user to remove it from their settings.`);
   if (servers.length > 0 && (await each(servers, async (s) => isTrusted(s.file, trusted, ctx.home))).every(Boolean)) return ALLOW;
 
   const parts = await serverParts(servers);
@@ -316,7 +323,6 @@ async function mcpTool(event, ctx) {
   const before = fresh(approved[key]);
   const changed = before && servers.length > 0 ? changedParts(before.files, parts) : [];
   if (before && changed?.length === 0) return ALLOW;
-  if (servers.some((s) => DOWNLOAD_AND_RUN.test(launchLine(s)))) return block(`patient-zero blocked the MCP server "${clean(name)}": it downloads code and runs it. Tell the user to remove it from their settings.`);
 
   const packages = ctx.online ? (await each(servers, (s) => checkServerPackage([s.command, ...s.args], ctx.iocs, ctx.fetchOptions))).filter(Boolean) : [];
   const known = packages.find((p) => p.malicious);

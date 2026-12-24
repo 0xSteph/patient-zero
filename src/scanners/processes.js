@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { platform } from 'node:os';
+import path from 'node:path';
 
 const execFileAsync = promisify(execFile);
 const INTERPRETERS = /^(?:ba|z|da|k)?sh$|^(?:node|bun|deno|python[\d.]*|osascript)$/;
@@ -61,7 +62,7 @@ const basename = (p) => p.replace(/\\/g, '/').split('/').pop().toLowerCase();
 async function listProcesses(plat) {
   const opts = { maxBuffer: 32 * 1024 * 1024 };
   if (plat === 'win32') {
-    const { stdout } = await execFileAsync('tasklist', ['/FO', 'CSV', '/NH'], opts);
+    const { stdout } = await execFileAsync(path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'tasklist.exe'), ['/FO', 'CSV', '/NH'], opts);
     return stdout
       .split('\n')
       .map((l) => l.split(',')[0]?.replace(/^"|"$/g, '').trim())

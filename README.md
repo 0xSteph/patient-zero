@@ -12,6 +12,8 @@ npx patient-zero@latest
 
 No signup, no config, no telemetry.
 
+**Checking a repo you don't trust?** Run it from outside that repo, for example in your home folder: `npx patient-zero@latest check ./the-repo`. Inside it, npm follows the repo's own `.npmrc`, which can make it download something else under this name.
+
 ## Fake AI agent skills (December 2026)
 
 Thousands of fake skills on skills.sh tell Claude Code, Cursor and Codex to run a script that installs a Windows password stealer ([SafeDep's analysis](https://safedep.io/blog/malicious-agent-skills-skills-sh-infostealer)). The agent isn't hacked. It just follows the skill's instructions.
@@ -82,7 +84,7 @@ Skills from your own claude.ai account and from Anthropic are trusted from the s
 **Three limits to know about:**
 
 - **A plugin or MCP server you install yourself can start before patient-zero sees it**, because Claude Code has no event for that. Run `check` first. You are told about unapproved ones when a session starts.
-- **A project can switch off all hooks in its own settings**, this guard included. `check` reports that setting. To make it impossible, run `patient-zero install-guard --managed` as administrator.
+- **A project can switch off all hooks in its own settings**, this guard included. `check` reports that setting. To prevent that, run `patient-zero install-guard --managed` as administrator.
 - **Without anyone to ask**, such as in `claude -p` scripts, anything you have not approved is refused.
 
 Needs Claude Code 2.1.332 or later. Before you uninstall patient-zero, run `patient-zero install-guard --remove`, or Claude Code will block actions because the check is missing.

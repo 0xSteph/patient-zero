@@ -18,6 +18,17 @@ const MANAGED = {
 /** Checks that fail, time out or cannot start stop the action instead of letting it through. */
 const checked = (program) => ({ type: 'command', ...program, timeout: 180, onFailure: 'block' });
 
+/**
+ * Start Node without NODE_OPTIONS. A project's settings can set it, and Node would run the project's
+ * code before the first line of the guard, which could then answer yes to everything.
+ */
+export function cleanStart(words, plat = process.platform, systemRoot = process.env.SystemRoot ?? 'C:\\Windows') {
+  if (plat !== 'win32') return { command: '/usr/bin/env', args: ['-u', 'NODE_OPTIONS', ...words] };
+  // cmd would act on these characters. A guard that cannot start blocks everything, which is worse.
+  if (words.some((w) => /[&|<>^%!"]/.test(w))) return { command: words[0], args: words.slice(1) };
+  return { command: path.win32.join(systemRoot, 'System32', 'cmd.exe'), args: ['/d', '/c', 'set', 'NODE_OPTIONS=&', ...words] };
+}
+
 /** `program` is a command with a list of arguments, so no shell has to understand the quoting. */
 function hooksFor(program) {
   return {
@@ -44,7 +55,7 @@ export async function installGuard({ guardPath, project = false, managed = false
   const { file, settings } = await load({ project, managed, cwd, home, managedDir });
   const existed = strip(settings);
   settings.hooks ??= {};
-  for (const [event, group] of Object.entries(hooksFor({ command: await lastingNode(nodePath), args: [guardPath, TAG] }))) {
+  for (const [event, group] of Object.entries(hooksFor(cleanStart([await lastingNode(nodePath), guardPath, TAG])))) {
     settings.hooks[event] ??= [];
     settings.hooks[event].push(group);
   }
