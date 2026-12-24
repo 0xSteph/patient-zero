@@ -1,6 +1,9 @@
 import { spawn } from 'node:child_process';
 import { createPackageMatcher } from './package-match.js';
 import { osvFindings } from './osv.js';
+import { checkTree } from './repo-check.js';
+import { fetchSource } from './skill-source.js';
+import { githubRepo } from './source-age.js';
 import { detectPackageManager, packageManagerCommand, resolveInstallTree } from './scanners/install-tree.js';
 
 /**
@@ -15,6 +18,43 @@ export function matchTreeAgainstIocs(resolved, iocs) {
   return resolved.flatMap((entry) =>
     match(entry).map((indicator) => ({ indicator, artifact: installArtifact(entry) })),
   );
+}
+
+/**
+ * Packages named by a repository or address instead of a registry name. OSV.dev only knows
+ * registry packages, so looking these up by name would check somebody else's code.
+ * @returns {{ git: string[], other: string[] }} `git` can be fetched and read; `other` cannot
+ */
+export function outsideRegistry(pkgs) {
+  const git = [];
+  const other = [];
+  for (const pkg of pkgs) {
+    const spec = pkg.replace(/^(?:@[\w.-]+\/)?[\w.-]+@(?=[a-z+]+:|[\w-]+\/)/i, '');
+    const short = /^(?:github:)?([\w-][\w.-]*\/[\w.-]+?)(?:\.git)?(?:#([\w./-]+))?$/.exec(spec);
+    const gh = githubRepo(spec);
+    if (short) git.push(`${short[1]}${short[2] ? `#${short[2]}` : ''}`);
+    else if (gh && !/\.t(?:ar\.)?gz\b/.test(spec)) git.push(`${gh.owner}/${gh.repo}${/#([\w./-]+)$/.exec(spec)?.[0] ?? ''}`);
+    else if (/^[a-z+]+:/i.test(spec) && !/^npm:/i.test(spec)) other.push(pkg);
+  }
+  return { git, other };
+}
+
+/** Read repositories before a package manager runs anything from them. */
+async function checkRepositories(sources, iocs, cwd, fetchSourceFn) {
+  const findings = [];
+  const checked = [];
+  for (const source of sources) {
+    const fetched = await fetchSourceFn(source, { cwd });
+    try {
+      const result = await checkTree(iocs, fetched.dir, { installScripts: true });
+      if (result.errors.length > 0) throw new Error(result.errors[0]);
+      for (const f of result.findings) findings.push({ indicator: f.indicator, artifact: { name: source, version: f.artifact.file, source: 'repository' } });
+      checked.push({ source, capabilities: result.capabilities });
+    } finally {
+      await fetched.cleanup();
+    }
+  }
+  return { findings, checked };
 }
 
 const installArtifact = (entry) => ({ name: entry.name, version: entry.version, source: 'install-tree' });
@@ -54,6 +94,20 @@ export async function runInterceptor(args) {
 
   onProgress('detect', { pm });
 
+  // Before resolving: working out the tree already makes npm download the repository.
+  const { git, other } = outsideRegistry(args.pkgs);
+  const stop = (error) => ({ pm, resolvedCount: 0, findings: [], passedThrough: false, exitCode: 2, error });
+  if (other.length > 0) return stop(`${other[0]} is not from the npm registry or a GitHub repository, so it cannot be checked. Nothing was installed.`);
+  let repositories = { findings: [], checked: [] };
+  try {
+    repositories = await checkRepositories(git, args.iocs, cwd, args.fetchSourceFn ?? fetchSource);
+  } catch (err) {
+    return stop(`could not check the repository: ${err.message}. Nothing was installed.`);
+  }
+  const serious = repositories.findings.filter((f) => ['critical', 'high', 'medium'].includes(f.indicator.severity));
+  if (serious.length > 0) return { pm, resolvedCount: 0, findings: serious, passedThrough: false, exitCode: 1 };
+  if (repositories.checked.length > 0) onProgress('repositories', { checked: repositories.checked });
+
   let resolved;
   try {
     resolved = await resolveFn({ pm, pkgs: args.pkgs, cwd });
@@ -68,6 +122,10 @@ export async function runInterceptor(args) {
     };
   }
   onProgress('resolved', { count: resolved.length });
+
+  // A dependency of a dependency can also come straight from a repository.
+  const unknown = resolved.find((entry) => entry.git && !git.some((g) => githubRepo(entry.git)?.repo.toLowerCase() === g.split('/')[1].split('#')[0].toLowerCase()));
+  if (unknown) return stop(`${unknown.name} comes from ${unknown.git}, not the npm registry, so it cannot be checked. Nothing was installed.`);
 
   const findings = matchTreeAgainstIocs(resolved, args.iocs);
   if (args.osv) {

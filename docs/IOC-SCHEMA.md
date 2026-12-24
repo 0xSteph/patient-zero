@@ -182,6 +182,8 @@ At least one of `path_patterns` or `project_files` is needed. `~` is expanded to
 
 See [SKILLS.md](SKILLS.md) for the rules.
 
+Entries that ship with a release cannot be removed or narrowed by the online copy of this database. It can only add entries, hashes, patterns and versions.
+
 ## Aggregator-generated fields
 
 These exist in `data/iocs.json` but are NOT written by contributors; the aggregator produces them:

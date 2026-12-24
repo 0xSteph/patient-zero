@@ -1,7 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
-import { parse as parseToml } from 'smol-toml';
 import { parseJsonc } from '../jsonc.js';
 
 /** MCP config locations: per-user for each tool, then per-project under `root`. */
@@ -54,7 +53,7 @@ export async function scan(iocs, options = {}) {
 
     let servers;
     try {
-      servers = extractMcpServers(filePath.endsWith('.toml') ? parseToml(raw) : parseJsonc(raw));
+      servers = extractMcpServers(filePath.endsWith('.toml') ? (await import('smol-toml')).parse(raw) : parseJsonc(raw));
       configsParsed += 1;
     } catch (err) {
       errors.push(`failed to parse ${filePath}: ${err.message}`);
@@ -108,7 +107,7 @@ function compile(indicator) {
  *   { servers: {...} }, { mcp: { servers } }  VS Code, older Cursor
  *   [mcp_servers.<name>]                      Codex config.toml
  */
-function extractMcpServers(doc) {
+export function extractMcpServers(doc) {
   if (!doc || typeof doc !== 'object') return [];
   const groups = [
     doc.mcpServers,

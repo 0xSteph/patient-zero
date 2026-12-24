@@ -15,7 +15,7 @@ If patient-zero flagged a package or pattern that you've verified is benign:
 
 1. Open a regular GitHub Issue (not a security advisory).
 2. Include: the IoC ID that fired, the artifact it matched, and a link to the upstream source we cited.
-3. We will remove or scope the entry within 48 hours if the false positive is confirmed.
+3. If the false positive is confirmed, we will publish a release that removes or narrows the entry. Installed copies only ever add entries from the online list, so that nobody can switch off checks by tampering with it, which means a removal needs an update.
 
 ## Reporting a new supply-chain attack you discovered
 
@@ -29,9 +29,10 @@ If the attack is unpublished and disclosure needs to be coordinated, email the m
 
 ## What this tool does NOT defend against
 
-patient-zero blocks installs made through `patient-zero install` and, with the guard, skills used by Claude Code. It does not:
+patient-zero blocks installs made through `patient-zero install` and, with the guard, skills, plugins and MCP servers used by Claude Code. It does not:
 
 - Block packages you install with npm or pnpm directly
+- Stop a plugin or MCP server you install yourself from starting before it is checked ([limits](README.md#a-gatekeeper-for-claude-code))
 - Stop malware it has never seen, or skills written to evade its rules ([what it can miss](docs/SKILLS.md#what-it-can-miss))
 - Provide continuous monitoring (use Snyk, Socket, or osv-scanner in CI)
 - Remediate compromised systems

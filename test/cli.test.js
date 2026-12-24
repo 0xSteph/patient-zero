@@ -30,7 +30,7 @@ test('cli: an empty folder is clean and exits 0', async () => {
   try {
     const result = await runCli(['--offline', '--no-user', '--dir', dir]);
     assert.equal(result.code, 0, result.stderr);
-    assert.match(result.stdout, /Nothing malicious found/);
+    assert.match(result.stdout, /No known threats found/);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
@@ -39,7 +39,7 @@ test('cli: an empty folder is clean and exits 0', async () => {
 test('cli: a folder that does not exist is an error, not a clean scan', async () => {
   const result = await runCli(['--offline', '--no-user', '--dir', path.join(HERE, 'no-such-folder')]);
   assert.equal(result.code, 2);
-  assert.doesNotMatch(result.stdout, /Nothing malicious found/);
+  assert.doesNotMatch(result.stdout, /No known threats found/);
 });
 
 test('cli: env-override + fixture project produces findings and exits 1', async () => {

@@ -1,0 +1,118 @@
+import path from 'node:path';
+import { createInterface } from 'node:readline/promises';
+import { keyFor, loadApprovals, updateApprovals } from './approvals.js';
+import { describe } from './capabilities.js';
+import { inspect, installedPlugins, isTrusted, malicious, record, serversOnDisk } from './guard.js';
+import { checkTree, filesUnder, fingerprint } from './repo-check.js';
+import { skillDirs, findSkill } from './skill-finder.js';
+import { clean } from './text.js';
+
+/**
+ * Everything on this machine that a name could mean.
+ * @returns {Promise<Array<{ label: string, key: string, records: Object, lines: string[], blocked: string|null }>>}
+ */
+export async function lookUp(name, iocs, { home, cwd }) {
+  const out = [];
+  for (const target of await findSkill(name, { home, cwd })) {
+    const result = await inspect(target, iocs);
+    const key = keyFor(target.kind, target.path);
+    out.push({ label: `${target.kind} ${target.path}`, key, records: { [key]: record(result, target) }, lines: describe(result.capabilities), blocked: malicious(result, clean(name))?.reason ?? null });
+  }
+  for (const plugin of (await installedPlugins(home)).filter((p) => p.name === name)) out.push(await pluginEntry(plugin, iocs));
+  for (const s of (await serversOnDisk({ home, cwd })).filter((x) => x.name === name && !x.plugin)) out.push(serverEntry(s, { home, cwd }));
+  return out;
+}
+
+/** A plugin, together with the skills and MCP servers inside it. */
+async function pluginEntry(plugin, iocs) {
+  const result = await checkTree(iocs, plugin.path);
+  const target = { kind: 'plugin', path: plugin.path };
+  const key = keyFor('plugin', plugin.path);
+  const records = { [key]: { ...record({ ...result, relFiles: filesUnder(result.files, plugin.path) }, target), name: clean(plugin.name) } };
+  for (const dir of result.skillDirs) records[keyFor('skill', dir)] = record({ relFiles: filesUnder(result.files, dir), capabilities: result.capabilities }, { path: dir });
+  for (const s of result.mcp) Object.assign(records, serverRecord('plugin', `plugin:${plugin.name}:${s.name}`, [s], ''));
+  return { label: `plugin ${plugin.path}`, key, records, lines: describe(result.capabilities), blocked: malicious(result, clean(plugin.name))?.reason ?? null };
+}
+
+function serverRecord(source, name, servers, cwd) {
+  const print = fingerprint(Object.fromEntries(servers.map((s, i) => [String(i), `${s.command}\0${s.url ?? ''}`])));
+  return { [keyFor('mcp', `${source}:${name}:${source === 'project' ? path.resolve(cwd) : ''}`)]: { name: clean(name), files: { server: print }, at: new Date().toISOString() } };
+}
+
+function serverEntry(s, { home, cwd }) {
+  const inProject = path.basename(s.file) === '.mcp.json';
+  const records = inProject ? serverRecord('project', s.name, [s], cwd) : { ...serverRecord('user', s.name, [s], ''), ...serverRecord('local', s.name, [s], '') };
+  return { label: `MCP server in ${s.file}`, key: Object.keys(records)[0], records, lines: [`Starts       ${clean(s.url ?? s.command)}`], blocked: null };
+}
+
+/** Show what `name` is and record it as approved if the person at the terminal agrees. */
+export async function approve(name, iocs, { home, cwd, print, confirm = askInTerminal }) {
+  const entries = await lookUp(name, iocs, { home, cwd });
+  if (entries.length === 0) throw new Error(`nothing called "${name}" was found on this machine`);
+  let approved = 0;
+  for (const entry of entries) {
+    print(`\n${entry.label}\n${entry.lines.map((l) => `  ${l}`).join('\n')}\n`);
+    if (entry.blocked) {
+      print(`\n${entry.blocked}\nThis cannot be approved.\n`);
+      continue;
+    }
+    if (!(await confirm('Approve this? [y/N] '))) continue;
+    await updateApprovals(home, (doc) => void Object.assign(doc.approved, entry.records));
+    approved += 1;
+  }
+  return approved;
+}
+
+async function askInTerminal(question) {
+  // An agent's shell has no terminal, so it cannot answer for the user.
+  if (!process.stdin.isTTY || !process.stdout.isTTY) throw new Error('approving needs a person. Run this in your own terminal.');
+  const rl = createInterface({ input: process.stdin, output: process.stdout });
+  try {
+    return /^y(?:es)?$/i.test((await rl.question(question)).trim());
+  } finally {
+    rl.close();
+  }
+}
+
+export async function revoke(name, { home }) {
+  return updateApprovals(home, (doc) => {
+    const keys = Object.keys(doc.approved).filter((k) => doc.approved[k].name === name);
+    for (const k of keys) delete doc.approved[k];
+    return keys.length;
+  });
+}
+
+/** Trust a GitHub owner, or a folder such as one where you write your own skills. */
+export async function setTrust(what, on, { home, cwd }) {
+  const value = /^[\w.-]+$/.test(what) && what !== '.' && what !== '..' ? what : path.resolve(cwd, what);
+  await updateApprovals(home, (doc) => void (doc.trusted = on ? [...new Set([...doc.trusted, value])] : doc.trusted.filter((t) => t !== value)));
+  return value;
+}
+
+/** What is already installed when the guard is added. Approve what passes, so day one is not all prompts. */
+export async function approveExisting(iocs, { home, cwd }) {
+  const passed = [];
+  const failed = [];
+  const { approved, trusted } = await loadApprovals(home);
+  const add = (entry, name) => {
+    if (approved[entry.key]) return;
+    if (entry.blocked) failed.push({ name, reason: entry.blocked });
+    else passed.push({ name, records: entry.records });
+  };
+  const plugins = await installedPlugins(home);
+  for (const plugin of plugins) if (!(await isTrusted(plugin.path, trusted, home))) add(await pluginEntry(plugin, iocs), plugin.name);
+  const seen = new Set();
+  for (const root of ['.claude/skills', '.agents/skills']) {
+    for (const dir of await skillDirs(path.join(home, root), 3)) {
+      const [target] = (await findSkill(path.basename(dir), { home, cwd: home })).filter((t) => t.kind === 'skill');
+      if (!target || seen.has(target.path) || (await isTrusted(target.path, trusted, home))) continue;
+      seen.add(target.path);
+      const result = await inspect(target, iocs);
+      const key = keyFor('skill', target.path);
+      add({ key, records: { [key]: record(result, target) }, blocked: malicious(result, clean(path.basename(dir)))?.reason ?? null }, path.basename(dir));
+    }
+  }
+  for (const s of await serversOnDisk({ home, cwd: home })) if (!s.plugin) add(serverEntry(s, { home, cwd }), `${s.name} (MCP server)`);
+  await updateApprovals(home, (doc) => void Object.assign(doc.approved, ...passed.map((p) => p.records)));
+  return { passed: passed.map((p) => p.name), failed };
+}

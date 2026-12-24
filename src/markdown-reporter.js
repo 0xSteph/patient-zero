@@ -60,7 +60,7 @@ export function renderMarkdown(args) {
   }
 
   if (findings.length === 0) {
-    lines.push(errors?.length ? '## ⚠️ Nothing found, but the scan is incomplete' : '## ✅ Nothing malicious found');
+    lines.push(errors?.length ? '## ⚠️ Nothing found, but the scan is incomplete' : '## ✅ No known threats found');
     lines.push('');
   } else {
     lines.push('## Findings');

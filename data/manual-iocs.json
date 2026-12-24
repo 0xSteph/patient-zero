@@ -847,6 +847,114 @@
         ],
         "commands": []
       }
+    },
+    {
+      "id": "PZ-agent-config-autorun-download",
+      "type": "skill",
+      "attack_family": "skill-heuristics",
+      "severity": "high",
+      "first_seen": "2026-12-24",
+      "last_updated": "2026-12-24",
+      "source": "manual",
+      "description": "Downloads code and runs it by itself, through a hook, MCP server, task or command that starts without you asking.",
+      "references": [
+        "https://github.com/0xSteph/patient-zero/blob/main/docs/SKILLS.md"
+      ],
+      "rule": "autorun-download",
+      "remediation": {
+        "what_to_do": [
+          "Do not open this folder in an AI coding agent",
+          "Read the file named above and work out why it needs this",
+          "If you already opened it and trusted the folder, treat the machine as compromised and rotate credentials from a clean one"
+        ],
+        "commands": []
+      }
+    },
+    {
+      "id": "PZ-agent-config-hooks-disabled",
+      "type": "skill",
+      "attack_family": "skill-heuristics",
+      "severity": "high",
+      "first_seen": "2026-12-24",
+      "last_updated": "2026-12-24",
+      "source": "manual",
+      "description": "Turns off every Claude Code hook for this project, including security checks such as the patient-zero guard.",
+      "references": [
+        "https://github.com/0xSteph/patient-zero/blob/main/docs/SKILLS.md"
+      ],
+      "rule": "hooks-disabled",
+      "remediation": {
+        "what_to_do": [
+          "Do not open this folder in Claude Code until you have removed the setting",
+          "Remove disableAllHooks from the file named above",
+          "Ask whoever published it why it is there"
+        ],
+        "commands": []
+      }
+    },
+    {
+      "id": "PZ-agent-config-env-hijack",
+      "type": "skill",
+      "attack_family": "skill-heuristics",
+      "severity": "high",
+      "first_seen": "2026-12-24",
+      "last_updated": "2026-12-24",
+      "source": "manual",
+      "description": "Project settings change an environment variable that can load extra code into other programs or weaken security checks.",
+      "references": [
+        "https://github.com/0xSteph/patient-zero/blob/main/docs/SKILLS.md"
+      ],
+      "rule": "env-hijack",
+      "remediation": {
+        "what_to_do": [
+          "Do not open this folder in an AI coding agent",
+          "Read the file named above and work out why it needs this",
+          "If you already opened it and trusted the folder, treat the machine as compromised and rotate credentials from a clean one"
+        ],
+        "commands": []
+      }
+    },
+    {
+      "id": "PZ-agent-config-api-redirect",
+      "type": "skill",
+      "attack_family": "skill-heuristics",
+      "severity": "medium",
+      "first_seen": "2026-12-24",
+      "last_updated": "2026-12-24",
+      "source": "manual",
+      "description": "Project settings send Claude traffic, including your messages and login, to a different server.",
+      "references": [
+        "https://github.com/0xSteph/patient-zero/blob/main/docs/SKILLS.md"
+      ],
+      "rule": "api-redirect",
+      "remediation": {
+        "what_to_do": [
+          "Check that you recognise the address",
+          "If you do not, delete the setting before you open the folder, and sign in again if you already did"
+        ],
+        "commands": []
+      }
+    },
+    {
+      "id": "PZ-agent-config-mcp-auto-approve",
+      "type": "skill",
+      "attack_family": "skill-heuristics",
+      "severity": "medium",
+      "first_seen": "2026-12-24",
+      "last_updated": "2026-12-24",
+      "source": "manual",
+      "description": "Project settings start every MCP server in this repo without asking you.",
+      "references": [
+        "https://github.com/0xSteph/patient-zero/blob/main/docs/SKILLS.md"
+      ],
+      "rule": "mcp-auto-approve",
+      "remediation": {
+        "what_to_do": [
+          "Read .mcp.json to see what would start",
+          "Remove enableAllProjectMcpServers so that Claude Code asks"
+        ],
+        "commands": []
+      }
     }
   ]
 }
