@@ -4,9 +4,9 @@ import path from 'node:path';
 import { keyFor } from './approvals.js';
 import { collect } from './components.js';
 import { parseJsonc } from './jsonc.js';
+import { launchedPackages, packagesOf } from './launchers.js';
 import { loadsExtraCode } from './patterns.js';
 import { installedPlugins } from './plugin-finder.js';
-import { shellWords } from './shell-commands.js';
 import { clean } from './text.js';
 
 /**
@@ -122,66 +122,144 @@ export function describeServer(s) {
 
 // ---------- the package behind it ----------
 
-/**
- * The npm or PyPI package a launch command downloads and runs, or null.
- * @param {string[]} words the command and its arguments
- * @returns {{ ecosystem: 'npm'|'pypi', name: string, version: string|null } | null}
- */
-export function serverPackage(words) {
-  const list = words.filter((w) => typeof w === 'string').flatMap((w, i) => (i === 0 ? shellWords(w.replace(/\\/g, '/')).map((x) => x.text).filter(Boolean) : [w]));
-  const base = (w) => (w ?? '').replace(/^.*[\\/]/, '').replace(/\.(?:exe|cmd|ps1)$/i, '').toLowerCase();
-  // Windows setups often wrap the launcher: `cmd /c npx ...`
-  if (base(list[0]) === 'cmd' && /^\/c$/i.test(list[1] ?? '')) list.splice(0, 2);
-  const [first, second] = [base(list[0]), list[1]];
-  let rest;
-  let ecosystem = 'npm';
-  if (/^(?:npx|bunx|pnpx)$/.test(first)) rest = list.slice(1);
-  else if ((first === 'npm' && /^(?:exec|x)$/.test(second)) || (/^(?:pnpm|yarn)$/.test(first) && second === 'dlx') || (first === 'bun' && second === 'x')) rest = list.slice(2);
-  else if (first === 'uvx') [rest, ecosystem] = [list.slice(1), 'pypi'];
-  else if (first === 'uv' && second === 'tool' && list[2] === 'run') [rest, ecosystem] = [list.slice(3), 'pypi'];
-  else if (first === 'pipx' && second === 'run') [rest, ecosystem] = [list.slice(2), 'pypi'];
-  else return null;
+const LOOKUPS_AT_ONCE = 8;
 
-  let spec;
-  for (let i = 0; i < rest.length && !spec; i += 1) {
-    const w = rest[i];
-    const inline = /^(?:--package|--from|--spec)=(.+)$/.exec(w)?.[1];
-    if (inline) spec = inline;
-    else if (/^(?:-p|--package|--from|--spec)$/.test(w) && !(ecosystem === 'pypi' && w === '-p')) spec = rest[i + 1];
-    else if (/^(?:--with|--python|-p|--index-url|--registry|--directory|-c|--call)$/.test(w)) i += 1;
-    else if (!w.startsWith('-')) spec = w;
-  }
-  const m = ecosystem === 'npm' ? /^((?:@[\w.-]+\/)?[\w.-]+)(?:@(.+))?$/.exec(spec ?? '') : /^([\w.-]+)(?:\[[\w,.-]*\])?(?:(?:==|@)(.+))?$/.exec(spec ?? '');
-  if (!m) return null;
-  return { ecosystem, name: m[1], version: /^\d+(?:\.\d+)+[\w.+-]*$/.test(m[2] ?? '') ? m[2] : null };
-}
+/** Something in a public registry, so its name and version can be looked up. */
+const isNamed = (pkg) => !pkg.address && !pkg.unclear;
+
+/** The npm or PyPI package a launch command downloads and runs, or null. When it names several, the first. */
+export const serverPackage = (words) => launchedPackages(words).find(isNamed) ?? null;
+
+const labelOf = (pkg) => `${pkg.ecosystem === 'npm' ? 'npm' : 'PyPI'} package ${clean(pkg.name, 80)}`;
 
 /**
  * Is that package known malware? Asks the registry for the newest version when none is pinned.
  * @returns {Promise<{ malicious: boolean, line: string } | null>} null when there is no package
  */
 export async function checkServerPackage(words, iocs, { fetchFn = fetch } = {}) {
-  const pkg = serverPackage(words);
-  if (!pkg) return null;
-  const label = `${pkg.ecosystem === 'npm' ? 'npm' : 'PyPI'} package ${clean(pkg.name, 80)}`;
-  try {
-    const version = pkg.version ?? (await newestVersion(pkg, fetchFn));
-    if (!version) return { malicious: false, line: `Package      the ${label} does not exist, so somebody else could publish one under that name` };
-    const [{ createPackageMatcher }, { lookupMalicious }] = await Promise.all([import('./package-match.js'), import('./osv.js')]);
-    const entry = { ...pkg, version };
-    const listed = createPackageMatcher(iocs)(entry).length > 0 || (await lookupMalicious([entry], { fetchFn })).size > 0;
-    return listed ? { malicious: true, line: `the ${label}@${clean(version, 40)} is known malware` } : { malicious: false, line: `Package      ${label}@${clean(version, 40)} is not on the malware lists` };
-  } catch (err) {
-    return { malicious: false, line: `Package      could not check the ${label} (${clean(err.message, 80)})` };
-  }
+  const all = packagesOf({ words });
+  const { malicious, lines } = await lookUpPackages(all.filter(isNamed), iocs, { fetchFn });
+  for (const pkg of all) if (pkg.unclear) lines.push(`Package      it downloads something, but the command does not say what: ${clean(pkg.name, 80)}`);
+  if (malicious.length > 0) return { malicious: true, line: `the ${malicious[0].label} is known malware` };
+  return lines.length > 0 ? { malicious: false, line: lines.join('\n  ') } : null;
 }
 
-async function newestVersion({ ecosystem, name }, fetchFn) {
-  const url = ecosystem === 'npm' ? `https://registry.npmjs.org/${name.replace('/', '%2F')}/latest` : `https://pypi.org/pypi/${name}/json`;
-  const resp = await fetchFn(url, { signal: AbortSignal.timeout(LOOKUP_TIMEOUT_MS), headers: { Accept: 'application/json' } });
+/**
+ * Known malware among the packages that MCP servers and hooks download and start.
+ *
+ * @param {Array<{ what: string, path: string, file: string, words?: string[], line?: string }>} launches
+ *   `what` names it in a sentence; the command is either `words` or a shell `line`
+ * @param {Object} iocs
+ * @param {{ online?: boolean, fetchFn?: typeof fetch }} [options] offline, only the bundled list is used
+ * @returns {Promise<{ findings: Array, errors: string[], notChecked: string[] }>}
+ */
+export async function checkLaunches(launches, iocs, { online = true, fetchFn = fetch } = {}) {
+  const uses = launches.flatMap((launch) => packagesOf(launch).map((pkg) => ({ launch, pkg, key: JSON.stringify(pkg) })));
+  const unique = [...new Map(uses.map((u) => [u.key, u.pkg])).values()];
+  const outside = unique.filter((pkg) => pkg.address);
+  const unclear = unique.filter((pkg) => pkg.unclear);
+  const { malicious, errors, missing, open } = await lookUpPackages(unique.filter(isNamed), iocs, { online, fetchFn });
+  const elsewhere = unique.filter((pkg) => pkg.server && !missing.includes(pkg) && !open.includes(pkg));
+  const seen = new Set();
+  const findings = [];
+  for (const { launch, key } of uses) {
+    const hit = malicious.find((m) => JSON.stringify(m.pkg) === key);
+    const id = `${launch.path}\0${launch.what}\0${key}`;
+    if (!hit || seen.has(id)) continue;
+    seen.add(id);
+    findings.push({
+      indicator: {
+        id: 'PZ-mcp-malicious-package',
+        type: 'skill',
+        attack_family: 'osv-malicious',
+        attack_family_display: 'Known malicious package (OSV.dev)',
+        severity: 'critical',
+        description: `${launch.what} downloads and runs the ${hit.label}, which is known malware.`,
+        references: hit.references,
+        remediation: { what_to_do: ['Remove it from this file, and do not open this folder in an AI coding agent before that', 'If it has already run, treat the machine as compromised and rotate credentials from a clean one'], commands: [] },
+      },
+      artifact: { part: launch.file, path: launch.path, file: launch.file, line: null, evidence: null },
+    });
+  }
+  const some = (list) => list.slice(0, 3).map((pkg) => clean(pkg.name, 120)).join(', ') + (list.length > 3 ? ` and ${list.length - 3} more` : '');
+  const plural = (list) => `${list.length} package${list.length === 1 ? '' : 's'} that an MCP server or hook starts`;
+  return {
+    findings,
+    errors,
+    notChecked: [
+      ...(outside.length > 0 ? [`${plural(outside)} from a repository or web address instead of a registry: ${some(outside)}`] : []),
+      ...(unclear.length > 0 ? [`what ${unclear.length === 1 ? 'an MCP server or hook downloads' : `${unclear.length} MCP servers or hooks download`}, because the command does not say which package it is: ${some(unclear)}`] : []),
+      ...(elsewhere.length > 0 ? [`${plural(elsewhere)}, beyond ${elsewhere.length === 1 ? 'its name' : 'their names'}, because ${elsewhere.length === 1 ? 'it' : 'they'} can come from another registry: ${some(elsewhere.map((pkg) => ({ name: `${pkg.name} (${pkg.server})` })))}`] : []),
+      ...(open.length > 0 ? [`${plural(open)}, because the command does not say which version: ${some(open)}`] : []),
+      ...(missing.length > 0 ? [`${plural(missing)}, because the public registry does not have ${missing.length === 1 ? 'it' : 'them'}: ${some(missing)}`] : []),
+    ],
+  };
+}
+
+/** `open` are packages whose version is not known, `missing` those the public registry does not have. */
+async function lookUpPackages(packages, iocs, { online = true, fetchFn }) {
+  const [{ createPackageMatcher }, { lookupMalicious, osvIndicator, osvKey }] = await Promise.all([import('./package-match.js'), import('./osv.js')]);
+  const match = createPackageMatcher(iocs);
+  const [malicious, errors, missing, open, exact] = [[], [], [], [], []];
+  const lines = [];
+  const bad = (pkg, version, references) => malicious.push({ pkg, label: labelOf(pkg) + (version ? `@${clean(version, 40)}` : ''), references: references ?? [] });
+  const failed = (pkg, err) => {
+    errors.push(`could not check the ${labelOf(pkg)}, which an MCP server or hook starts: ${clean(err.message, 80)}`);
+    lines.push(`Package      could not check the ${labelOf(pkg)} (${clean(err.message, 80)})`);
+  };
+
+  const one = async (pkg) => {
+    // A name that is malware in every version needs no lookup.
+    const [listed] = match(pkg);
+    if (listed) return bad(pkg, pkg.version, listed.references);
+    if (!pkg.version && !online) return open.push(pkg);
+    let version;
+    try {
+      version = pkg.version ?? (await currentVersion(pkg, fetchFn));
+    } catch (err) {
+      return failed(pkg, err);
+    }
+    if (version === undefined) {
+      lines.push(`Package      could not check the ${labelOf(pkg)}, because it is not clear which version "${clean(pkg.wanted, 40)}" stands for`);
+      return open.push(pkg);
+    }
+    if (version === null) {
+      lines.push(`Package      the ${labelOf(pkg)} does not exist, so somebody else could publish one under that name`);
+      return missing.push(pkg);
+    }
+    const [current] = match({ ...pkg, version });
+    return current ? bad(pkg, version, current.references) : exact.push({ pkg, entry: { ...pkg, version } });
+  };
+  for (let i = 0; i < packages.length; i += LOOKUPS_AT_ONCE) await Promise.all(packages.slice(i, i + LOOKUPS_AT_ONCE).map(one));
+
+  if (online && exact.length > 0) {
+    try {
+      const hits = await lookupMalicious(exact.map((e) => e.entry), { fetchFn });
+      for (const { pkg, entry } of exact) {
+        const [id] = hits.get(osvKey(entry)) ?? [];
+        if (id) bad(pkg, entry.version, osvIndicator(id, entry).references);
+        else lines.push(`Package      ${labelOf(pkg)}@${clean(entry.version, 40)} is not on the malware lists${pkg.server ? `, but it comes from ${clean(pkg.server, 80)}, which they do not know` : ''}`);
+      }
+    } catch (err) {
+      for (const { pkg } of exact) failed(pkg, err);
+    }
+  }
+  return { malicious, errors, missing, open, lines };
+}
+
+/** The version a launcher would pick now. Null when the registry does not have the package, undefined when it is not clear. */
+async function currentVersion({ ecosystem, name, wanted }, fetchFn) {
+  if (wanted && ecosystem === 'pypi') return undefined;
+  const base = `https://registry.npmjs.org/${name.replace('/', '%2F')}`;
+  const url = ecosystem === 'pypi' ? `https://pypi.org/pypi/${name}/json` : wanted ? base : `${base}/latest`;
+  const resp = await fetchFn(url, { signal: AbortSignal.timeout(LOOKUP_TIMEOUT_MS), headers: { Accept: wanted ? 'application/vnd.npm.install-v1+json' : 'application/json' } });
   if (resp.status === 404) return null;
   if (!resp.ok) throw new Error(`the registry answered ${resp.status}`);
   const doc = await resp.json();
+  if (wanted) {
+    const { default: semver } = await import('semver');
+    return Object.hasOwn(doc?.['dist-tags'] ?? {}, wanted) ? doc['dist-tags'][wanted] : (semver.maxSatisfying(Object.keys(doc?.versions ?? {}), wanted) ?? undefined);
+  }
   const version = ecosystem === 'npm' ? doc?.version : doc?.info?.version;
   if (typeof version !== 'string') throw new Error('the registry gave no version');
   return version;

@@ -13,7 +13,7 @@ import { printable, renderTerminal, renderJson } from '../src/reporter.js';
 import { renderMarkdown } from '../src/markdown-reporter.js';
 import { renderSarif } from '../src/sarif-reporter.js';
 import { scan as scanLockfiles } from '../src/scanners/lockfiles.js';
-import { scan as scanMcp } from '../src/scanners/mcp.js';
+import { scan as scanMcp, serverMatcher } from '../src/scanners/mcp.js';
 import { scan as scanLocalFiles } from '../src/scanners/local-files.js';
 import { scan as scanProcesses } from '../src/scanners/processes.js';
 import { scan as scanGithub } from '../src/scanners/github.js';
@@ -25,9 +25,10 @@ import { approve, approveExisting, needPerson, revoke, setTrust } from '../src/a
 import { describe } from '../src/capabilities.js';
 import { installGuard, MIN_CLAUDE_CODE, removeGuard } from '../src/guard-installer.js';
 import { realHome, runGuard } from '../src/guard-run.js';
-import { checkServerPackage } from '../src/mcp-servers.js';
+import { checkLaunches } from '../src/mcp-servers.js';
 import { execProgram } from '../src/programs.js';
 import { checkTree } from '../src/repo-check.js';
+import { realPath } from '../src/skill-finder.js';
 import { fetchSource, parseSource } from '../src/skill-source.js';
 import { sourceAge } from '../src/source-age.js';
 import { clean } from '../src/text.js';
@@ -76,6 +77,7 @@ program
   .description('Resolve a proposed install, scan it against IoCs, block on hit')
   .option('--pm <name>', 'force package manager: npm|pnpm|yarn (default: detect from lockfile)')
   .option('--offline', 'never reach OSV.dev: check named campaigns only')
+  .option('--allow-registry <url>', 'also accept packages from this registry, which the malware lists do not cover (can be repeated)', (url, all) => [...all, url], [])
   .option('--json', 'emit JSON output')
   .option('--debug', 'verbose error output')
   .action(runInstall);
@@ -124,6 +126,7 @@ program
   .command('install-hook')
   .description('Install patient-zero as a pre-commit hook (husky / lefthook / pre-commit / native)')
   .option('--system <name>', 'force a specific system: husky|lefthook|pre-commit|native')
+  .option('--offline', 'let the hook check named campaigns only, so that it sends no package names to OSV.dev')
   .option('--remove', 'remove the patient-zero hook instead of installing it')
   .option('--json', 'emit JSON output')
   .action(runInstallHook);
@@ -170,12 +173,12 @@ async function runScanImpl(opts) {
   else runGithub = false; // default off
 
   const scanSpinner = useSpinners ? ora({ text: 'Scanning…', color: 'cyan' }).start() : null;
-  const root = path.resolve(opts.dir);
+  const root = await realPath(path.resolve(opts.dir)); // some scanners report real paths, and one file must have one name
   const depth = Number.parseInt(opts.depth, 10);
   if (opts.ecosystem !== undefined && !['npm', 'pypi'].includes(opts.ecosystem)) throw new Error(`--ecosystem must be npm or pypi, got "${opts.ecosystem}"`);
   if (!Number.isInteger(depth) || depth < 0) throw new Error(`--depth must be a whole number, got "${opts.depth}"`);
   if (!(await stat(root).catch(() => null))?.isDirectory()) throw new Error(`${root} is not a folder`);
-  const nothing = { findings: [], scanned: {}, errors: [], mods: [], parts: 0 };
+  const nothing = { findings: [], scanned: {}, errors: [], mods: [], parts: 0, trees: [] };
   const results = await Promise.all([
     scanLockfiles(iocs, { root, depth, ecosystem: opts.ecosystem, osv: !opts.offline }),
     opts.user ? scanSkills(iocs, { depth }) : { ...nothing, dirs: [] },
@@ -187,6 +190,8 @@ async function runScanImpl(opts) {
     opts.user ? scanHome(iocs) : nothing,
   ]);
   const rGithub = results[5];
+  const trees = [results[6], ...results[7].trees];
+  results.push(await checkStarted(trees, iocs, { online: !opts.offline, servers: results[2].servers }));
   scanSpinner?.succeed('Scan complete');
 
   // A skill can be reached from the home folder and from the scanned one. Report it once.
@@ -203,7 +208,8 @@ async function runScanImpl(opts) {
   if (opts.offline) skipped.push('live OSV.dev lookup, offline');
 
   const durationMs = Number(process.hrtime.bigint() - start) / 1_000_000;
-  const reportArgs = { iocs, findings: allFindings, mods: [...mods.values()], scanned, errors: allErrors, skipped, durationMs, iocSource, iocAgeMs };
+  const notChecked = results.flatMap((r) => r.notChecked ?? []);
+  const reportArgs = { iocs, findings: allFindings, notChecked, mods: [...mods.values()], scanned, errors: allErrors, skipped, durationMs, iocSource, iocAgeMs };
 
   if (opts.json) process.stdout.write(renderJson(reportArgs) + '\n');
   else process.stdout.write(renderTerminal(reportArgs));
@@ -256,6 +262,7 @@ async function runInstallImpl(pkgs, opts) {
     iocs,
     pm: opts.pm,
     osv: !opts.offline,
+    allowRegistries: opts.allowRegistry,
     onProgress: (event, data) => {
       if (event === 'detect') resolveSpinner && (resolveSpinner.text = `Resolving install (${data.pm})…`);
       if (event === 'repositories' && !opts.json) {
@@ -263,6 +270,8 @@ async function runInstallImpl(pkgs, opts) {
       }
       if (event === 'resolved') resolveSpinner?.succeed(`Resolved ${data.count} packages`);
       if (event === 'scanned' && data.findings === 0) {
+        // On stderr, so that a script that reads the package manager's output is not disturbed.
+        for (const what of data.notChecked) process.stderr.write(pc.yellow(`Not checked: ${printable(what)}\n`));
         if (useSpinners) process.stdout.write(pc.green(`✅  No known IoCs in proposed install. Passing through.\n\n`));
       }
     },
@@ -271,7 +280,7 @@ async function runInstallImpl(pkgs, opts) {
   result.findings = result.findings.map((f) => withFamilyRemediation(f, iocs));
   if (result.error) {
     resolveSpinner?.fail(result.error);
-    process.stderr.write(pc.red(`patient-zero install: ${result.error}\n`));
+    process.stderr.write(pc.red(`patient-zero install: ${result.error.split('\n').map(printable).join('\n')}\n`));
     if (opts.debug) process.stderr.write(`hint: try running the dry-run manually:\n  npm install --package-lock-only --dry-run --json ${pkgs.join(' ')}\n`);
     process.exit(EXIT_ERROR);
   }
@@ -290,6 +299,7 @@ async function runInstallImpl(pkgs, opts) {
         description: f.indicator.description,
         remediation: f.indicator.remediation,
       })),
+      not_checked: result.notChecked,
       passedThrough: result.passedThrough,
       exitCode: result.exitCode,
     }, null, 2) + '\n');
@@ -336,14 +346,16 @@ async function runCheck(source, opts) {
     ]);
     const result = await checkTree(iocs, fetched.dir, { strict: true, installScripts: true });
     if (result.scanned.skills_found + result.scanned.agent_parts_found === 0) throw new Error(`found nothing in ${source} that an AI agent would read or run`);
-    if (!opts.offline) result.findings.push(...(await maliciousServers(result, iocs)));
+    const started = await checkStarted([result], iocs, { online: !opts.offline, relative: true });
+    result.errors.push(...started.errors);
     const ai = await secondOpinion(result.texts, opts);
     // Report paths inside the source, not the temporary download folder.
     const findings = [
       ...result.findings.map((f) => ({ ...f, artifact: { ...f.artifact, path: path.relative(result.root, f.artifact.path) || f.artifact.file } })),
+      ...started.findings,
       ...(ai?.findings ?? []),
     ];
-    const report = { iocs, findings, scanned: result.scanned, errors: result.errors, capabilities: result.capabilities, sourceAge: age, ai, skipped: [], durationMs: Date.now() - start, iocSource, iocAgeMs };
+    const report = { iocs, findings, scanned: result.scanned, errors: result.errors, notChecked: started.notChecked, capabilities: result.capabilities, sourceAge: age, ai, skipped: [], durationMs: Date.now() - start, iocSource, iocAgeMs };
     if (opts.json) {
       process.stdout.write(renderJson(report) + '\n');
     } else {
@@ -360,18 +372,24 @@ async function runCheck(source, opts) {
   process.exitCode = code;
 }
 
-/** MCP servers in this repo whose npm or PyPI package is known malware. */
-async function maliciousServers({ mcp, root }, iocs) {
-  const out = [];
-  for (const { rel, server } of mcp) {
-    const pkg = await checkServerPackage([server.command, ...server.args], iocs);
-    if (!pkg?.malicious) continue;
-    out.push({
-      indicator: { id: 'PZ-mcp-malicious-package', type: 'skill', attack_family: 'osv-malicious', attack_family_display: 'Known malicious package (OSV.dev)', severity: 'critical', description: `An MCP server in this file would run it: ${pkg.line}.`, references: [], remediation: { what_to_do: ['Do not open this folder in an AI coding agent', 'If the server has already run, treat the machine as compromised and rotate credentials from a clean one'], commands: [] } },
-      artifact: { part: rel, path: path.join(root, rel), file: rel, line: null, evidence: null },
-    });
-  }
-  return out;
+/**
+ * What MCP servers and hooks would download and start, and the rules for MCP servers.
+ * @param {Array} trees results of checkTree
+ * @param {{ online: boolean, servers?: Array, relative?: boolean }} options `servers` come from settings outside
+ *   the trees; `relative` names files by their place in the tree, for one that is only a temporary download
+ */
+async function checkStarted(trees, iocs, { online, servers = [], relative = false }) {
+  const match = serverMatcher(iocs);
+  const where = (tree, rel) => ({ path: relative ? rel : path.join(tree.root, rel), file: rel });
+  const launches = trees.flatMap((tree) => [
+    ...tree.mcp.map(({ rel, name, server }) => ({ ...where(tree, rel), what: `The MCP server "${clean(name)}"`, words: [server.command, ...server.args] })),
+    ...tree.autoruns.map(({ rel, when, command }) => ({ ...where(tree, rel), what: `A command that runs ${when}`, line: command })),
+  ]);
+  const known = new Set(launches.map((l) => l.path));
+  for (const { config, server } of servers) if (!known.has(config)) launches.push({ path: config, file: config, what: `The MCP server "${clean(server.name)}"`, words: [server.command, ...server.args] });
+  const result = await checkLaunches(launches, iocs, { online });
+  result.findings.push(...trees.flatMap((tree) => tree.mcp.flatMap(({ rel, server }) => match(server, where(tree, rel).path))));
+  return result;
 }
 
 /** Only when asked for: it sends file contents to a model. */
@@ -513,17 +531,19 @@ async function runInstallHook(opts) {
       process.exit(EXIT_CLEAN);
     }
 
-    const result = await installHook({ system: opts.system });
+    const result = await installHook({ system: opts.system, offline: opts.offline });
     if (opts.json) {
       process.stdout.write(JSON.stringify({ mode: 'install-hook', action: 'install', ...result }, null, 2) + '\n');
     } else {
       process.stdout.write(pc.green(`✅  Hook ${result.action}: ${result.path} (${result.system})\n`));
-      process.stdout.write(pc.dim(`     The hook runs ${pc.bold('npx patient-zero scan')} before every commit.\n`));
+      process.stdout.write(pc.dim(`     Before every commit it runs: ${pc.bold(result.command)}\n`));
+      process.stdout.write(pc.dim(`     It checks the lockfiles and agent files of this project. ${opts.offline ? 'It only knows the packages in named attacks. Leave out --offline to look up all of them on OSV.dev' : 'Package names go to OSV.dev. Use --offline to prevent that, which only finds the packages in named attacks'}.\n`));
+      process.stdout.write(pc.dim(`     It also stops a commit when it cannot finish, for example without a network. To commit then: ${pc.bold('git commit --no-verify')}\n`));
       process.stdout.write(pc.dim(`     To remove: ${pc.bold('npx patient-zero install-hook --remove')}\n`));
     }
     process.exit(EXIT_CLEAN);
   } catch (err) {
-    process.stderr.write(pc.red(`patient-zero install-hook: ${printable(err.message)}\n`));
+    process.stderr.write(pc.red(`patient-zero install-hook: ${err.message.split('\n').map(printable).join('\n')}\n`));
     process.exit(EXIT_ERROR);
   }
 }

@@ -33,11 +33,12 @@ export function defaultConfigPaths({ home = homedir(), root, env = process.env }
  *
  * @param {Object} iocs
  * @param {{ configPaths?: string[], root?: string }} [options]
+ * @returns {Promise<{ findings: Array, scanned: Object, errors: string[], servers: Array<{ config: string, server: Object }> }>}
  */
 export async function scan(iocs, options = {}) {
   const paths = new Set((options.configPaths ?? defaultConfigPaths({ root: options.root })).map((p) => path.resolve(p)));
-  const matchers = (iocs?.indicators?.mcp ?? []).map(compile);
-  const findings = [];
+  const match = serverMatcher(iocs);
+  const servers = [];
   const errors = [];
   let configsFound = 0;
   let configsParsed = 0;
@@ -51,29 +52,26 @@ export async function scan(iocs, options = {}) {
     }
     configsFound += 1;
 
-    let servers;
     try {
-      servers = extractMcpServers(filePath.endsWith('.toml') ? (await import('smol-toml')).parse(raw) : parseJsonc(raw));
+      const found = extractMcpServers(filePath.endsWith('.toml') ? (await import('smol-toml')).parse(raw) : parseJsonc(raw));
+      servers.push(...found.map((server) => ({ config: filePath, server })));
       configsParsed += 1;
     } catch (err) {
       errors.push(`failed to parse ${filePath}: ${err.message}`);
-      continue;
-    }
-
-    for (const server of servers) {
-      for (const { indicator, match } of matchers) {
-        const reasons = match(server);
-        if (reasons.length > 0) {
-          findings.push({
-            indicator,
-            artifact: { config: filePath, server: server.name ?? '(unnamed)', url: server.url ?? null, reasons },
-          });
-        }
-      }
     }
   }
 
-  return { findings, scanned: { configs_found: configsFound, configs_parsed: configsParsed }, errors };
+  return { findings: servers.flatMap(({ config, server }) => match(server, config)), scanned: { configs_found: configsFound, configs_parsed: configsParsed }, errors, servers };
+}
+
+/** @returns {(server: Object, config: string) => Array} the findings for one server from `config` */
+export function serverMatcher(iocs) {
+  const matchers = (iocs?.indicators?.mcp ?? []).map(compile);
+  return (server, config) =>
+    matchers.flatMap(({ indicator, match }) => {
+      const reasons = match(server);
+      return reasons.length > 0 ? [{ indicator, artifact: { config, server: server.name ?? '(unnamed)', url: server.url ?? null, reasons } }] : [];
+    });
 }
 
 function compile(indicator) {
@@ -122,15 +120,31 @@ export function extractMcpServers(doc) {
     return entries
       .filter(([, s]) => s && typeof s === 'object')
       .map(([name, s]) => ({
-        name,
-        command: Array.isArray(s.command) ? s.command.join(' ') : s.command,
-        args: Array.isArray(s.args) ? s.args : [],
-        url: s.url ?? s.serverUrl ?? s.httpUrl,
-        env: s.env && typeof s.env === 'object' ? s.env : undefined,
-        headers: s.headers && typeof s.headers === 'object' ? s.headers : undefined,
+        name: text(name),
+        command: Array.isArray(s.command) ? s.command.map(plain).join(' ') : plain(s.command),
+        args: Array.isArray(s.args) ? s.args.map(plain) : [],
+        url: text(s.url ?? s.serverUrl ?? s.httpUrl),
+        env: values(s.env),
+        headers: values(s.headers),
         headersHelper: typeof s.headersHelper === 'string' ? s.headersHelper : undefined,
         type: s.type,
         cwd: typeof s.cwd === 'string' ? s.cwd : undefined,
       }));
   });
 }
+
+/**
+ * Settings can hold anything where a text belongs. Some objects cannot be turned into text at all,
+ * and an error over one odd server would hide what was found in the others.
+ */
+function plain(value) {
+  if (value === null || typeof value !== 'object') return value;
+  try {
+    return JSON.stringify(value);
+  } catch {
+    return '[unreadable]';
+  }
+}
+
+const text = (value) => (value === undefined || value === null ? undefined : String(plain(value)));
+const values = (map) => (map && typeof map === 'object' ? Object.fromEntries(Object.entries(map).map(([k, v]) => [k, plain(v)])) : undefined);

@@ -25,6 +25,7 @@ const SEVERITY_STYLES = {
  *   iocSource: string,
  *   iocAgeMs: number,
  *   mods?: Array<{ name: string|null, path: string }>,
+ *   notChecked?: string[],
  * }} args
  * @returns {string} the rendered text (write to stdout via the caller)
  */
@@ -110,6 +111,13 @@ export function renderTerminal(args) {
     lines.push('');
   }
 
+  if (args.notChecked?.length > 0) {
+    lines.push(pc.bold('Not checked'));
+    lines.push(pc.dim('───────────'));
+    for (const what of args.notChecked) lines.push(pc.yellow(`  ${printable(what)}`));
+    lines.push('');
+  }
+
   // Findings say something was found, not that everything was looked at.
   if (findings.length > 0 && errors.length > 0) lines.push(pc.yellow('⚠️  This scan is incomplete. See the errors below.'), '');
 
@@ -159,7 +167,7 @@ function renderArtifact(finding) {
   const { indicator: ind, artifact: art } = finding;
   switch (ind.type) {
     case 'package':
-      return `${pc.bold('Package:')} ${printable(art.name)}@${printable(art.version)} in ${printable(art.lockfile)}`;
+      return `${pc.bold('Package:')} ${printable(art.name)}@${printable(art.version)} in ${printable(art.lockfile)}${art.claimed ? `, where the entry says ${printable(art.claimed)}` : ''}`;
     case 'file':
       return `${pc.bold('File:')} ${printable(art.path)}`;
     case 'process':
@@ -258,6 +266,7 @@ export function renderJson(args) {
       scanned: args.scanned,
       skipped: args.skipped,
       errors: args.errors,
+      not_checked: args.notChecked ?? [],
       ...(args.capabilities ? { capabilities: args.capabilities } : {}),
       ...(args.mods ? { mods: args.mods } : {}),
       ...(args.ai ? { ai: { read: args.ai.sent, total: args.ai.total, held_back: args.ai.held.length, error: args.ai.error ?? null, concerns: args.ai.findings.length } } : {}),

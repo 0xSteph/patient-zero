@@ -186,6 +186,50 @@ Claude cannot approve anything itself: `patient-zero approve`, `trust` and `inst
 
 In `claude -p` scripts nobody sees the question, but the model is still asked.
 
+## Packages and lockfiles
+
+A package is compared by name and version with OSV.dev and the bundled list. Both only know the public npm and PyPI registries.
+
+**What a lockfile downloads counts, not what it says.** An entry can be called `left-pad` and point to the address of another package. patient-zero then checks the other package and reports the entry as `PZ-lockfile-address` (medium). An alias, which gives a package another name on purpose, is fine when something asks for it: the project's `package.json`, an override, or another package in the lockfile.
+
+**What is not checked is listed**, under "Not checked" in the report and `not_checked` in the JSON. It does not change the exit code:
+
+- Packages from a repository, a web address or a file. When the file has the name and version of a package, as on a private mirror, that package is looked up as well. It still does not count as checked.
+- Python packages without an exact version, and included files outside the scanned folder.
+- Packages from another registry, beyond their name. A mirror usually serves the same package, but nobody can tell from here. In `requirements.txt` this goes for every package when the file names another server (`--index-url`, `--extra-index-url`, `--find-links`). pnpm does not write down which registry it used, so a scan cannot say this for `pnpm-lock.yaml`.
+- Packages that an MCP server or hook starts, when their version is not known, the public registry does not have them, or the command names another registry.
+- What an MCP server or hook downloads, when the command does not say which package it is, as in `npx $SERVER`.
+
+When a lookup fails, that is an error and exit code 2.
+
+What a scan of a lockfile cannot see:
+
+- **A package that was added openly.** Somebody who changes a lockfile can also add a package under its own name, or change what another package asks for. It is then looked up like any other, but nothing says that it was not there before.
+- **A renamed package deeper in `pnpm-lock.yaml`.** pnpm writes down what your own `package.json` files ask for, but not what the packages below them ask for. The package that is really downloaded is looked up in any case.
+- **Registries set in environment variables**, such as `UV_INDEX_URL` or `npm_config_registry`.
+
+**For MCP servers and hooks**, the package is taken from `npx`, `npm exec`, `pnpm dlx`, `yarn dlx`, `bunx`, `deno run npm:...`, `uvx`, `uv run --with` and `pipx run`, also when options come first. Without an exact version, the registry is asked which one would run now. Offline, only exact versions and names that are always malware can be recognised. What a script or project lists for itself, such as the dependencies `uv run server.py` installs, is not looked at here.
+
+### How `install` works
+
+It copies the manifests, lockfile, workspaces and registry settings of the project to a temporary folder, and lets npm or pnpm work out the packages there without running scripts. Then it checks them and hands over to the real install. Your own npm settings count as they do for the real install, so with `package-lock=false` the lockfile is left out of the check too.
+
+It stops with a reason when that copy would not tell the truth:
+
+- **Another registry.** A project's `.npmrc` can send every request to a server of its own. That server is not asked, and gets no login, unless it is in your own settings or you add `--allow-registry`. A registry for one scope (`@acme:registry`) only matters when a package of that scope is used.
+- **A web address or repository**, unless the project has that package installed already, from the same address and with the same contents. To accept one, install it with your package manager first. The hash in the lockfile tells whether the contents are the same. Without one, nobody can say what npm gets if it downloads the package again, so the install stops then too.
+- **Settings that run a program or change downloads**, such as `git`, `script-shell`, `cache` or `https-proxy` in the project's `.npmrc`. Move those you need to your own settings.
+- **Code that changes the outcome**, such as `.pnpmfile.cjs` or `configDependencies` in pnpm. It is not run, so nobody can say what it does.
+
+Limits:
+
+- **npm works out the packages a second time** when it installs. A version published in between is not checked.
+- **Code that is in the project itself**, such as a workspace's own install script, is not reviewed. Run `check` on a project you don't trust.
+- **`npx patient-zero` inside a project follows the project's `.npmrc`**, so its registry decides what runs under that name. Install patient-zero globally, or start it from another folder.
+- **Examples and templates in a workspace** may name packages that are not there. Only the folders npm installs for have to be complete.
+- **pnpm support is tested with a stand-in for pnpm**, not with pnpm itself. The rules for `yarn.lock`, `bun.lock` and `pnpm-lock.yaml` were tried on such files, not with yarn, bun and pnpm.
+- **yarn is not supported.** It stops and says so.
+
 ## What it can miss
 
 - **Rules can be evaded.** Someone who studies them can write around them. Trail of Bits [bypassed several skill scanners](https://blog.trailofbits.com/2026/06/03/the-sorry-state-of-skill-distribution/) in 2026, and this one is no exception in principle.

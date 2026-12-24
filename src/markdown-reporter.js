@@ -112,6 +112,12 @@ export function renderMarkdown(args) {
     lines.push(`**Skipped:** ${skipped.join(', ')}`);
     lines.push('');
   }
+  if (args.notChecked?.length) {
+    lines.push('## Not checked');
+    lines.push('');
+    for (const what of args.notChecked) lines.push(`- ${what}`);
+    lines.push('');
+  }
   if (errors?.length) {
     lines.push('## Scanner errors');
     lines.push('');
@@ -155,7 +161,7 @@ function describeArtifact(finding) {
   const a = finding.artifact;
   switch (finding.indicator.type) {
     case 'package':
-      return `\`${a.name}@${a.version}\` in \`${a.lockfile}\``;
+      return `\`${a.name}@${a.version}\` in \`${a.lockfile}\`${a.claimed ? `, where the entry says \`${a.claimed}\`` : ''}`;
     case 'file':
       return `\`${a.path}\``;
     case 'process':

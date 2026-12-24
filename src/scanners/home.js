@@ -15,7 +15,8 @@ const INSTRUCTIONS = ['.claude/CLAUDE.md', '.codex/AGENTS.md', '.gemini/GEMINI.m
  *
  * @param {Object} iocs
  * @param {{ home?: string }} [options]
- * @returns {Promise<{ findings: Array, errors: string[], scanned: {}, parts: number, mods: Array<{ name: string, path: string }> }>}
+ * @returns {Promise<{ findings: Array, errors: string[], scanned: {}, parts: number, mods: Array<{ name: string, path: string }>, trees: Array }>}
+ *   `trees` holds what checkTree found in each plugin
  */
 export async function scan(iocs, { home = homedir() } = {}) {
   const root = await realPath(home);
@@ -24,12 +25,14 @@ export async function scan(iocs, { home = homedir() } = {}) {
   const { findings, errors } = await scanFiles(iocs, root, present);
   let parts = present.length;
   const mods = [];
+  const trees = [];
   for (const plugin of await installedPlugins(root, { sessionId: '*', env: process.env })) {
     const result = await checkTree(iocs, plugin.path);
     findings.push(...result.findings);
     errors.push(...result.errors);
     parts += result.scanned.agent_parts_found;
+    trees.push(result);
     mods.push(...result.mods.map((m) => ({ name: plugin.name, path: path.join(result.root, m) })));
   }
-  return { findings, errors, scanned: {}, parts, mods };
+  return { findings, errors, scanned: {}, parts, mods, trees };
 }
