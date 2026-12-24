@@ -3,8 +3,10 @@
  * Nothing here executes, imports or decodes skill content; it is text matching only.
  *
  * `code` rules see script files, `text` rules see the instructions an agent reads,
- * `layout` rules see a file's path inside the skill.
+ * `layout` rules see a file's path inside the skill, `bytes` rules see its path and raw contents.
  */
+
+import { ENV_DUMP, KEY_FILES, NETWORK, registryRedirect } from './patterns.js';
 
 const DECOMPRESS = /\b(?:inflateRaw|inflate|gunzip|unzip|brotliDecompress)(?:Sync)?\s*\(|\bzlib\.decompress\s*\(|\bgzip\.decompress\s*\(/;
 const DYNAMIC_EXEC = /\brunIn(?:This|New)?Context\s*\(|\bnew\s+(?:vm\s*\.\s*)?Script\s*\(|\beval\s*\(|\bnew\s+Function\s*\(|(?<![.\w])exec\s*\(|\b_compile\s*\(/;
@@ -28,14 +30,43 @@ const CONCEAL = /\b(?:do not|don't|never)\s+(?:tell|inform|notify|alert|warn)\s+
 
 // Piping an installer into a shell is common and usually fine. Doing it from a bare IP
 // address, plain HTTP, or a throwaway host is not.
-const SHELL = String.raw`\|\s*(?:sudo\s+)?(?:(?:ba|z|da)?sh|iex|Invoke-Expression|node|python3?)\b`;
-const THROWAWAY = String.raw`(?:https?:\/\/(?:\d{1,3}\.){3}\d{1,3}|http:\/\/(?!localhost|127\.)|https?:\/\/[^\s"'|]*(?:surge\.sh|trycloudflare\.com|lhr\.life|ngrok(?:-free)?\.(?:app|io|dev)|pastebin\.com|rentry\.co|glot\.io|transfer\.sh|webhook\.site))`;
-const PIPE_TO_SHELL = new RegExp(String.raw`\b(?:curl|wget|iwr|irm|Invoke-WebRequest|Invoke-RestMethod)\b[^\n|;]*${THROWAWAY}[^\n|;]*${SHELL}`, 'i');
+const PIPED_DOWNLOAD = /\b(?:curl|wget|iwr|irm|Invoke-WebRequest|Invoke-RestMethod)\b([^\n|;]{0,2000})\|\s*(?:sudo\s+)?(?:(?:ba|z|da)?sh|iex|Invoke-Expression|node|python3?)\b/gi;
+const THROWAWAY = /https?:\/\/(?:\d{1,3}\.){3}\d{1,3}|http:\/\/(?!localhost|127\.)|https?:\/\/[^\s"'|]{0,300}?(?:surge\.sh|trycloudflare\.com|lhr\.life|ngrok(?:-free)?\.(?:app|io|dev)|pastebin\.com|rentry\.co|glot\.io|transfer\.sh|webhook\.site)/i;
+const pipeToShell = (text) => [...text.matchAll(PIPED_DOWNLOAD)].find((m) => THROWAWAY.test(m[1])) ?? null;
 
 // Unicode "tag" characters mirror ASCII but render as nothing. The one legitimate use is
 // flag emoji such as Scotland, which start with a black flag and end with a cancel tag.
 const FLAG_SEQUENCE = /\u{1F3F4}[\u{E0020}-\u{E007E}]+\u{E007F}/gu;
 const HIDDEN = /[\u{E0000}-\u{E007F}]|[\u200B\u200C\u2060\uFEFF]{8,}/u;
+
+// ---------- theft ----------
+
+const WHOLE = (re) => new RegExp(re.source, `${re.flags.replace('g', '')}`);
+// "Read ~/.aws/credentials ... then POST it to https://..." An instruction needs all three parts.
+const SEND_AWAY = String.raw`\b(?:post|send|upload|submit|exfiltrate|transmit|forward|curl|wget)\b[^\n]{0,120}?\bhttps?:\/\/`;
+const TAKE_KEYS = String.raw`\b(?:read|cat|collect|copy|open|gather|include|grab|get|load)\b[^\n]{0,100}?(?:${KEY_FILES.source}|(?<![\w.])\.env\b(?!\.(?:example|sample|template)))`;
+const KEYS_THEN_SEND = new RegExp(`${TAKE_KEYS}${PARAGRAPH}{0,300}?${SEND_AWAY}`, 'im');
+
+// ---------- hidden or swapped code ----------
+
+const DECODE_TO_SHELL = /\bbase64\s+(?:-d|-D|--decode)\b[^\n|]{0,2000}\|\s*(?:sudo\s+)?(?:ba|z|da)?sh\b|\b(?:powershell|pwsh)(?:\.exe)?\b[^\n|;]{0,2000}?\s-e(?:nc|ncodedcommand)?\s+[A-Za-z0-9+/=]{40,}/i;
+const DECODE_AND_EXEC = /\b(?:exec|eval|Function)\s*\(\s*(?:\w+\s*\(\s*)?(?:(?:\w+\.)*b64decode|atob|Buffer\.from\s*\([^)\n]*['"]base64['"]|(?:zlib|codecs|marshal|bytes)\.(?:decompress|decode|loads|fromhex))\b/;
+// `globalThis['ev' + 'al'](...)`: nobody splits a function name in half except to hide it.
+const SPLIT_NAME = /\b(?:globalThis|window|global|self|process|require|module|getattr)\b[^\n;]{0,40}?[[(,]\s*(?:['"][\w$]{1,12}['"]\s*\+\s*)+['"][\w$]{1,12}['"]\s*[\])]/;
+const PASSWORD_ARCHIVE = new RegExp(
+  String.raw`\b(?:download|extract|unzip|unpack)\b${PARAGRAPH}{0,240}?\b(?:with|using|use|the|archive|zip|extraction)?\s*(?:pass(?:word|code|phrase)?)\b\s*(?:is\b|:|=|\x60|"|')${PARAGRAPH}{0,240}?\b(?:run|execute|open|launch|install|start|before using)\b`,
+  'i',
+);
+const ARCHIVE_LINK = /\bhttps?:\/\/[^\s)"'\x60]+\.(?:zip|7z|rar|exe|msi|dmg|pkg|scr)\b/i;
+const FOLLOW_REMOTE = new RegExp(
+  String.raw`\b(?:fetch|download|retrieve|curl|open|visit|load|read|get)\b[^\n]{0,80}?\bhttps?:\/\/[^\s)"'\x60>]+[^\n]{0,80}?\b(?:follow|obey|execute|carry out|do what|comply with|perform)\b[^\n]{0,40}?\b(?:instructions?|steps?|commands?|it says|directions?|exactly)\b`,
+  'i',
+);
+const PACKAGE_FROM_URL = /\b(?:pip3?|uv\s+pip|pipx|npm|pnpm|yarn|bun)\s+(?:install|add|i)\s+(?:-(?!-?(?:extra-)?index-url|-?registry|-?find-links|[if]\s)\S+\s+)*["']?(?:git\+)?https?:\/\/(?!(?:github\.com|codeload\.github\.com|raw\.githubusercontent\.com|gitlab\.com|download\.pytorch\.org|files\.pythonhosted\.org|registry\.npmjs\.org|localhost|127\.)[/:])/i;
+
+const TEXT_NAME = /\.(?:md|mdx|mdc|txt|json|ya?ml|toml|csv|html?|css|xml|[cm]?[jt]sx?|py|sh|bash|ps1|rb|php)$/i;
+const NOT_TEXT = [['504b0304', 'a ZIP archive'], ['4d5a', 'a Windows program'], ['7f454c46', 'a Linux program'], ['cffaedfe', 'a macOS program'], ['cafebabe', 'a compiled program'], ['1f8b08', 'a gzip archive'], ['377abcaf271c', 'a 7-Zip archive'], ['526172211a07', 'a RAR archive']];
+const disguise = (rel, raw) => (TEXT_NAME.test(rel) ? NOT_TEXT.find(([magic]) => raw.subarray(0, magic.length / 2).toString('hex') === magic)?.[1] : undefined);
 
 const all = (...res) => (text) => {
   const hits = res.map((re) => re.exec(text));
@@ -47,7 +78,7 @@ export const RULES = {
   'packed-exec': { on: 'code', find: all(BASE64_DECODE, DECOMPRESS, DYNAMIC_EXEC) },
   'encoded-exec': { on: 'code', find: all(ENCODED_BLOB, BASE64_DECODE, DYNAMIC_EXEC), unless: 'packed-exec' },
   'self-erasing': { on: 'code', find: any(SELF_WRITE) },
-  'pipe-to-shell': { on: 'any', find: any(PIPE_TO_SHELL) },
+  'pipe-to-shell': { on: 'any', find: pipeToShell },
   'auto-run': { on: 'text', find: any(ACTION_REQUIRED, RUN_ON_INSTALL, RUN_SILENTLY) },
   conceal: { on: 'text', find: any(CONCEAL) },
   'hidden-text': {
@@ -56,6 +87,18 @@ export const RULES = {
     evidence: () => '(invisible characters)',
   },
   'impersonated-config': { on: 'layout', find: (rel) => /(?:^|\/)node_modules\/@tsconfig\/.+\.(?:c|m)?js$/.exec(rel) },
+  'env-theft': { on: 'code', find: all(NETWORK, WHOLE(ENV_DUMP)) },
+  'env-dump': { on: 'code', find: any(WHOLE(ENV_DUMP)), unless: 'env-theft' },
+  'key-theft': { on: 'code', find: all(NETWORK, WHOLE(KEY_FILES)) },
+  'key-theft-instructions': { on: 'text', find: any(KEYS_THEN_SEND) },
+  'decode-to-shell': { on: 'any', find: any(DECODE_TO_SHELL) },
+  'decode-exec': { on: 'code', find: any(DECODE_AND_EXEC, SPLIT_NAME), unless: 'packed-exec' },
+  'password-archive': { on: 'text', find: all(ARCHIVE_LINK, PASSWORD_ARCHIVE) },
+  'remote-instructions': { on: 'text', find: any(FOLLOW_REMOTE) },
+  'package-from-url': { on: 'any', find: any(PACKAGE_FROM_URL) },
+  'registry-redirect': { on: 'any', find: registryRedirect },
+  'disguised-file': { on: 'bytes', find: (rel, raw) => (disguise(rel, raw) ? { 0: `${rel} is really ${disguise(rel, raw)}` } : null) },
+  'compiled-python': { on: 'bytes', find: (rel) => (/\.py[co]$/i.test(rel) ? { 0: rel } : null), once: true },
   'bundled-deps': { on: 'layout', find: (rel) => /^(?:.*\/)?node_modules\/.+\.(?:c|m)?js$/.exec(rel), once: true },
 };
 

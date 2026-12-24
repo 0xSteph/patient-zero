@@ -17,7 +17,7 @@ export async function lookUp(name, iocs, { home, cwd }) {
   for (const target of await findSkill(name, { home, cwd })) {
     const result = await inspect(target, iocs);
     const key = keyFor(target.kind, target.path);
-    out.push({ label: `${target.kind} ${target.path}`, key, records: { [key]: record(result, target) }, lines: describe(result.capabilities), blocked: malicious(result, clean(name))?.reason ?? null });
+    out.push({ label: `${target.kind} ${target.path}`, key, records: { [key]: record(result, target) }, lines: describe(result.capabilities), blocked: malicious(result, clean(name))?.reason ?? null, odd: oddities(result) });
   }
   for (const plugin of (await installedPlugins(home)).filter((p) => p.name === name)) out.push(await pluginEntry(plugin, iocs));
   for (const s of (await serversOnDisk({ home, cwd })).filter((x) => x.name === name && !x.plugin)) out.push(serverEntry(s, { home, cwd }));
@@ -32,8 +32,11 @@ async function pluginEntry(plugin, iocs) {
   const records = { [key]: { ...record({ ...result, relFiles: filesUnder(result.files, result.root) }, target), name: clean(plugin.name) } };
   for (const dir of result.skillDirs) records[keyFor('skill', dir)] = record({ relFiles: filesUnder(result.files, dir), capabilities: result.capabilities }, { path: dir });
   for (const s of result.mcp) Object.assign(records, serverRecord('plugin', `plugin:${plugin.name}:${s.name}`, [s], ''));
-  return { label: `plugin ${plugin.path}`, key, records, lines: describe(result.capabilities), blocked: malicious(result, clean(plugin.name))?.reason ?? null };
+  return { label: `plugin ${plugin.path}`, key, records, lines: describe(result.capabilities), blocked: malicious(result, clean(plugin.name))?.reason ?? null, odd: oddities(result) };
 }
+
+/** Things worth a look that are not enough to block. */
+const oddities = ({ findings }) => findings.filter((f) => f.indicator.severity === 'medium').map((f) => `${f.indicator.description} (${clean(f.artifact.file)})`);
 
 function serverRecord(source, name, servers, cwd) {
   const print = fingerprint(Object.fromEntries(servers.map((s, i) => [String(i), `${s.command}\0${s.url ?? ''}`])));
@@ -52,7 +55,7 @@ export async function approve(name, iocs, { home, cwd, print, confirm = askInTer
   if (entries.length === 0) throw new Error(`nothing called "${name}" was found on this machine`);
   let approved = 0;
   for (const entry of entries) {
-    print(`\n${entry.label}\n${entry.lines.map((l) => `  ${l}`).join('\n')}\n`);
+    print(`\n${entry.label}\n${[...(entry.odd ?? []).map((o) => `Look at this: ${o}`), ...entry.lines].map((l) => `  ${l}`).join('\n')}\n`);
     if (entry.blocked) {
       print(`\n${entry.blocked}\nThis cannot be approved.\n`);
       continue;
@@ -94,10 +97,12 @@ export async function setTrust(what, on, { home, cwd }) {
 export async function approveExisting(iocs, { home, cwd }) {
   const passed = [];
   const failed = [];
+  const review = [];
   const { approved, trusted } = await loadApprovals(home);
   const add = (entry, name) => {
     if (approved[entry.key]) return;
     if (entry.blocked) failed.push({ name, reason: entry.blocked });
+    else if (entry.odd?.length > 0) review.push({ name, reason: entry.odd[0] });
     else passed.push({ name, records: entry.records });
   };
   const plugins = await installedPlugins(home);
@@ -110,10 +115,10 @@ export async function approveExisting(iocs, { home, cwd }) {
       seen.add(target.path);
       const result = await inspect(target, iocs);
       const key = keyFor('skill', target.path);
-      add({ key, records: { [key]: record(result, target) }, blocked: malicious(result, clean(path.basename(dir)))?.reason ?? null }, path.basename(dir));
+      add({ key, records: { [key]: record(result, target) }, blocked: malicious(result, clean(path.basename(dir)))?.reason ?? null, odd: oddities(result) }, path.basename(dir));
     }
   }
   for (const s of await serversOnDisk({ home, cwd: home })) if (!s.plugin) add(serverEntry(s, { home, cwd }), `${s.name} (MCP server)`);
   await updateApprovals(home, (doc) => void Object.assign(doc.approved, ...passed.map((p) => p.records)));
-  return { passed: passed.map((p) => p.name), failed };
+  return { passed: passed.map((p) => p.name), review, failed };
 }

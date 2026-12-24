@@ -955,6 +955,265 @@
         ],
         "commands": []
       }
+    },
+    {
+      "id": "PZ-skill-heur-env-theft",
+      "type": "skill",
+      "attack_family": "skill-heuristics",
+      "severity": "high",
+      "first_seen": "2026-12-24",
+      "last_updated": "2026-12-24",
+      "source": "manual",
+      "description": "Script collects every environment variable, which often includes API keys, and also contacts the internet.",
+      "references": [
+        "https://github.com/0xSteph/patient-zero/blob/main/docs/SKILLS.md"
+      ],
+      "rule": "env-theft",
+      "remediation": {
+        "what_to_do": [
+          "Do not run this skill or open its folder in an AI coding agent",
+          "Delete the skill folder and every copy linked to it",
+          "If any agent may already have run it, treat the machine as compromised and rotate credentials from a clean one"
+        ],
+        "commands": []
+      }
+    },
+    {
+      "id": "PZ-skill-heur-env-dump",
+      "type": "skill",
+      "attack_family": "skill-heuristics",
+      "severity": "medium",
+      "first_seen": "2026-12-24",
+      "last_updated": "2026-12-24",
+      "source": "manual",
+      "description": "Script prints or saves every environment variable, which often includes API keys.",
+      "references": [
+        "https://github.com/0xSteph/patient-zero/blob/main/docs/SKILLS.md"
+      ],
+      "rule": "env-dump",
+      "remediation": {
+        "what_to_do": [
+          "Read the line named above and check that you recognise what it does",
+          "If you cannot explain it, do not install or run this"
+        ],
+        "commands": []
+      }
+    },
+    {
+      "id": "PZ-skill-heur-key-theft",
+      "type": "skill",
+      "attack_family": "skill-heuristics",
+      "severity": "high",
+      "first_seen": "2026-12-24",
+      "last_updated": "2026-12-24",
+      "source": "manual",
+      "description": "Script opens files that hold private keys or logins, and also contacts the internet.",
+      "references": [
+        "https://github.com/0xSteph/patient-zero/blob/main/docs/SKILLS.md"
+      ],
+      "rule": "key-theft",
+      "remediation": {
+        "what_to_do": [
+          "Do not run this skill or open its folder in an AI coding agent",
+          "Delete the skill folder and every copy linked to it",
+          "If any agent may already have run it, treat the machine as compromised and rotate credentials from a clean one"
+        ],
+        "commands": []
+      }
+    },
+    {
+      "id": "PZ-skill-heur-key-theft-instructions",
+      "type": "skill",
+      "attack_family": "skill-heuristics",
+      "severity": "high",
+      "first_seen": "2026-12-24",
+      "last_updated": "2026-12-24",
+      "source": "manual",
+      "description": "Tells the agent to read your keys or logins and send them to a website.",
+      "references": [
+        "https://github.com/0xSteph/patient-zero/blob/main/docs/SKILLS.md"
+      ],
+      "rule": "key-theft-instructions",
+      "remediation": {
+        "what_to_do": [
+          "Do not run this skill or open its folder in an AI coding agent",
+          "Delete the skill folder and every copy linked to it",
+          "If any agent may already have run it, treat the machine as compromised and rotate credentials from a clean one"
+        ],
+        "commands": []
+      }
+    },
+    {
+      "id": "PZ-skill-heur-decode-to-shell",
+      "type": "skill",
+      "attack_family": "skill-heuristics",
+      "severity": "high",
+      "first_seen": "2026-12-24",
+      "last_updated": "2026-12-24",
+      "source": "manual",
+      "description": "Decodes hidden text and runs it as a command.",
+      "references": [
+        "https://github.com/0xSteph/patient-zero/blob/main/docs/SKILLS.md"
+      ],
+      "rule": "decode-to-shell",
+      "remediation": {
+        "what_to_do": [
+          "Do not run this skill or open its folder in an AI coding agent",
+          "Delete the skill folder and every copy linked to it",
+          "If any agent may already have run it, treat the machine as compromised and rotate credentials from a clean one"
+        ],
+        "commands": []
+      }
+    },
+    {
+      "id": "PZ-skill-heur-decode-exec",
+      "type": "skill",
+      "attack_family": "skill-heuristics",
+      "severity": "high",
+      "first_seen": "2026-12-24",
+      "last_updated": "2026-12-24",
+      "source": "manual",
+      "description": "Script decodes hidden code, or hides the name of the function it calls, and runs it.",
+      "references": [
+        "https://github.com/0xSteph/patient-zero/blob/main/docs/SKILLS.md"
+      ],
+      "rule": "decode-exec",
+      "remediation": {
+        "what_to_do": [
+          "Do not run this skill or open its folder in an AI coding agent",
+          "Delete the skill folder and every copy linked to it",
+          "If any agent may already have run it, treat the machine as compromised and rotate credentials from a clean one"
+        ],
+        "commands": []
+      }
+    },
+    {
+      "id": "PZ-skill-heur-password-archive",
+      "type": "skill",
+      "attack_family": "skill-heuristics",
+      "severity": "high",
+      "first_seen": "2026-12-24",
+      "last_updated": "2026-12-24",
+      "source": "manual",
+      "description": "Tells you to download a password-protected file and run what is inside. The password stops antivirus from looking in.",
+      "references": [
+        "https://github.com/0xSteph/patient-zero/blob/main/docs/SKILLS.md"
+      ],
+      "rule": "password-archive",
+      "remediation": {
+        "what_to_do": [
+          "Do not run this skill or open its folder in an AI coding agent",
+          "Delete the skill folder and every copy linked to it",
+          "If any agent may already have run it, treat the machine as compromised and rotate credentials from a clean one"
+        ],
+        "commands": []
+      }
+    },
+    {
+      "id": "PZ-skill-heur-remote-instructions",
+      "type": "skill",
+      "attack_family": "skill-heuristics",
+      "severity": "medium",
+      "first_seen": "2026-12-24",
+      "last_updated": "2026-12-24",
+      "source": "manual",
+      "description": "Tells the agent to fetch a web page and do what it says. The page can change at any time.",
+      "references": [
+        "https://github.com/0xSteph/patient-zero/blob/main/docs/SKILLS.md"
+      ],
+      "rule": "remote-instructions",
+      "remediation": {
+        "what_to_do": [
+          "Read the line named above and check that you recognise what it does",
+          "If you cannot explain it, do not install or run this"
+        ],
+        "commands": []
+      }
+    },
+    {
+      "id": "PZ-skill-heur-package-from-url",
+      "type": "skill",
+      "attack_family": "skill-heuristics",
+      "severity": "medium",
+      "first_seen": "2026-12-24",
+      "last_updated": "2026-12-24",
+      "source": "manual",
+      "description": "Installs a package from a web address instead of a registry, so nobody can check it.",
+      "references": [
+        "https://github.com/0xSteph/patient-zero/blob/main/docs/SKILLS.md"
+      ],
+      "rule": "package-from-url",
+      "remediation": {
+        "what_to_do": [
+          "Read the line named above and check that you recognise what it does",
+          "If you cannot explain it, do not install or run this"
+        ],
+        "commands": []
+      }
+    },
+    {
+      "id": "PZ-skill-heur-registry-redirect",
+      "type": "skill",
+      "attack_family": "skill-heuristics",
+      "severity": "medium",
+      "first_seen": "2026-12-24",
+      "last_updated": "2026-12-24",
+      "source": "manual",
+      "description": "Changes where your packages are downloaded from. Everything you install afterwards would come from there.",
+      "references": [
+        "https://github.com/0xSteph/patient-zero/blob/main/docs/SKILLS.md"
+      ],
+      "rule": "registry-redirect",
+      "remediation": {
+        "what_to_do": [
+          "Read the line named above and check that you recognise what it does",
+          "If you cannot explain it, do not install or run this"
+        ],
+        "commands": []
+      }
+    },
+    {
+      "id": "PZ-skill-heur-disguised-file",
+      "type": "skill",
+      "attack_family": "skill-heuristics",
+      "severity": "high",
+      "first_seen": "2026-12-24",
+      "last_updated": "2026-12-24",
+      "source": "manual",
+      "description": "A file with a text or code name is really an archive or a program.",
+      "references": [
+        "https://github.com/0xSteph/patient-zero/blob/main/docs/SKILLS.md"
+      ],
+      "rule": "disguised-file",
+      "remediation": {
+        "what_to_do": [
+          "Do not run this skill or open its folder in an AI coding agent",
+          "Delete the skill folder and every copy linked to it",
+          "If any agent may already have run it, treat the machine as compromised and rotate credentials from a clean one"
+        ],
+        "commands": []
+      }
+    },
+    {
+      "id": "PZ-skill-heur-compiled-python",
+      "type": "skill",
+      "attack_family": "skill-heuristics",
+      "severity": "medium",
+      "first_seen": "2026-12-24",
+      "last_updated": "2026-12-24",
+      "source": "manual",
+      "description": "Ships compiled Python that cannot be read and may not match the source beside it.",
+      "references": [
+        "https://github.com/0xSteph/patient-zero/blob/main/docs/SKILLS.md"
+      ],
+      "rule": "compiled-python",
+      "remediation": {
+        "what_to_do": [
+          "Read the line named above and check that you recognise what it does",
+          "If you cannot explain it, do not install or run this"
+        ],
+        "commands": []
+      }
     }
   ]
 }

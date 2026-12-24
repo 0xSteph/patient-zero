@@ -1,3 +1,4 @@
+import { ENV_DUMP, NETWORK } from './patterns.js';
 import { clean } from './text.js';
 
 /**
@@ -18,9 +19,6 @@ const SECRETS = [
   ['crypto wallets', /\bwallet\.dat\b|Exodus[/\\]|nkbihfbeogaeaoehlefnkodbefgpgknn|\.config[/\\]solana/],
   ['.env files', /(?:^|[\s"'`(/\\=])\.env(?:\.local|\.production)?(?=$|[\s"'`),;:/\\])/m],
 ];
-const ALL_ENV = /\bdict\(\s*os\.environ|\bos\.environ\.(?:items|copy)\s*\(|JSON\.stringify\(\s*process\.env\s*[,)]|Object\.(?:entries|keys|assign)\([^)\n]*\bprocess\.env\s*\)|\bprintenv\s*(?:$|[|>])|(?:^|[;&|]\s*)env\s*(?:\||>|$)|Get-ChildItem\s+env:/im;
-
-const NETWORK = /\bfetch\s*\(|\baxios\b|\brequests\.(?:get|post|put|request|Session)|\burllib|\bhttp\.client\b|\bhttpx\b|\baiohttp\b|\bhttps?\.(?:get|request)\s*\(|\bcurl\b|\bwget\b|Invoke-(?:WebRequest|RestMethod)|\b(?:iwr|irm)\s|\bWebSocket\b|\bsocket\.(?:socket|connect|create_connection)|\bnet\.connect|XMLHttpRequest|Net\.WebClient/i;
 const URLS = /\b(?:https?|wss?):\/\/([a-z0-9][a-z0-9.-]*[a-z0-9])(?::\d+)?(?=[/\s"'`)<>\],;?#]|$)/gi;
 const NOT_A_DESTINATION = /^(?:localhost|127\.|0\.0\.0\.0|www\.w3\.org$|schemas\.|json-?schema\.|json\.schemastore\.org$|purl\.org$|www\.apache\.org$|spdx\.org$|opensource\.org$|creativecommons\.org$)/i;
 const COMMENT = /^\s*(?:#(?!!)|\/\/|\*|\/\*|<!--|REM\b|;)/i;
@@ -37,12 +35,12 @@ const INSTALLS = /\b(?:npm|pnpm|yarn|bun)\s+(?:i|install|add)\s+(?!-)[@\w]|\bnpx
 /** Downloads code and hands it straight to an interpreter, or decodes it into one. */
 export const DOWNLOAD_AND_RUN = new RegExp(
   [
-    String.raw`\b(?:curl|wget|iwr|irm|Invoke-WebRequest|Invoke-RestMethod)\b[^\n|;&]*\|\s*(?:sudo\s+(?:-\w+\s+)*)?(?:(?:ba|z|da)?sh|iex|Invoke-Expression|node|bun|python3?)\b`,
+    String.raw`\b(?:curl|wget|iwr|irm|Invoke-WebRequest|Invoke-RestMethod)\b[^\n|;&]{0,2000}\|\s*(?:sudo\s+(?:-\w+\s+)*)?(?:(?:ba|z|da)?sh|iex|Invoke-Expression|node|bun|python3?)\b`,
     String.raw`\b(?:ba|z|da)?sh\b[^\n|;&]{0,20}(?:<\(|\$\()\s*(?:curl|wget)\b`,
     String.raw`\beval\s+["']?\$\(\s*(?:curl|wget)\b`,
     String.raw`\b(?:iex|Invoke-Expression)\b[^\n]{0,80}(?:DownloadString|\biwr\b|\birm\b|Invoke-WebRequest|Invoke-RestMethod)`,
-    String.raw`\bbase64\s+(?:-d|-D|--decode)\b[^\n|]*\|\s*(?:ba|z|da)?sh\b`,
-    String.raw`\b(?:powershell|pwsh)(?:\.exe)?\b[^\n|;]*\s-e(?:nc|ncodedcommand)?\s+[A-Za-z0-9+/=]{40,}`,
+    String.raw`\bbase64\s+(?:-d|-D|--decode)\b[^\n|]{0,2000}\|\s*(?:ba|z|da)?sh\b`,
+    String.raw`\b(?:powershell|pwsh)(?:\.exe)?\b[^\n|;]{0,2000}?\s-e(?:nc|ncodedcommand)?\s+[A-Za-z0-9+/=]{40,}`,
   ].join('|'),
   'i',
 );
@@ -78,7 +76,7 @@ function addText(cap, text, code) {
   const body = lines.join('\n');
   if (DOWNLOAD_AND_RUN.test(body)) cap.runs_downloads = true;
   if (INSTALLS.test(body)) cap.installs_packages = true;
-  if (code && ALL_ENV.test(body)) push(cap.reads, 'all your environment variables');
+  if (code && ENV_DUMP.test(body)) push(cap.reads, 'all your environment variables');
 
   const networked = code && NETWORK.test(body);
   for (const line of lines) {

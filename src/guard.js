@@ -104,6 +104,7 @@ async function checkInstalled(found, ctx) {
   const label = `${target.kind} "${clean(path.basename(target.path, '.md'))}"`;
   const bad = malicious(result, label);
   if (bad) return bad;
+  const verdict = suspicions(result);
   // An empty list would match itself for ever, whatever changes later.
   if (Object.keys(result.relFiles).length === 0) return block(`patient-zero could not read the files of the ${label}, so it was stopped. Tell the user.`);
 
@@ -118,14 +119,15 @@ async function checkInstalled(found, ctx) {
       await updateApprovals(ctx.home, (doc) => void Object.assign(doc.approved, answer.records));
       return ALLOW;
     }
-    return ask([`patient-zero: the ${label} is new and you have not approved it yet. No known threats were found.`, ...indent(describe(result.capabilities))].join('\n'), answer);
+    return ask([`patient-zero: the ${label} is new and you have not approved it yet.`, ...verdict, ...indent(describe(result.capabilities))].join('\n'), answer);
   }
   const { added, changed } = compareFiles(before.files, result.relFiles);
   if (added.length + changed.length === 0) return ALLOW;
   const abilities = newAbilities(before.capabilities ?? emptyCapabilities(), result.capabilities);
   return ask(
     [
-      `patient-zero: the ${label} has changed since you approved it. No known threats were found.`,
+      `patient-zero: the ${label} has changed since you approved it.`,
+      ...verdict,
       ...(changed.length > 0 ? [`  Changed      ${names(changed)}`] : []),
       ...(added.length > 0 ? [`  Added        ${names(added)}`] : []),
       ...(abilities.length > 0 ? abilities.map((a) => `  Now          ${a}`) : ['  Now          can do the same things as before, but its wording or code is different']),
@@ -226,7 +228,8 @@ async function checkSource(source, { iocs, home, cwd, fetchOptions }, label) {
     const count = result.scanned.skills_found;
     return ask(
       [
-        `patient-zero checked the ${label}${count > 1 ? ` (${count} skills)` : ''}. No known threats were found.`,
+        `patient-zero checked the ${label}${count > 1 ? ` (${count} skills)` : ''}.`,
+        ...suspicions(result),
         ...(age.hold ? [`  New source   ${clean(age.facts.join('; '), 240)}`] : []),
         ...indent(describe(result.capabilities)),
         'Allow it only if you trust where it comes from.',
@@ -385,6 +388,13 @@ export function malicious({ findings, errors }, label) {
   }
   if (errors.length > 0) return block(`patient-zero could not fully check ${label}: ${clean(errors[0])}. It was stopped because it could not be verified. Tell the user.`);
   return null;
+}
+
+/** What to say about something that was not blocked. Never "nothing found" when something was. */
+function suspicions({ findings }) {
+  const odd = findings.filter((f) => f.indicator.severity === 'medium');
+  if (odd.length === 0) return ['No known threats were found.'];
+  return ['Not blocked, but look at this before you agree:', ...odd.slice(0, 4).map((f) => `- ${f.indicator.description} (${clean(f.artifact.file)}${f.artifact.line ? `:${f.artifact.line}` : ''})`), ...(odd.length > 4 ? [`- and ${odd.length - 4} more`] : [])];
 }
 
 function combine(results) {
