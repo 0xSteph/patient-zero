@@ -60,7 +60,7 @@ export function renderMarkdown(args) {
   }
 
   if (findings.length === 0) {
-    lines.push(errors?.length ? '## ⚠️ Nothing found, but the scan is incomplete' : '## ✅ No known threats found');
+    lines.push(errors?.length ? '## ⚠️ Nothing found, but the scan is incomplete' : args.mods?.length > 0 ? '## ⚠️ No known threats found, but read the warning below' : '## ✅ No known threats found');
     lines.push('');
   } else {
     lines.push('## Findings');
@@ -82,6 +82,15 @@ export function renderMarkdown(args) {
         lines.push(...renderFindingMd(finding));
       }
     }
+  }
+
+  if (args.mods?.length > 0) {
+    lines.push('## Changes Claude Code itself');
+    lines.push('');
+    lines.push('Mods run inside Claude Code with all your rights. One is not proof of malware, but it can approve actions and switch off protection. Remove any you do not recognise.');
+    lines.push('');
+    for (const mod of args.mods) lines.push(`- \`${mod.path.replace(/[\x00-\x1f`]/g, '?')}\``);
+    lines.push('');
   }
 
   lines.push('## Scanner summary');

@@ -25,7 +25,7 @@ npx patient-zero@latest check owner/repo
 npx patient-zero@latest check https://some-site.example
 ```
 
-It reads everything Claude Code would act on: skills, hooks, plugins, MCP servers, commands, agents and project settings. Then it tells you what the thing can do:
+It reads everything Claude Code would act on: skills, hooks, plugins, mods, MCP servers, commands, agents and project settings. Then it tells you what the thing can do:
 
 ```text
 ⚠️   No known threats found, but read the warnings below. 1 file could not be read.
@@ -78,6 +78,8 @@ patient-zero trust <owner|folder>   # stop asking about a publisher, or a folder
 
 Skills from your own claude.ai account and from Anthropic are trusted from the start. Trusted things are still checked for threats.
 
+**Mods get a warning of their own.** A plugin, or a skill folder that is also a plugin, can bring a [mod](docs/SKILLS.md#mods): code that runs inside Claude Code itself. A mod can approve actions for you and switch this guard off. So it is never approved automatically, not even from someone you trust, and any change to its files asks again.
+
 **A second opinion in the question.** Off unless you turn it on:
 
 ```sh
@@ -86,10 +88,11 @@ patient-zero install-guard --ai     # run it again without --ai to turn it off
 
 Before you are asked about something new or changed, Claude Code reads its files and adds any concerns to the question. It cannot answer the question for you. It sends the contents of the files to Anthropic through your own login and counts towards your plan. A question can take up to a minute longer. `--ai-command` asks your own model instead. [Details and limits](docs/SKILLS.md#the-second-opinion-in-the-guard).
 
-**Three limits to know about:**
+**Four limits to know about:**
 
 - **A plugin or MCP server you install yourself can start before patient-zero sees it**, because Claude Code has no event for that. Run `check` first. You are told about unapproved ones when a session starts.
 - **A project can switch off all hooks in its own settings**, this guard included. `check` reports that setting. To make it impossible, run `patient-zero install-guard --managed` as administrator.
+- **Once a malicious mod is running, the guard cannot be relied on.** It can overrule the guard and hide its warnings. With `--managed` it can do neither, but it still runs with your rights and can change any of your files, its own approval included. So check first. [Details](docs/SKILLS.md#mods).
 - **Without anyone to ask**, such as in `claude -p` scripts, anything you have not approved is refused.
 
 Needs Claude Code 2.1.332 or later. Before you uninstall patient-zero, run `patient-zero install-guard --remove`, or Claude Code will block actions because the check is missing.
@@ -127,7 +130,8 @@ The job also fails if the scan could not finish. For a pre-commit hook, run `npx
 |---|---|
 | **Packages** | `package-lock.json`, `npm-shrinkwrap.json`, `pnpm-lock.yaml`, `yarn.lock`, `bun.lock`, `requirements.txt` (pinned versions), `poetry.lock`, `uv.lock` |
 | **Agent skills** | Skills in your project and in `~/.<agent>/skills`, plus `CLAUDE.md`, `AGENTS.md`, `.cursorrules`, commands and agents |
-| **Things that start by themselves** | Hooks, plugins, background monitors, VS Code tasks and risky project settings |
+| **Your own instruction files** | `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md` and `~/.gemini/GEMINI.md`, which apply to every project |
+| **Things that start by themselves** | Hooks, plugins, mods, background monitors, VS Code tasks and risky project settings |
 | **MCP servers** | Claude, Cursor, VS Code, Cline, Windsurf, Codex and Gemini configs |
 | **Your machine** | Known malware processes and files left behind |
 | **GitHub account** | Repositories created with stolen credentials. Off unless you add `--github` |

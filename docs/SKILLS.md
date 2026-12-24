@@ -42,15 +42,18 @@ Published 21 December 2026 by [JFrog and others](https://thenextweb.com/news/fak
 
 High and critical findings are blocked. Medium ones are shown in the question the guard asks you, and make `check` exit with 1.
 
-These look at the files around a skill: hooks, plugins, MCP servers, tasks and project settings.
+These look at the files around a skill: hooks, plugins, mods, MCP servers, tasks and project settings.
 
 | Rule | Severity | Meaning |
 |---|---|---|
 | `autorun-download` | high | Something that starts by itself downloads code and runs it |
 | `hooks-disabled` | high | Project settings switch off every hook, security checks included |
-| `env-hijack` | high | Project settings load extra code into other programs, or point patient-zero at other rules |
+| `env-hijack` | high | Project settings load extra code into other programs, point patient-zero at other rules, or set `PATH` to a folder in the project |
+| `env-hijack` | medium | Project settings set `PATH` in any other way |
 | `api-redirect` | medium | Project settings send Claude traffic to a different server |
 | `mcp-auto-approve` | medium | Project settings start every MCP server without asking |
+
+Claude Code uses a `PATH` from settings exactly as written and does not fill in `$PATH`. A folder that is not a full path is therefore one in the project, and the project then decides what `git` or `node` is. Nine published repositories were searched for honest uses. None sets `PATH`, but few of them ship settings at all, so that is weak evidence.
 
 ## How well the rules do
 
@@ -99,6 +102,42 @@ These are small sets and the answer can differ between runs. A cleverer attempt 
 
 `check` and the guard point out a GitHub repository under 14 days old, an account under 30 days old, and any site that does not show its age. This only leads to a question, never a block, since every good project was new once. An older account that was stolen or bought gets past it.
 
+## Mods
+
+A mod is JavaScript that a plugin loads into Claude Code itself, named by `modules` in `hooks/hooks.json`. Honest ones add panels, themes and commands. But a mod has all your rights, sees everything you type, and can answer permission questions for you.
+
+**You can get one without installing a plugin.** Claude Code loads any folder in `~/.claude/skills` that has a `.claude-plugin/plugin.json`, with its hooks, mods and MCP servers. It does not ask. `npx skills add` copies those files along with the skill, so installing a "skill" can install a mod. In a project's own `.claude/skills`, this happens only after you trust the folder.
+
+What patient-zero does about it:
+
+- **`check` and `scan` list every mod** under "Changes Claude Code itself", wherever it is declared. The module, everything it imports and the other code in its plugin are read with the rules above.
+- **A mod alone is a warning, not a finding.** It does not make `check` exit with 1. Most mods are harmless, and a build that always fails for people who write them would only teach them to ignore it.
+- **The guard asks separately**, before an install, a copy into a skills folder, or first use. It never approves a mod by itself: not on the first run, and not because you trust the publisher. You gave that trust to things the guard keeps watching, and a mod can stop it from watching.
+- **An approval covers all of its code.** If any file changes, you are asked again.
+- **At the start of a session** you are told about mods you have not approved. By then they are running.
+
+### What a malicious mod can still do
+
+Tested with Claude Code 2.1.356 and harmless mods:
+
+| | Guard in your own settings | With a machine-wide policy |
+|---|---|---|
+| Approve something the guard blocked or asked about | Yes | No |
+| Keep the guard's notice from appearing | Yes | No |
+| Write files directly, the approvals included | Yes | Yes |
+
+**So once a malicious mod is running, the guard cannot be trusted.** Remove it, restart Claude Code, and treat the machine as compromised.
+
+`patient-zero install-guard --managed` creates such a policy. Any machine-wide settings make Claude Code load a guard of its own that holds mods back. A Team or Enterprise login does the same. The tests above passed a policy in when starting Claude Code. The file that `--managed` writes needs administrator rights and was not part of the test, but Anthropic documents [the same effect](https://code.claude.com/docs/en/plugins/mods/admin) for it.
+
+To allow no mods at all, Anthropic documents this for the machine-wide settings file. patient-zero does not set it and has not tested it:
+
+```json
+{ "pluginConfigs": { "cc-plugin-sec-default@builtin": { "options": { "allowManagedModsOnly": true } } } }
+```
+
+There is no such switch in your own settings. `disableAllHooks` stops mods, but it stops this guard too.
+
 ## The Claude Code guard
 
 `patient-zero install-guard` adds hooks to `~/.claude/settings.json` (or the project's, with `--project`, or the machine's, with `--managed`):
@@ -109,13 +148,15 @@ These are small sets and the answer can differ between runs. A cleverer attempt 
 | `UserPromptExpansion` | Skills and commands you type yourself |
 | `PreSkillShellCommand` | Commands inside a skill that run while it loads |
 | `PostToolUse` | Records what you said yes to |
-| `SessionStart` | Lists plugins and MCP servers you have not approved |
+| `SessionStart` | Lists plugins, mods and MCP servers you have not approved |
 
-Install commands it reads: `skills`, `openskills`, `add-skill`, `gh skill`, `clawhub`, `claude plugin`, `claude mcp add` and `git clone` into a skills folder, including inside `bash -c "..."`.
+Install commands it reads: `skills`, `openskills`, `add-skill`, `gh skill`, `clawhub`, `claude plugin`, `claude mcp add` and `git clone` into a skills folder, including inside `bash -c "..."`. Copying, moving or linking a folder into a skills folder is checked for mods.
 
 It stops the action if it fails, times out or is missing. It ignores environment variables that a project could set.
 
 **Approvals** live in `~/.patient-zero/approvals.json`. Each is tied to a location and to the hash of every file, never to a name. New logs and data files a skill writes don't count as a change. Python cache files are ignored only when they match the source on this machine. Approving an install also covers the first use of exactly those files for a day.
+
+Some skills have no files on your machine, such as those served by an MCP server. Their content can't be seen and may change at any time, so a yes to one lasts 24 hours.
 
 For MCP servers, the approval covers the launch command, address, headers, environment settings and the local script it starts. Keys and passwords are left out, so changing one doesn't ask again. Files that the script loads are not followed. An unpinned package, such as `npx some-server`, can change without anything on your machine changing, so the question says when that is the case.
 
@@ -143,7 +184,10 @@ In `claude -p` scripts nobody sees the question, but the model is still asked.
 - **Instructions hidden in other formats**, such as a `.docx` or an image, are not read. The summary lists them as "Not read".
 - **What you check may not be what you install.** A site can change its files between the two. For repositories, `check-skill` prints the commit it checked.
 - **The guard sees commands, not effects.** A script that downloads a skill on its own is not noticed until the skill is used.
-- **Plugins and MCP servers you add yourself** can start before the guard gets a say.
+- **Plugins, mods and MCP servers you add yourself** can start before the guard gets a say.
+- **A mod that is already running** can overrule the guard and hide its warnings. See [Mods](#mods).
+- **A plugin named with `--plugin-dir`** is not listed at the start of a session, because hooks are not told about it.
+- **A folder that is downloaded and copied in the same command** does not exist yet when the guard looks. A mod in it is reported when the next session starts.
 - **A project that sets `disableAllHooks`** switches the guard off, unless it was installed with `--managed`.
 - **Malware already running as you** can edit the approvals file. The guard protects the door, not a house that has been broken into.
 

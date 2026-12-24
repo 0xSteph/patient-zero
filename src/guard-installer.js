@@ -31,7 +31,8 @@ function hooksFor(command) {
 
 /**
  * Add the patient-zero hooks to Claude Code settings. Other settings and hooks are left untouched.
- * `managed` writes the machine-wide settings, which a project cannot switch off.
+ * `managed` writes the machine-wide settings, which a project cannot switch off. Having any also
+ * makes Claude Code load its own guard, which keeps mods from overruling the hooks.
  */
 export async function installGuard({ guardPath, project = false, managed = false, cwd = process.cwd(), home = homedir(), nodePath = process.execPath, managedDir = MANAGED[process.platform] }) {
   // npx runs from a cache that is cleaned up later. A hook pointing there would stop

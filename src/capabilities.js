@@ -46,7 +46,7 @@ export const DOWNLOAD_AND_RUN = new RegExp(
 );
 
 export function emptyCapabilities() {
-  return { scripts: {}, starts: [], reads: [], contacts: [], runs_downloads: false, redirects_packages: [], installs_packages: false, preapproved: [], not_read: [] };
+  return { mods: [], scripts: {}, starts: [], reads: [], contacts: [], runs_downloads: false, redirects_packages: [], installs_packages: false, preapproved: [], not_read: [] };
 }
 
 /**
@@ -99,6 +99,7 @@ const push = (list, value) => {
 /** Combinations worth stopping at, even when no single part is unusual. */
 export function warnings(cap) {
   const out = [];
+  if (cap.mods?.length > 0) out.push('A mod runs inside Claude Code with all your rights. It can approve actions for you and switch off protection such as patient-zero.');
   if (cap.reads.length > 0 && (cap.contacts.length > 0 || cap.runs_downloads)) out.push('It can read credentials and also reach the internet.');
   if (cap.runs_downloads) out.push('It downloads code and runs it straight away.');
   if (cap.redirects_packages.length > 0) out.push('It changes where your packages are downloaded from.');
@@ -112,6 +113,7 @@ const list = (values, max = 4) => values.slice(0, max).map((v) => clean(v, 60)).
 export function describe(cap) {
   const scripts = Object.values(cap.scripts).reduce((a, b) => a + b, 0);
   const rows = [
+    ['Changes', cap.mods?.length > 0 && `Claude Code itself, with a mod: ${list(cap.mods, 3)}`],
     ['Runs', scripts > 0 && `${scripts} script${scripts === 1 ? '' : 's'} (${Object.keys(cap.scripts).join(', ')})`],
     ['Starts', cap.starts.length > 0 && `by itself: ${list(cap.starts)}`],
     ['Reads', cap.reads.length > 0 && list(cap.reads, 6)],
@@ -128,10 +130,11 @@ export function describe(cap) {
 
 /** What a changed skill can do now that it could not do when it was approved. */
 export function newAbilities(before, now) {
-  const added = (key) => now[key].filter((v) => !(before[key] ?? []).includes(v));
+  const added = (key) => (now[key] ?? []).filter((v) => !(before[key] ?? []).includes(v));
   const count = (cap) => Object.values(cap.scripts ?? {}).reduce((a, b) => a + b, 0);
   const more = count(now) - count(before);
   return [
+    added('mods').length > 0 && `changes Claude Code itself, with a mod: ${list(added('mods'), 3)}`,
     more > 0 && `has ${more} more script${more === 1 ? '' : 's'}`,
     added('starts').length > 0 && `starts by itself: ${list(added('starts'))}`,
     added('reads').length > 0 && `reads ${list(added('reads'))}`,

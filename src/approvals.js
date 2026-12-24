@@ -10,6 +10,7 @@ import path from 'node:path';
 const TYPED_WINDOW_MS = 10 * 60_000;
 const ASKED_WINDOW_MS = 24 * 60 * 60_000;
 const OPINION_WINDOW_MS = 24 * 60 * 60_000;
+const UNSEEN_WINDOW_MS = 24 * 60 * 60_000;
 // Claude Code installs these itself, from Anthropic and from the user's own claude.ai account.
 const DEFAULT_TRUSTED = ['anthropics', 'claude.ai'];
 /** Files a skill writes while it works. New ones are not a change to the skill. */
@@ -29,6 +30,17 @@ export async function updateApprovals(home, change) {
   const result = change(doc);
   await writeState(path.join(stateDir(home), 'approvals.json'), { version: 1, ...doc });
   return result;
+}
+
+/**
+ * Is this approval still good? One without files says nothing about what it covers, and that can
+ * change without a trace, so it lasts a day.
+ */
+export function stillCounts(approval) {
+  if (!approval) return false;
+  if (Object.keys(approval.files ?? {}).length > 0) return true;
+  const age = Date.now() - Date.parse(approval.at);
+  return age >= 0 && age < UNSEEN_WINDOW_MS;
 }
 
 export function keyFor(kind, id) {

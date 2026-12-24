@@ -24,6 +24,7 @@ const SEVERITY_STYLES = {
  *   durationMs: number,
  *   iocSource: string,
  *   iocAgeMs: number,
+ *   mods?: Array<{ name: string|null, path: string }>,
  * }} args
  * @returns {string} the rendered text (write to stdout via the caller)
  */
@@ -56,7 +57,7 @@ export function renderTerminal(args) {
     // Never print a green tick over a scan that did not finish.
     const unread = args.capabilities?.not_read.length ?? 0;
     // A green tick above a warning is what people would remember.
-    const worries = args.sourceAge?.hold || (args.capabilities && warnings(args.capabilities).length > 0);
+    const worries = args.sourceAge?.hold || args.mods?.length > 0 || (args.capabilities && warnings(args.capabilities).length > 0);
     lines.push(
       errors.length > 0
         ? `${pc.yellow('⚠️ ')} Nothing found, but the scan is incomplete. See the errors below.`
@@ -83,6 +84,15 @@ export function renderTerminal(args) {
       }
       lines.push('');
     }
+  }
+
+  if (args.mods?.length > 0) {
+    lines.push(pc.bold('Changes Claude Code itself'));
+    lines.push(pc.dim('──────────────────────────'));
+    for (const mod of args.mods) lines.push(`  ${mod.name ? `Plugin "${clean(mod.name)}"  ` : ''}${printable(mod.path)}`);
+    lines.push(pc.yellow('  These are mods: code that runs inside Claude Code with all your rights. A mod is not proof of malware,'));
+    lines.push(pc.yellow('  but it can approve actions for you and switch off protection. Remove any you do not recognise.'));
+    lines.push('');
   }
 
   if (args.capabilities) {
@@ -243,6 +253,7 @@ export function renderJson(args) {
       skipped: args.skipped,
       errors: args.errors,
       ...(args.capabilities ? { capabilities: args.capabilities } : {}),
+      ...(args.mods ? { mods: args.mods } : {}),
       ...(args.ai ? { ai: { read: args.ai.sent, total: args.ai.total, held_back: args.ai.held.length, error: args.ai.error ?? null, concerns: args.ai.findings.length } } : {}),
       ...(args.sourceAge ? { source_age: args.sourceAge } : {}),
       findings: args.findings.map((f) => ({

@@ -1,11 +1,11 @@
 import { createHash } from 'node:crypto';
-import { readdir, readFile, stat } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { collect } from './components.js';
 import { parseJsonc } from './jsonc.js';
 import { loadsExtraCode } from './patterns.js';
+import { installedPlugins } from './plugin-finder.js';
 import { shellWords } from './shell-commands.js';
-import { realPath } from './skill-finder.js';
 import { clean } from './text.js';
 
 /**
@@ -19,8 +19,11 @@ const SCRIPT = /\.(?:[cm]?[jt]sx?|py|sh|bash|zsh|ps1|bat|cmd|rb|pl|php|jar|json|
 /** A new key or password is not a new server. Any other value can change what it does. */
 const CREDENTIAL = /KEY|TOKEN|SECRET|PASS(?:WORD|WD)?\b|CREDENTIAL|AUTH/i;
 
-/** Every MCP server configured in files on this machine that applies to this folder. */
-export async function serversOnDisk({ home, cwd }) {
+/**
+ * Every MCP server configured in files on this machine that applies to this folder.
+ * @param {{ home: string, cwd: string, plugins?: Array<{ name: string, path: string }> }} where `plugins` when they are known already
+ */
+export async function serversOnDisk({ home, cwd, plugins }) {
   const { extractMcpServers } = await import('./scanners/mcp.js');
   const out = [];
   const add = async (file, pick = (d) => d) => {
@@ -33,7 +36,7 @@ export async function serversOnDisk({ home, cwd }) {
     await add(path.join(dir, '.mcp.json'));
     if (dir === path.dirname(dir)) break;
   }
-  for (const plugin of await installedPlugins(home)) out.push(...(await pluginServers(plugin)));
+  for (const plugin of plugins ?? (await installedPlugins(home, { cwd }))) out.push(...(await pluginServers(plugin)));
   return out;
 }
 
@@ -41,24 +44,6 @@ export async function serversOnDisk({ home, cwd }) {
 export async function pluginServers(plugin) {
   const { mcp } = await collect(plugin.path, { depth: 2 });
   return mcp.map(({ server, rel }) => ({ ...server, name: String(server.name), file: path.join(plugin.path, rel), plugin: plugin.name, bases: [plugin.path] }));
-}
-
-/** Plugins on disk, found by their manifest. The marketplaces folder only lists what is available. */
-export async function installedPlugins(home) {
-  const out = [];
-  async function walk(dir, level) {
-    const manifest = path.join(dir, '.claude-plugin/plugin.json');
-    if (await stat(manifest).then((s) => s.isFile(), () => false)) {
-      const doc = await readFile(manifest, 'utf8').then(parseJsonc, () => ({}));
-      out.push({ name: String(doc?.name ?? path.basename(dir)), path: await realPath(dir) });
-      return;
-    }
-    if (level >= 5) return;
-    const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
-    await Promise.all(entries.filter((e) => e.isDirectory() && e.name !== 'node_modules' && e.name !== '.git' && !(level === 0 && e.name === 'marketplaces')).map((e) => walk(path.join(dir, e.name), level + 1)));
-  }
-  await walk(path.join(home, '.claude/plugins'), 0);
-  return out.sort((a, b) => a.path.localeCompare(b.path));
 }
 
 export const launchLine = (s) => [s.command, ...s.args].filter(Boolean).join(' ');

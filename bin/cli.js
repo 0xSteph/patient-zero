@@ -18,9 +18,10 @@ import { scan as scanMcp } from '../src/scanners/mcp.js';
 import { scan as scanLocalFiles } from '../src/scanners/local-files.js';
 import { scan as scanProcesses } from '../src/scanners/processes.js';
 import { scan as scanGithub } from '../src/scanners/github.js';
+import { scan as scanHome } from '../src/scanners/home.js';
 import { scan as scanSkills } from '../src/scanners/skills.js';
 import { aiReview, isModelName } from '../src/ai-review.js';
-import { loadApprovals, setAi } from '../src/approvals.js';
+import { loadApprovals, setAi, stillCounts } from '../src/approvals.js';
 import { approve, approveExisting, revoke, setTrust } from '../src/approve-cli.js';
 import { describe } from '../src/capabilities.js';
 import { installGuard, MIN_CLAUDE_CODE, removeGuard } from '../src/guard-installer.js';
@@ -172,7 +173,7 @@ async function runScanImpl(opts) {
   const depth = Number.parseInt(opts.depth, 10);
   if (!Number.isInteger(depth) || depth < 0) throw new Error(`--depth must be a whole number, got "${opts.depth}"`);
   if (!(await stat(root).catch(() => null))?.isDirectory()) throw new Error(`${root} is not a folder`);
-  const nothing = { findings: [], scanned: {}, errors: [] };
+  const nothing = { findings: [], scanned: {}, errors: [], mods: [], parts: 0 };
   const results = await Promise.all([
     scanLockfiles(iocs, { root, depth, ecosystem: opts.ecosystem, osv: !opts.offline }),
     opts.user ? scanSkills(iocs, { depth }) : { ...nothing, dirs: [] },
@@ -181,6 +182,7 @@ async function runScanImpl(opts) {
     opts.user ? scanProcesses(iocs) : nothing,
     scanGithub(iocs, { enabled: runGithub }),
     checkTree(iocs, root, { depth }),
+    opts.user ? scanHome(iocs) : nothing,
   ]);
   const rGithub = results[5];
   scanSpinner?.succeed('Scan complete');
@@ -192,12 +194,14 @@ async function runScanImpl(opts) {
   const scanned = Object.assign({}, ...results.map((r) => r.scanned));
   scanned.skills_found = new Set([...results[1].dirs, ...results[6].skillDirs]).size;
   scanned.skill_files_checked = (results[1].scanned.skill_files_checked ?? 0) + results[6].scanned.skill_files_checked;
+  scanned.agent_parts_found = results[6].scanned.agent_parts_found + results[7].parts;
+  const mods = new Map([...results[6].mods.map((m) => ({ name: null, path: path.join(results[6].root, m) })), ...results[7].mods].map((m) => [m.path, m]));
   const skipped = [];
   if (rGithub.skipped) skipped.push('GitHub account, add --github');
   if (opts.offline) skipped.push('live OSV.dev lookup, offline');
 
   const durationMs = Number(process.hrtime.bigint() - start) / 1_000_000;
-  const reportArgs = { iocs, findings: allFindings, scanned, errors: allErrors, skipped, durationMs, iocSource, iocAgeMs };
+  const reportArgs = { iocs, findings: allFindings, mods: [...mods.values()], scanned, errors: allErrors, skipped, durationMs, iocSource, iocAgeMs };
 
   if (opts.json) process.stdout.write(renderJson(reportArgs) + '\n');
   else process.stdout.write(renderTerminal(reportArgs));
@@ -411,7 +415,7 @@ async function runRevoke(name) {
 
 async function runApprovals() {
   const { approved, trusted } = await loadApprovals(realHome());
-  const rows = Object.entries(approved).map(([key, v]) => `  ${key.split(':')[0].padEnd(8)}${clean(v.name).padEnd(32)}${String(v.at).slice(0, 10)}`);
+  const rows = Object.entries(approved).map(([key, v]) => `  ${key.split(':')[0].padEnd(8)}${clean(v.name).padEnd(32)}${String(v.at).slice(0, 10)}${stillCounts(v) ? '' : '  expired'}`);
   print(`${rows.length > 0 ? `Approved\n${rows.sort().join('\n')}` : 'Nothing approved yet.'}\n\nTrusted: ${trusted.map((t) => clean(t)).join(', ') || 'nobody'}\n`);
 }
 
@@ -452,7 +456,7 @@ async function runInstallGuard(opts) {
 
     print(pc.dim('\nClaude Code now checks skills, plugins and MCP servers before it uses them. Restart open sessions.\n'));
     print(aboutAi(opts, config));
-    if (!opts.managed) print(pc.dim('A project can switch off all hooks in its own settings. To prevent that, run "patient-zero install-guard --managed" as administrator.\n'));
+    if (!opts.managed) print(pc.dim('A project can switch off all hooks in its own settings, and a mod can overrule this guard. To prevent both, run "patient-zero install-guard --managed" as administrator.\n'));
     print(pc.dim('Before you uninstall patient-zero, run: patient-zero install-guard --remove\n'));
   } catch (err) {
     const hint = opts.managed && ['EACCES', 'EPERM'].includes(err.code) ? ' Run this from an administrator terminal.' : '';

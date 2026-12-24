@@ -1,10 +1,11 @@
 import { readdir, readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
-import { allowPrints, approvedAtInstall, compareFiles, keyFor, loadApprovals, loadConfig, recordAnswer, rememberQuestion, rememberTyped, typedAgain, updateApprovals } from './approvals.js';
+import { allowPrints, approvedAtInstall, compareFiles, keyFor, loadApprovals, loadConfig, recordAnswer, rememberQuestion, rememberTyped, stillCounts, typedAgain, updateApprovals } from './approvals.js';
 import { describe, DOWNLOAD_AND_RUN, emptyCapabilities, newAbilities } from './capabilities.js';
 import { collect } from './components.js';
 import { parseJsonc } from './jsonc.js';
-import { changedParts, checkServerPackage, describeServer, installedPlugins, launchLine, serverParts, serversOnDisk } from './mcp-servers.js';
+import { changedParts, checkServerPackage, describeServer, launchLine, serverParts, serversOnDisk } from './mcp-servers.js';
+import { installedPlugins } from './plugin-finder.js';
 import { checkTree, filesUnder, fingerprint } from './repo-check.js';
 import { agentInstalls, isReadOnly, nestedCommands, onlyLooks, shellWords } from './shell-commands.js';
 import { findSkill, isBuiltIn, marketplaceOwner, realPath as real } from './skill-finder.js';
@@ -115,8 +116,8 @@ async function skillByName(name, ctx) {
   if (targets.length === 0) {
     if (isBuiltIn(name)) return ALLOW;
     const key = keyFor('mcp', `unlocated:${name}`);
-    if ((await loadApprovals(ctx.home)).approved[key]) return ALLOW;
-    return ask(`patient-zero could not find the files of the skill "${clean(name)}", so it could not be checked.`, { key, prints: [key], records: { [key]: { name: clean(name), files: {}, at: now() } } });
+    if (stillCounts((await loadApprovals(ctx.home)).approved[key])) return ALLOW;
+    return ask(`patient-zero could not find the files of the skill "${clean(name)}". An MCP server may provide it. What it says cannot be seen or checked, and it can change at any time.\nA yes counts for 24 hours. After that you are asked again.`, { key, prints: [key], records: { [key]: { name: clean(name), files: {}, at: now() } } });
   }
   return combine(await each(targets, (t) => checkInstalled(t, ctx)));
 }
@@ -133,7 +134,9 @@ async function checkInstalled(found, ctx) {
   if (Object.keys(result.relFiles).length === 0) return block(`patient-zero could not read the files of the ${label}, so it was stopped. Tell the user.`);
 
   const { approved, trusted } = await loadApprovals(ctx.home);
-  if (await isTrusted(target.path, trusted, ctx.home)) return ALLOW;
+  const known = await isTrusted(target.path, trusted, ctx.home);
+  if (known && !result.mods?.length) return ALLOW;
+  const mod = modWarning(result.mods, { trusted: known, here: true });
   const key = keyFor(target.kind, target.path);
   const before = approved[key];
   const print = fingerprint(result.relFiles);
@@ -144,7 +147,7 @@ async function checkInstalled(found, ctx) {
       await updateApprovals(ctx.home, (doc) => void Object.assign(doc.approved, answer.records));
       return ALLOW;
     }
-    return ask([`patient-zero: the ${label} is new and you have not approved it yet.`, ...verdict, ...indent(describe(result.capabilities))].join('\n'), answer, about);
+    return ask([`patient-zero: the ${label} is new and you have not approved it yet.`, ...mod, ...verdict, ...indent(facts(result))].join('\n'), answer, about);
   }
   const { added, changed } = compareFiles(before.files, result.relFiles);
   if (added.length + changed.length === 0) return ALLOW;
@@ -152,6 +155,7 @@ async function checkInstalled(found, ctx) {
   return ask(
     [
       `patient-zero: the ${label} has changed since you approved it.`,
+      ...mod,
       ...verdict,
       ...(changed.length > 0 ? [`  Changed      ${names(changed)}`] : []),
       ...(added.length > 0 ? [`  Added        ${names(added)}`] : []),
@@ -222,6 +226,12 @@ function changesSettings(command) {
 }
 
 async function checkInstall({ kind, value, command }, ctx) {
+  if (kind === 'copy') {
+    // Skills are checked when they are used. A mod starts with the next session, so this is the last moment to ask.
+    const dir = path.resolve(ctx.cwd, expandHome(value, ctx));
+    const { mods } = (await isFolder(dir)) ? await collect(dir) : { mods: [] };
+    return mods.length > 0 ? checkSource(dir, ctx, `folder "${clean(value)}"`) : ALLOW;
+  }
   if (kind === 'opaque') return ask(`patient-zero: "${clean(value)}" cannot be checked before it is installed. It will be checked when it is first used.`);
   if (kind === 'mcp') {
     if (DOWNLOAD_AND_RUN.test(command)) return block(`patient-zero blocked this: the MCP server "${clean(value)}" would download code and run it: ${clean(command)}`);
@@ -256,7 +266,8 @@ async function checkSource(source, { iocs, home, cwd, fetchOptions }, label) {
     const parsed = parseSource(source);
     const { trusted } = await loadApprovals(home);
     const owner = githubRepo(parsed.url)?.owner.toLowerCase();
-    if ((owner && trusted.some((t) => t.toLowerCase() === owner)) || (parsed.type === 'local' && (await isTrusted(fetched.dir, trusted, home)))) {
+    const known = (owner && trusted.some((t) => t.toLowerCase() === owner)) || (parsed.type === 'local' && (await isTrusted(fetched.dir, trusted, home)));
+    if (known && result.mods.length === 0) {
       await allowPrints(home, prints);
       return ALLOW;
     }
@@ -265,9 +276,10 @@ async function checkSource(source, { iocs, home, cwd, fetchOptions }, label) {
     return ask(
       [
         `patient-zero checked the ${label}${count > 1 ? ` (${count} skills)` : ''}.`,
+        ...modWarning(result.mods, { trusted: known }),
         ...suspicions(result),
         ...(age.hold ? [`  New source   ${clean(age.facts.join('; '), 240)}`] : []),
-        ...indent(describe(result.capabilities)),
+        ...indent(facts(result)),
         'Allow it only if you trust where it comes from.',
       ].join('\n'),
       { prints },
@@ -305,7 +317,7 @@ async function skillDirsInCommand(command, { cwd, home }) {
       if (!text || !/skills?[\\/]/i.test(text)) continue;
       // Handles --flag=path and NAME=path as well as bare paths.
       for (const piece of new Set([text, text.slice(text.indexOf('=') + 1)])) {
-        const expanded = piece.replace(/^~(?=[\\/]|$)/, () => home).replace(/^\$(?:HOME|\{HOME\})(?=[\\/]|$)/, () => home).replace(/^\$\{?CLAUDE_PROJECT_DIR\}?/, () => cwd);
+        const expanded = expandHome(piece, { home, cwd });
         if (!expanded.includes('\0')) candidates.push(path.resolve(cwd, expanded));
       }
     }
@@ -317,6 +329,8 @@ async function skillDirsInCommand(command, { cwd, home }) {
   }
   return dirs;
 }
+
+const expandHome = (p, { home, cwd }) => p.replace(/^~(?=[\\/]|$)/, () => home).replace(/^\$(?:HOME|\{HOME\})(?=[\\/]|$)/, () => home).replace(/^\$\{?CLAUDE_PROJECT_DIR\}?/, () => cwd);
 
 async function enclosingSkill(start) {
   for (let dir = start; ; dir = path.dirname(dir)) {
@@ -359,25 +373,44 @@ async function mcpTool(event, ctx) {
 }
 
 /**
- * Plugins and MCP servers can start before any hook gets a say, so at session start all that is
- * left is to tell the person about the ones they have not approved.
+ * Plugins, mods and MCP servers can start before any hook gets a say, so at session start all that
+ * is left is to tell the person about the ones they have not approved. A mod can even keep this
+ * from being shown, so silence proves nothing about one that is already running.
+ * @param {{ home: string, cwd: string, sessionId?: string, env?: Object }} session
  */
-export async function sessionNotice({ home, cwd }) {
+export async function sessionNotice({ home, cwd, sessionId, env }) {
   const { approved, trusted } = await loadApprovals(home);
   const names = new Set();
-  for (const plugin of await installedPlugins(home)) {
-    if (approved[keyFor('plugin', plugin.path)] || (await isTrusted(plugin.path, trusted, home))) continue;
-    const parts = await collect(plugin.path, { depth: 4 });
-    if (parts.autoruns.length + parts.mcp.length > 0) names.add(`plugin "${clean(plugin.name)}"`);
+  const mods = [];
+  const plugins = await installedPlugins(home, { cwd, sessionId, env });
+  for (const plugin of plugins) {
+    const label = `plugin "${clean(plugin.name)}"`;
+    // One plugin that cannot be read must not hide the others.
+    const parts = await collect(plugin.path, { depth: 4 }).catch(() => null);
+    // A skill folder that is also a plugin can be approved as either, and the later answer counts.
+    const before = ['plugin', 'skill'].map((kind) => approved[keyFor(kind, plugin.path)]).filter(Boolean);
+    if (parts?.mods.length > 0) {
+      const now = await checkTree(null, plugin.path).then((r) => filesUnder(r.files, r.root), () => null);
+      const same = ({ added, changed }) => added.length + changed.length === 0;
+      if (now && before.some((b) => same(compareFiles(b.files, now)))) continue;
+      mods.push(`${label}${before.length > 0 ? ' (changed since you approved it)' : ''} in ${clean(plugin.path)}`);
+    } else if (before.length === 0 && !(await isTrusted(plugin.path, trusted, home))) {
+      const unread = !parts || parts.errors.some((e) => /\.json\b/i.test(e));
+      if (unread || parts.autoruns.length + parts.mcp.length > 0) names.add(label);
+    }
   }
-  for (const s of await serversOnDisk({ home, cwd })) {
+  for (const s of await serversOnDisk({ home, cwd, plugins })) {
     if (s.plugin || (await isTrusted(s.file, trusted, home))) continue;
     const parts = await serverParts([s]);
     const same = Object.entries(approved).some(([key, v]) => key.startsWith('mcp:') && v.name === clean(s.name) && changedParts(v.files, parts)?.length === 0);
     if (!same) names.add(`MCP server "${clean(s.name)}"`);
   }
-  if (names.size === 0) return null;
-  return `patient-zero: not approved yet, and may already be running: ${[...names].slice(0, 6).join(', ')}${names.size > 6 ? ` and ${names.size - 6} more` : ''}. To review one, run "patient-zero approve <name>" in a terminal.`;
+  const some = (items, max) => items.slice(0, max).join(', ') + (items.length > max ? ` and ${items.length - max} more` : '');
+  const lines = [];
+  if (mods.length > 0) lines.push(`patient-zero: WARNING. You have not approved ${mods.length === 1 ? 'this, and it changes' : 'these, and they change'} Claude Code itself: ${some(mods, 3)}. A mod is probably running already, can approve actions for you and can switch patient-zero off. If you did not put it there, delete the folder and restart Claude Code.`);
+  if (names.size > 0) lines.push(`patient-zero: not approved yet, and may already be running: ${some([...names], 6)}.`);
+  if (lines.length === 0) return null;
+  return `${lines.join('\n')} To review one, open a terminal in this folder and run "patient-zero approve <name>".`;
 }
 
 // ---------- helpers ----------
@@ -398,6 +431,24 @@ export function malicious({ findings, errors }, label) {
   if (errors.length > 0) return block(`patient-zero could not fully check ${label}: ${clean(errors[0])}. It was stopped because it could not be verified. Tell the user.`);
   return null;
 }
+
+/**
+ * Said apart from everything else, because approving a mod means approving something that can undo
+ * this very check. Trust in a publisher does not cover it: that was given for things the guard keeps watching.
+ */
+export function modWarning(mods, { trusted = false, here = false } = {}) {
+  if (!mods?.length) return [];
+  return [
+    `WARNING: this changes Claude Code itself. It has a mod (${names(mods)}): code that runs inside Claude Code with all your rights.`,
+    'It can approve actions for you, hide warnings and switch patient-zero off. Say yes only if you know who made it and why it needs this.',
+    ...(trusted ? ['You trust where it comes from, but that does not cover mods.'] : []),
+    ...(here ? ['If it was already here when this session started, it is probably running now.'] : []),
+    '',
+  ];
+}
+
+/** What it can do, without the mod that modWarning already told about. */
+export const facts = ({ capabilities }) => describe({ ...capabilities, mods: [] });
 
 /** What to say about something that was not blocked. Never "nothing found" when something was. */
 function suspicions({ findings }) {
@@ -425,6 +476,7 @@ async function each(items, fn) {
   return out;
 }
 
+const isFolder = (p) => stat(p).then((s) => s.isDirectory(), () => false);
 const names = (files) => files.slice(0, 4).map((f) => clean(f, 60)).join(', ') + (files.length > 4 ? ` and ${files.length - 4} more` : '');
 const indent = (lines) => lines.map((l) => `  ${l}`);
 const now = () => new Date().toISOString();
