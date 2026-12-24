@@ -4,7 +4,7 @@ import { readFile, stat, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { Command } from 'commander';
+import { Command, Option } from 'commander';
 import ora from 'ora';
 import pc from 'picocolors';
 import semver from 'semver';
@@ -19,8 +19,8 @@ import { scan as scanLocalFiles } from '../src/scanners/local-files.js';
 import { scan as scanProcesses } from '../src/scanners/processes.js';
 import { scan as scanGithub } from '../src/scanners/github.js';
 import { scan as scanSkills } from '../src/scanners/skills.js';
-import { aiReview } from '../src/ai-review.js';
-import { loadApprovals } from '../src/approvals.js';
+import { aiReview, isModelName } from '../src/ai-review.js';
+import { loadApprovals, setAi } from '../src/approvals.js';
 import { approve, approveExisting, revoke, setTrust } from '../src/approve-cli.js';
 import { describe } from '../src/capabilities.js';
 import { installGuard, MIN_CLAUDE_CODE, removeGuard } from '../src/guard-installer.js';
@@ -93,7 +93,11 @@ program
   .description('Make Claude Code check skills, plugins and MCP servers before using them')
   .option('--project', 'add to this project\'s .claude/settings.json instead of your user settings')
   .option('--managed', 'add to the machine-wide settings, which a project cannot switch off (needs administrator rights)')
+  .option('--ai', 'also ask Claude Code for a second opinion on anything new or changed (sends the files to Anthropic and uses your plan)')
+  .option('--ai-model <name>', 'which Claude model to ask (default: opus)')
+  .option('--ai-command <command>', 'ask your own program instead, such as "ollama run qwen3"')
   .option('--remove', 'remove the guard')
+  .addOption(new Option('--home <dir>', 'use another home folder, for tests').hideHelp())
   .action(runInstallGuard);
 
 program
@@ -350,8 +354,10 @@ async function runCheck(source, opts) {
 }
 
 /** Only when asked for: it sends file contents to a model. */
+const wantsAi = (opts) => Boolean(opts.ai || opts.aiCommand || opts.aiModel);
+
 async function secondOpinion(texts, opts) {
-  if (!opts.ai && !opts.aiCommand && !opts.aiModel) return null;
+  if (!wantsAi(opts)) return null;
   const spinner = !opts.json && process.stdout.isTTY ? ora({ text: 'Asking for a second opinion…', color: 'cyan' }).start() : null;
   const ai = await aiReview(texts, { command: opts.aiCommand, model: opts.aiModel });
   spinner?.stop();
@@ -403,13 +409,17 @@ function runTrust(on) {
 // ---------- guard ----------
 
 async function runInstallGuard(opts) {
-  const where = { project: opts.project, managed: opts.managed };
+  const where = { project: opts.project, managed: opts.managed, ...(opts.home ? { home: opts.home } : {}) };
+  const home = opts.home ?? realHome();
   try {
     if (opts.remove) {
       const { removed, path: file } = await removeGuard(where);
       print(removed ? pc.green(`✅  Guard removed from ${file}\n`) : pc.dim(`No guard found in ${file}\n`));
       return;
     }
+    // Found out now, not by every question saying there is no opinion.
+    if (opts.aiModel !== undefined && !isModelName(opts.aiModel)) throw new Error(`"${opts.aiModel}" is not a model name`);
+    if (opts.aiCommand !== undefined && !opts.aiCommand.trim()) throw new Error('--ai-command needs a command');
     const version = await claudeVersion();
     if (version && semver.lt(version, MIN_CLAUDE_CODE)) {
       print(pc.yellow(`⚠️  You have Claude Code ${version}. Some checks need ${MIN_CLAUDE_CODE} or later. Run "claude update".\n`));
@@ -417,13 +427,15 @@ async function runInstallGuard(opts) {
     const { iocs } = await loadIocs();
     const { action, path: file } = await installGuard({ ...where, guardPath: path.join(HERE, 'guard.js') });
     print(pc.green(`✅  Guard ${action} in ${file}\n`));
+    const config = await setAi(home, wantsAi(opts) ? { command: opts.aiCommand, model: opts.aiCommand ? undefined : opts.aiModel } : null);
 
-    const { passed, review, failed } = await approveExisting(iocs, { home: realHome(), cwd: process.cwd() });
+    const { passed, review, failed } = await approveExisting(iocs, { home, cwd: process.cwd() });
     if (passed.length > 0) print(`\nChecked and approved what you already have:\n  ${passed.map((n) => clean(n)).join(', ')}\n`);
     for (const r of review) print(pc.yellow(`\nLeft for you to decide: ${clean(r.name)}\n  ${r.reason}\n`));
     for (const f of failed) print(pc.red(`\nNot approved: ${clean(f.name)}\n${f.reason}\n`));
 
     print(pc.dim('\nClaude Code now checks skills, plugins and MCP servers before it uses them. Restart open sessions.\n'));
+    print(aboutAi(opts, config));
     if (!opts.managed) print(pc.dim('A project can switch off all hooks in its own settings. To prevent that, run "patient-zero install-guard --managed" as administrator.\n'));
     print(pc.dim('Before you uninstall patient-zero, run: patient-zero install-guard --remove\n'));
   } catch (err) {
@@ -431,6 +443,20 @@ async function runInstallGuard(opts) {
     process.stderr.write(pc.red(`patient-zero install-guard: ${err.message}${hint}\n`));
     process.exitCode = EXIT_ERROR;
   }
+}
+
+/** Says where file contents go, since that is what the person agrees to. */
+function aboutAi(opts, config) {
+  if (!wantsAi(opts)) return pc.dim('\nAI second opinion: off. Add --ai to get one with each question. It sends the contents of the files to Anthropic through your own Claude Code login, and counts towards your plan.\n\n');
+  return [
+    '\nAI second opinion: on.',
+    `  Before you are asked about something new or changed, the contents of its files are sent to ${opts.aiCommand ? `this program: ${opts.aiCommand}` : 'Anthropic through your own Claude Code login. This counts towards your plan'}.`,
+    '  Files that usually hold secrets, such as .env and private keys, are left out.',
+    ...(opts.aiCommand ? ['  It is started in an empty folder, so name any files in the command by their full path.'] : []),
+    '  A question can take up to a minute longer. The opinion never decides anything.',
+    `  This is saved for your account only, in ${config}`,
+    '  To turn it off, run "patient-zero install-guard" again without --ai.\n\n',
+  ].join('\n');
 }
 
 /** The installed Claude Code version, or null when it cannot be found. */

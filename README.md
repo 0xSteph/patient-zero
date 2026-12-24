@@ -47,7 +47,7 @@ npx patient-zero@latest check owner/repo --ai
 npx patient-zero@latest check owner/repo --ai-command "ollama run qwen3"   # your own model instead
 ```
 
-It can add a concern but never clear one, and it is off unless you ask for it. It also works with `approve`. [How it is kept in check](docs/SKILLS.md#the-ai-second-opinion).
+It can add a concern but never clear one, and it is off unless you ask for it. It also works with `approve` and with [the guard](#a-gatekeeper-for-claude-code). [How it is kept in check](docs/SKILLS.md#the-ai-second-opinion).
 
 ## A gatekeeper for Claude Code
 
@@ -75,6 +75,14 @@ patient-zero trust <owner|folder>   # stop asking about a publisher, or a folder
 ```
 
 Skills from your own claude.ai account and from Anthropic are trusted from the start. Trusted things are still checked for threats.
+
+**A second opinion in the question.** Off unless you turn it on:
+
+```sh
+patient-zero install-guard --ai     # run it again without --ai to turn it off
+```
+
+Before you are asked about something new or changed, Claude Code reads its files and adds any concerns to the question. It cannot answer the question for you. It sends the contents of the files to Anthropic through your own login and counts towards your plan. A question can take up to a minute longer. `--ai-command` asks your own model instead. [Details and limits](docs/SKILLS.md#the-second-opinion-in-the-guard).
 
 **Three limits to know about:**
 
@@ -131,7 +139,7 @@ Package versions are checked against two sources:
 
 Package names and versions from your lockfiles go to `api.osv.dev`. If you have private package names you don't want to send, use `--offline`: only named attacks are checked then. The threat list is downloaded from this repo. When you check something from GitHub, or the guard sees one being installed, GitHub is asked how old the repository and its account are. Nothing else is sent.
 
-With `--ai`, the contents of the files being checked go to Anthropic through your own Claude Code login, and count towards your plan. Files that usually hold secrets, such as `.env` and private keys, are left out. With `--ai-command`, they go to the program you name instead.
+With `--ai`, the contents of the files being checked go to Anthropic through your own Claude Code login, and count towards your plan. Files that usually hold secrets, such as `.env` and private keys, are left out. With `--ai-command`, they go to the program you name instead. If you turned this on for the guard, it happens whenever you are asked about something new or changed.
 
 ## Exit codes
 

@@ -78,7 +78,7 @@ It comes from matching text, so it can be wrong in both directions. It never rep
 
 - **It can only add concerns.** It cannot remove a finding, and when it finds nothing the report says that this does not mean safe.
 - **It picks from a fixed list.** Nothing it writes is shown to you or to Claude, so a skill cannot send you a message through it.
-- **It has nothing to act with.** Claude Code is started with no tools, settings, plugins, hooks or project files, in an empty folder.
+- **It has nothing to act with.** Claude Code is started with no tools, settings, plugins, hooks or project files, in an empty folder. Only settings made for the whole machine still apply.
 - **It has to repeat a random code** that the skill cannot know. Without it, or if anything fails, the report says "No opinion", which is not a pass.
 - **Files that usually hold secrets are not sent**, and the report says how many files it read.
 
@@ -117,7 +117,21 @@ It stops the action if it fails, times out or is missing. It ignores environment
 
 **Approvals** live in `~/.patient-zero/approvals.json`. Each is tied to a location and to the hash of every file, never to a name. New logs and data files a skill writes don't count as a change. Python cache files are ignored only when they match the source on this machine. Approving an install also covers the first use of exactly those files for a day.
 
-Claude cannot approve anything itself: `patient-zero approve` needs a terminal, and the guard stops Claude from running it or editing the approvals.
+Claude cannot approve anything itself: `patient-zero approve` needs a terminal, and the guard stops Claude from running it, running `install-guard` or editing the approvals.
+
+### The second opinion in the guard
+
+`patient-zero install-guard --ai` adds the [AI second opinion](#the-ai-second-opinion) to the guard's questions. Running `install-guard` without `--ai` turns it off again. `--ai-model` and `--ai-command` work as they do for `check`.
+
+- **It runs only when you are about to be asked** about a skill, command, plugin or install source that is new or has changed. Not for anything approved, trusted, blocked or only looked at. MCP servers have no files to read, so they get no opinion.
+- **It only adds lines to the question.** What the guard decides is settled before the model starts.
+- **It gets 60 seconds**, or less when the download took long. If it fails or is too slow, you are still asked, and the question says "No opinion". When one command involves many things, three are read at a time.
+- **An opinion is remembered for a day**, by the hash of every file, so being asked again does not run the model again. A failed one is not remembered.
+- **The choice is in `~/.patient-zero/config.json`**, for your account only. Projects cannot set it, and the guard stops Claude from changing it. If the file is damaged, the second opinion is off.
+- **Your own program is started in an empty folder**, so that a project cannot put another program with the same name in its place. Use full paths in `--ai-command`.
+- **The guard does not check its own reviewer.** The Claude Code it starts has no tools and no commands, so there is nothing in it for the guard to ask about, also with `--managed`.
+
+In `claude -p` scripts nobody sees the question, but the model is still asked.
 
 ## What it can miss
 

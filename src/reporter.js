@@ -1,4 +1,5 @@
 import pc from 'picocolors';
+import { describeAi } from './ai-lines.js';
 import { describe, warnings } from './capabilities.js';
 import { clean } from './text.js';
 
@@ -111,16 +112,6 @@ export function renderTerminal(args) {
 
   lines.push('');
   return lines.join('\n');
-}
-
-/** What the AI did, worded so that silence is never taken for approval. */
-export function describeAi({ findings, sent, total, held, error }) {
-  if (error) return [`No opinion: ${error}. This is not a pass.`];
-  const kept = held.length > 0 ? ` ${held.length} that could hold secrets ${held.length === 1 ? 'was' : 'were'} not sent.` : '';
-  return [
-    findings.length > 0 ? `It raised ${findings.length} concern${findings.length === 1 ? '' : 's'}, listed above. It can be wrong.` : 'It raised no concerns. That does not mean this is safe.',
-    `It read ${sent} of ${total} files.${kept}${sent + held.length < total ? ' The rest were over the size limit.' : ''}`,
-  ];
 }
 
 function renderFinding(finding, repeated) {

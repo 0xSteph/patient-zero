@@ -1,11 +1,11 @@
 import { realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { createInterface } from 'node:readline/promises';
+import { opinionLines } from './ai-lines.js';
 import { keyFor, loadApprovals, updateApprovals } from './approvals.js';
 import { describe } from './capabilities.js';
 import { inspect, installedPlugins, isTrusted, malicious, record, serversOnDisk } from './guard.js';
 import { checkTree, filesUnder, fingerprint } from './repo-check.js';
-import { describeAi } from './reporter.js';
 import { skillDirs, findSkill } from './skill-finder.js';
 import { clean } from './text.js';
 
@@ -62,7 +62,7 @@ export async function approve(name, iocs, { home, cwd, print, confirm = askInTer
       continue;
     }
     const ai = entry.texts?.size > 0 ? await review(entry.texts) : null;
-    if (ai) print(`\nAI second opinion\n${[...describeAi(ai), ...ai.findings.map((f) => `- ${f.indicator.severity === 'low' ? 'Possibly: ' : ''}${f.indicator.description} (${clean(f.artifact.file)})`)].map((l) => `  ${l}`).join('\n')}\n`);
+    if (ai) print(`\n${opinionLines(ai).join('\n')}\n`);
     if (!(await confirm('Approve this? [y/N] '))) continue;
     await updateApprovals(home, (doc) => void Object.assign(doc.approved, entry.records));
     approved += 1;

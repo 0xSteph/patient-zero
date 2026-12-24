@@ -47,6 +47,7 @@ export async function runGuard(args = []) {
 
   const finish = (code, stream, text) => (text ? stream.write(text, () => process.exit(code)) : process.exit(code));
   // Decide before Claude Code gives up waiting: older versions let the call through on a timeout.
+  const deadline = Date.now() + DEADLINE_MS;
   setTimeout(() => finish(2, process.stderr, 'patient-zero ran out of time checking this, so it was stopped. Tell the user.\n'), DEADLINE_MS);
 
   // These come from the hook's own command line in the user's settings, for tests.
@@ -61,7 +62,7 @@ export async function runGuard(args = []) {
     }
     const needsRules = name !== 'PostToolUse';
     const { iocs } = needsRules ? await (await import('./ioc-loader.js')).loadIocs({ offline, ignoreEnv: true }) : { iocs: null };
-    const { decision, reason } = await guard.evaluate(event, iocs, { home });
+    const { decision, reason } = await guard.evaluate(event, iocs, { home, deadline });
     // A typed command is answered to the person, and this form shows them the reason without the hook's file path.
     if (decision === 'block' && name === 'UserPromptExpansion') return finish(0, process.stdout, JSON.stringify({ decision: 'block', reason }));
     if (decision === 'block') return finish(2, process.stderr, `${reason}\n`);
