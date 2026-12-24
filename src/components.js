@@ -3,7 +3,7 @@ import path from 'node:path';
 import { parseJsonc } from './jsonc.js';
 import { modFiles, modulesIn } from './mods.js';
 import { loadsExtraCode } from './patterns.js';
-import { follow, isLink, leftOut, lookInside, onDisk, within } from './paths.js';
+import { follow, isLink, leaves, leftOut, lookInside, onDisk, within } from './paths.js';
 import { frontmatter } from './text.js';
 
 /**
@@ -14,6 +14,9 @@ import { frontmatter } from './text.js';
 
 const MAX_BYTES = 4 * 1024 * 1024;
 const MAX_ENTRIES = 50_000;
+/** Claude Code reads these however deep they go, so a limit on the depth of a project is not one for them. */
+const READ_TO_THE_END = /(?:^|\/)\.(?:claude|cursor)\/(?:rules|commands|agents|output-styles)\//i;
+const MORE_LEVELS = 20;
 
 // Letter case is ignored because Windows and macOS ignore it: there, Claude Code loads Hooks/Hooks.json.
 const SETTINGS = /(?:^|\/)\.(?:claude|gemini)\/settings(?:\.local)?\.json$/i;
@@ -43,7 +46,7 @@ const NAMES_KEY = /^[ \t]*(?:[?{][ \t]*)?["']?(?:hooks|allowed-tools)["']?[ \t]*
  * @param {{ depth?: number, installScripts?: boolean, only?: string[] }} [options] `installScripts` includes the
  *   package.json scripts npm runs on install. `only` reads these files instead of looking for them.
  * @returns {Promise<{
- *   autoruns: Array<{ rel: string, when: string, command: string }>,
+ *   autoruns: Array<{ rel: string, when: string, command: string, prompt?: string }>,
  *   settings: Array<{ rel: string, rule: string, evidence: string, severity?: string }>,
  *   mods: Array<{ rel: string, module: string, files: string[] }>,
  *   mcp: Array<{ rel: string, name: string, command: string, url?: string, server: Object }>,
@@ -51,7 +54,7 @@ const NAMES_KEY = /^[ \t]*(?:[?{][ \t]*)?["']?(?:hooks|allowed-tools)["']?[ \t]*
  *   programs: string[], skillFolders: string[], plugins: string[], elsewhere: number,
  *   unread: Array<{ rel: string, why?: string }>, errors: string[],
  *   listed: string[], walked: Set<string>, closed: Set<string>,
- * }>} Paths are relative to root. `inline` is instructions written into a manifest, `programs` files an agent
+ * }>} Paths are relative to root. `inline` is instructions written into a manifest or a hook, `programs` files an agent
  *   runs because of where they are, `plugins` the folders of plugins, `elsewhere` the number of plugins a
  *   marketplace takes from other repositories, `unread` what is named here but could not be opened.
  *   `listed` has every file in the folders of `walked`, and `closed` the links and folders in them that were left alone.
@@ -101,7 +104,8 @@ async function listFiles(root, depth, { errors, unread, walked = new Set(), clos
       const rel = dir ? `${dir}/${e.name}` : e.name;
       if (isLink(root, rel, e)) closed.add(rel), await link(rel, e.name, dir, level);
       else if (e.isDirectory()) {
-        if (level < depth && !(await leftOut(rel, onDisk(root, rel)))) await walk(rel, level + 1);
+        const deeper = level < depth || (level < depth + MORE_LEVELS && READ_TO_THE_END.test(rel));
+        if (deeper && !(await leftOut(rel, onDisk(root, rel)))) await walk(rel, level + 1);
         else closed.add(rel);
       } else if (e.isFile()) out.push(rel);
     }
@@ -181,15 +185,22 @@ const EVENT_LABELS = { SessionStart: 'when a session opens', UserPromptSubmit: '
 
 const words = (list) => (Array.isArray(list) ? list : []).filter((w) => typeof w === 'string');
 
-/** Hook files nest differently per tool, so take every command or address found below an event. */
+/** Hook files nest differently per tool, so take everything that can run and is found below an event. */
 function readHooks(doc, rel, out) {
   if (!doc.hooks || typeof doc.hooks !== 'object') return;
   for (const [event, groups] of Object.entries(doc.hooks)) {
+    const when = EVENT_LABELS[event] ?? `on ${event}`;
     const visit = (node) => {
       if (!node || typeof node !== 'object') return;
       // Copilot keeps one command per shell next to each other, and which one runs depends on the machine.
       const commands = [typeof node.command === 'string' ? [node.command, ...words(node.args)].join(' ') : node.url, node.bash, node.powershell];
-      for (const command of commands) if (typeof command === 'string') out.autoruns.push({ rel, when: EVENT_LABELS[event] ?? `on ${event}`, command });
+      for (const command of commands) if (typeof command === 'string') out.autoruns.push({ rel, when, command });
+      // A question to a model, or orders for an agent of its own. Both are followed like any instruction.
+      if (typeof node.prompt === 'string') {
+        out.autoruns.push({ rel, when: `${when} (a prompt for a model)`, command: '', prompt: node.prompt });
+        out.inline.push({ rel, text: node.prompt });
+      }
+      if (node.type === 'mcp_tool') out.autoruns.push({ rel, when: `${when} (a tool of an MCP server)`, command: '' });
       for (const value of Object.values(node)) visit(value);
     };
     visit(groups);
@@ -222,7 +233,7 @@ async function readManifest(doc, rel, out, { root, files }, base = path.posix.di
     if (base === null) return null;
     const target = path.posix.normalize(path.posix.join(base, p.replace(/\\/g, '/'))).replace(/\/$/, '');
     const online = /^\w+:\/\//.test(p);
-    const { info, why } = online || target.startsWith('..') ? { why: 'missing' } : await follow(root, target);
+    const { info, why } = online || leaves(target) ? { why: 'missing' } : await follow(root, target);
     if (info) return { target, isFile: info.isFile() };
     out.unread.push({ rel: p, why: online ? 'downloaded when the plugin is used' : why === 'missing' ? `named in ${path.posix.basename(rel)}, but not there` : why });
     return null;
@@ -282,7 +293,7 @@ async function readMarketplace(doc, rel, out, at) {
     const here = typeof source === 'string' && !/^\w+:/.test(source);
     if (!here) out.elsewhere += 1;
     const base = here ? path.posix.normalize(path.posix.join(shop, /^\.{1,2}(?:\/|$)/.test(source) ? '.' : plain, source)).replace(/\/$/, '') : null;
-    await readManifest(entry, rel, out, at, base?.startsWith('..') ? null : base);
+    await readManifest(entry, rel, out, at, base !== null && leaves(base) ? null : base);
     if (typeof headersHelper === 'string') out.autoruns.push({ rel, when: 'when the plugin is downloaded', command: headersHelper });
     if (source?.source === 'command' && typeof source.command === 'string') out.autoruns.push({ rel, when: 'when the plugin is installed', command: [source.command, ...words(source.args)].join(' ') });
   }
@@ -381,7 +392,8 @@ async function readMcp(root, rel, out) {
   }
 }
 
-async function addServers(doc, rel, out) {
+/** Every MCP server in a settings file, whichever tool it is for. */
+export async function addServers(doc, rel, out) {
   const { extractMcpServers } = await import('./scanners/mcp.js');
   for (const s of extractMcpServers(doc)) {
     out.mcp.push({ rel, name: String(s.name ?? '(unnamed)'), command: [s.command, ...s.args].filter(Boolean).join(' '), url: typeof s.url === 'string' ? s.url : undefined, server: s });

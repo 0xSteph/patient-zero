@@ -1,4 +1,4 @@
-import { ENV_DUMP, NETWORK, reverseShell, runsDecoded, runsDownload, runsSavedDownload } from './patterns.js';
+import { ENV_DUMP, ENV_TAKEN, NETWORK, reverseShell, runsDecoded, runsDownload, runsSavedDownload } from './patterns.js';
 import { clean, joinLines } from './text.js';
 
 /**
@@ -74,9 +74,9 @@ function addText(cap, text, code) {
   const body = lines.join('\n');
   if (DOWNLOAD_AND_RUN.test(body)) cap.runs_downloads = true;
   if (INSTALLS.test(body)) cap.installs_packages = true;
-  if (code && ENV_DUMP.test(body)) push(cap.reads, 'all your environment variables');
-
   const networked = code && NETWORK.test(body);
+  if (code && (networked ? ENV_TAKEN : ENV_DUMP).test(body)) push(cap.reads, 'all your environment variables');
+
   for (const line of lines) {
     const negated = NEGATED.test(line);
     if (code ? networked : PROSE_NETWORK.test(line) && !negated) {
@@ -106,7 +106,7 @@ export function warnings(cap) {
   return out;
 }
 
-const list = (values, max = 4) => values.slice(0, max).map((v) => clean(v, 60)).join(', ') + (values.length > max ? ` and ${values.length - max} more` : '');
+const list = (values, max = 4, length = 60) => values.slice(0, max).map((v) => clean(v, length)).join(', ') + (values.length > max ? ` and ${values.length - max} more` : '');
 
 /** The summary as plain lines. Built only from facts we extracted, never from the skill's own wording. */
 export function describe(cap) {
@@ -121,7 +121,7 @@ export function describe(cap) {
     ['Installs', cap.installs_packages && 'extra packages'],
     ['Redirects', cap.redirects_packages.length > 0 && `package downloads to ${list(cap.redirects_packages)}`],
     ['Pre-approved', cap.preapproved.length > 0 && list(cap.preapproved)],
-    ['Not read', cap.not_read.length > 0 && `${cap.not_read.length} file${cap.not_read.length === 1 ? '' : 's'} (${list(cap.not_read, 3)})`],
+    ['Not read', cap.not_read.length > 0 && `${cap.not_read.length} file${cap.not_read.length === 1 ? '' : 's'} (${list(cap.not_read, 3, 120)})`],
     ['Not opened', cap.not_opened?.length > 0 && list(cap.not_opened)],
   ].filter(([, v]) => v);
   if (rows.length === 0) rows.push(['Contains', 'instructions only']);
@@ -143,6 +143,6 @@ export function newAbilities(before, now) {
     now.installs_packages && !before.installs_packages && 'installs extra packages',
     added('redirects_packages').length > 0 && `redirects package downloads to ${list(added('redirects_packages'))}`,
     added('preapproved').length > 0 && `pre-approves ${list(added('preapproved'))}`,
-    added('not_read').length > 0 && `has files that could not be read (${list(added('not_read'), 3)})`,
+    added('not_read').length > 0 && `has files that could not be read (${list(added('not_read'), 3, 120)})`,
   ].filter(Boolean);
 }

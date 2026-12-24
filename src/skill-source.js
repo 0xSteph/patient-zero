@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { forgetLinks, rememberLinks } from './paths.js';
+import { forgetClone, rememberClone } from './paths.js';
 import { execProgram } from './programs.js';
 
 const CLONE_TIMEOUT_MS = 90_000;
@@ -47,14 +47,14 @@ export async function fetchSource(source, { cwd = process.cwd(), execFn = execPr
   const dir = path.join(tmp, 'src');
   let real = dir;
   const cleanup = () => {
-    forgetLinks(real);
+    forgetClone(real);
     return rm(tmp, { recursive: true, force: true });
   };
   try {
     const revision = parsed.type === 'git' ? await clone(parsed, dir, execFn) : await download(parsed.url, dir, fetchFn);
     if (parsed.type === 'git') {
       real = await realpath(dir).catch(() => dir);
-      rememberLinks(real, await storedLinks(dir, execFn));
+      rememberClone(real, await notInFiles(dir, execFn));
     }
     return { dir, revision, cleanup };
   } catch (err) {
@@ -74,20 +74,23 @@ async function clone({ url, ref }, dir, execFn) {
 }
 
 /**
- * The links in a clone. They were switched off for it, but not for whoever installs from the same address,
- * so what they lead to has to be checked under their names.
+ * What the files of a clone do not show. Links were switched off for it, but not for whoever installs from the
+ * same address, so what they lead to has to be checked under their names. A submodule is an empty folder here,
+ * while Claude Code downloads the ones that hold files of a plugin.
  */
-async function storedLinks(dir, execFn) {
+async function notInFiles(dir, execFn) {
   const { stdout } = await execFn('git', ['-C', dir, 'ls-files', '--stage', '-z'], { timeout: CLONE_TIMEOUT_MS, maxBuffer: 256 * 1024 * 1024 });
   const links = new Map();
+  const submodules = [];
   for (const entry of stdout.split('\0')) {
-    const name = /^120000 \w+ \d\t([\s\S]+)$/.exec(entry)?.[1];
-    if (!name) continue;
+    const [, mode, name] = /^(120000|160000) \w+ \d\t([\s\S]+)$/.exec(entry) ?? [];
+    if (mode === '160000') submodules.push(name);
+    if (mode !== '120000') continue;
     const file = path.join(dir, name);
     const small = await stat(file).then((s) => s.isFile() && s.size <= 4096, () => false);
     links.set(name, small ? await readFile(file, 'utf8') : '');
   }
-  return links;
+  return { links, submodules };
 }
 
 /** Download every skill a site lists in its well-known index. */

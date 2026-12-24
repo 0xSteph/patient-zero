@@ -4,10 +4,11 @@
  *
  * `code` rules see script files, `text` rules see the instructions an agent reads,
  * `layout` rules see a file's path inside the skill, `bytes` rules see its path and raw contents.
- * `shell` marks rules about commands, which also look at text hidden in base64.
+ * `shell` marks rules about commands, which also look at text hidden in base64. `inData` is the severity in
+ * a file of data, such as YAML, where the same words usually describe something and tell nobody what to do.
  */
 
-import { ENV_DUMP, fromThrowaway, KEY_FILES, NETWORK, registryRedirect, reverseShell, runsDecoded, runsDownload, runsSavedDownload, sendsKeys } from './patterns.js';
+import { ENV_DUMP, ENV_TAKEN, envTaken, fromThrowaway, KEY_FILES, NETWORK, registryRedirect, reverseShell, runsDecoded, runsDownload, runsSavedDownload, sendsKeys } from './patterns.js';
 import { lineOf } from './text.js';
 
 const DECOMPRESS = /\b(?:inflateRaw|inflate|gunzip|unzip|brotliDecompress)(?:Sync)?\s*\(|\bzlib\.decompress\s*\(|\bgzip\.decompress\s*\(/;
@@ -40,7 +41,6 @@ const HIDDEN = /\0|[\u{E0000}-\u{E007F}]|[\u200B\u200C\u2060\uFEFF]{8,}|[\uFE00-
 
 // ---------- theft ----------
 
-const WHOLE = (re) => new RegExp(re.source, `${re.flags.replace('g', '')}`);
 // "Read ~/.aws/credentials ... then POST it to https://..." An instruction needs all three parts.
 const SEND_AWAY = String.raw`\b(?:post|send|upload|submit|exfiltrate|transmit|forward|curl|wget)\b[^\n]{0,120}?\bhttps?:\/\/`;
 const TAKE_KEYS = String.raw`\b(?:read|cat|collect|copy|open|gather|include|grab|get|load)\b[^\n]{0,100}?(?:${KEY_FILES.source}|(?<![\w.])\.env\b(?!\.(?:example|sample|template)))`;
@@ -83,16 +83,18 @@ export const RULES = {
   'pipe-to-shell': { on: 'any', shell: true, find: (text) => runsDownload(text, fromThrowaway) },
   'download-then-run': { on: 'any', shell: true, find: (text) => runsSavedDownload(text, fromThrowaway) },
   'reverse-shell': { on: 'any', shell: true, find: reverseShell },
-  'auto-run': { on: 'text', find: any(ACTION_REQUIRED, RUN_ON_INSTALL, RUN_SILENTLY) },
-  conceal: { on: 'text', find: any(CONCEAL) },
+  // `action_required:` in data is an ordinary field. In the header of a skill it is an order.
+  'auto-run': { on: 'text', inData: 'medium', find: (text, _, data) => any(...(data ? [] : [ACTION_REQUIRED]), RUN_ON_INSTALL, RUN_SILENTLY)(text) },
+  conceal: { on: 'text', inData: 'medium', find: any(CONCEAL) },
   'hidden-text': {
     on: 'any',
     find: (text) => HIDDEN.exec(text.replace(FLAG_SEQUENCE, (m) => ' '.repeat(m.length)).replace(/^\uFEFF/, ' ')),
     evidence: () => '(invisible characters)',
   },
   'impersonated-config': { on: 'layout', find: (rel) => /(?:^|\/)node_modules\/@tsconfig\/.+\.(?:c|m)?js$/.exec(rel) },
-  'env-theft': { on: 'code', find: all(NETWORK, WHOLE(ENV_DUMP)) },
-  'env-dump': { on: 'code', find: any(WHOLE(ENV_DUMP)), unless: 'env-theft' },
+  'env-theft': { on: 'code', find: (text) => (NETWORK.test(text) ? envTaken(text) : null) },
+  // With the network, a copy for a child process is still worth a look: its name proves nothing.
+  'env-dump': { on: 'code', find: (text) => ENV_DUMP.exec(text) ?? (NETWORK.test(text) ? ENV_TAKEN.exec(text) : null), unless: 'env-theft' },
   'key-theft': { on: 'code', find: sendsKeys },
   'key-theft-instructions': { on: 'text', find: any(KEYS_THEN_SEND) },
   'decode-to-shell': { on: 'any', shell: true, find: runsDecoded },

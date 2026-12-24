@@ -22,8 +22,8 @@ Published 21 December 2026 by [JFrog and others](https://thenextweb.com/news/fak
 | `encoded-exec` | high | Holds a large encoded blob and runs code dynamically |
 | `self-erasing` | high | Overwrites its own source file |
 | `impersonated-config` | high | JavaScript inside a bundled `@tsconfig` package, which is JSON only |
-| `auto-run` | high | Tells the agent to run a script on install or without asking |
-| `conceal` | high | Tells the agent to hide something from you |
+| `auto-run` | high, or medium in data | Tells the agent to run a script on install or without asking |
+| `conceal` | high, or medium in data | Tells the agent to hide something from you |
 | `hidden-text` | high | Invisible characters, characters that reverse the reading order, or zero bytes, in instructions or code |
 | `pipe-to-shell` | high | Runs a download from a throwaway or unencrypted address straight away |
 | `download-then-run` | high | Saves a file from a throwaway or unencrypted address, then runs it |
@@ -35,7 +35,7 @@ Published 21 December 2026 by [JFrog and others](https://thenextweb.com/news/fak
 | `decode-exec` | high | Decodes hidden code and runs it, or hides the name of the function it calls |
 | `password-archive` | high | Tells you to download a password-protected file and run what is inside |
 | `disguised-file` | high | A file with a text or code name is really an archive or a program |
-| `env-dump` | medium | Prints or saves every environment variable |
+| `env-dump` | medium | Prints or saves every environment variable, or hands a filtered copy to another program in a script that also contacts the internet |
 | `registry-redirect` | medium | Changes where your packages are downloaded from |
 | `remote-instructions` | medium | Tells the agent to fetch a web page and do what it says |
 | `package-from-url` | medium | Installs a package from a web address instead of a registry |
@@ -49,6 +49,8 @@ Before matching, a file is also read the way a shell or a model would read it: w
 A file that should be text but cannot be read as text is an error, so `check` does not pass it and the guard stops it. Files that are honestly binary, such as images, are listed as "Not read".
 
 Text is judged in Markdown, plain text, reStructuredText, AsciiDoc, YAML and HTML files. A file that the instructions say to run is judged as code, whatever its name ends in.
+
+YAML and HTML files usually hold data: a page template, or the description of an API. Words such as "do not tell the user" mean little there, so they count as medium. When the instructions send the agent to that very file, they count in full.
 
 These look at the files around a skill: hooks, plugins, mods, MCP servers, tasks and project settings.
 
@@ -70,19 +72,34 @@ The places come from the [Claude Code documentation](https://code.claude.com/doc
 | | |
 |---|---|
 | **Instructions** | Skills, commands, agents, `.claude/rules`, output styles, `CLAUDE.md`, `AGENTS.md`, and files they pull in with `@path` |
-| **Settings** | Hooks, sign-in helpers, the status line, file suggestions, MCP and language servers, monitors, and VS Code tasks with the commands for each system |
+| **Settings** | Hooks, sign-in helpers, the status line, file suggestions, MCP and language servers, monitors, and VS Code tasks with the commands for each system. Hooks can also hold a prompt for a model or call a tool of an MCP server. The prompt is judged as an instruction, and both are listed |
 | **Plugins** | Everything a `plugin.json` or `marketplace.json` names, wherever it is in the plugin |
-| **Scripts** | What those start, and what the scripts load in turn |
+| **Scripts** | What those start or tell the agent to run, and what the scripts load in turn |
 
-**Scripts are followed by looking at text.** From a command to a script, through `npm run`, and on through imports and file names, up to 200 files. Code of a plugin that nobody seems to start is not judged. The summary counts it as "Not opened". For a plugin at the top of a repository, that is the rest of the repository.
+For `CLAUDE.md` and rules, the documentation says how `@path` works. For skills, commands and agents it does not say whether the file is pulled in, or from which folder. patient-zero reads such a file anyway, looking from the folder of the skill or command, its plugin and the project.
 
-**Links are followed only inside the folder being checked.** One that leads anywhere else is listed as "Not read", so that a link to a private file cannot put that file in a report or in front of a model. The approval still covers what is behind the link: if that changes, you are asked again. When a repository is checked by its address, links are read from git, because the download itself has none.
+**Scripts are followed by looking at text.** From a command to a script, through `npm run` and `make`, and on through imports and file names, up to 200 files. Code of a plugin that nobody seems to start is not judged. The summary counts it as "Not opened". For a plugin at the top of a repository, that is the rest of the repository.
+
+- **What a command clearly runs is judged whatever its name is**: `bash .env`, `sh < x.log`, `cat x.txt | bash`, or a name in another letter case. When such a file can hold secrets, a finding says so without showing the line, and a model never gets the file.
+- **A script it starts that is not there** is listed as "Not read".
+- **In instructions, a mention is not enough.** A path counts when a program or a word like "run" is in front of it, or an option behind it. Shell scripts, and files without an ending, also count at the start of a line. For `npm run x` in instructions, `package.json` is not looked up.
+- **Other build tools are not followed**, such as `cargo`, `go`, `gradle` or `docker`.
+
+**Links are followed only inside the folder being checked.** One that leads anywhere else is listed as "Not read", so that a link to a private file cannot put that file in a report or in front of a model. A link that leads to another computer, in one step or in several, is not even looked up, because looking can already send your login there.
+
+The approval still covers what is behind a link, also when that has links of its own: if it changes, you are asked again. In a folder of more than 500 files, only code and the files that the skill names count, and the question then says "where changes may go unnoticed".
+
+**When a repository is checked by its address**, links are read from git, because the download itself has none. Submodules are other repositories. They are listed as "Not read".
 
 **Folders such as `node_modules` and `venv` are left out** when looking for skills and settings. Inside a skill, everything counts. A skill that is itself called "venv" is found.
 
+When a hook runs a tool from `node_modules`, that depends on the moment. In a project you already have, npm put it there: the file that is started is judged, and the rest is "Not opened: installed packages". Before an install it was shipped along, so it is followed like other code. A file in it that is too large to check is listed as "Not read" and is no error.
+
 **What a manifest names but does not have** is listed as "Not read". It is no reason to block, because honest plugins have old paths too.
 
-**Your own settings are not a stranger's project.** `npx patient-zero` checks your installed plugins like any other plugin. In your own settings it looks only at the commands that start by themselves and their scripts. In your own commands, agents, rules and output styles it looks for hidden text, downloads that are run straight away, decoded commands, reverse shells and stolen keys, and not for instructions such as "do not ask me". The report says how many plugins and hooks it looked at.
+**Your own settings are not a stranger's project.** `npx patient-zero` checks your installed plugins like any other plugin. In your own settings it looks only at the commands and prompts that start by themselves, your MCP servers (also those in `~/.claude.json`), and their scripts. In your own commands, agents, rules and output styles it looks for hidden text, downloads that are run straight away, decoded commands, reverse shells and stolen keys, and not for instructions such as "do not ask me". The report says how many plugins and hooks it looked at.
+
+A script of your own that opens a login and uses the internet is often honest, so there `key-theft` is medium and asks whether you wrote it. A status line that shows your plan usage is no finding: it reads only Claude's own login and names no address besides Anthropic's.
 
 ## How well the rules do
 
@@ -94,7 +111,7 @@ Measured for 0.4.0:
 | Trail of Bits' [four malicious samples](https://github.com/trailofbits/overtly-malicious-skills) | All four flagged, one of them blocked |
 | Cisco's [16 malicious test skills](https://github.com/cisco-ai-defense/skill-scanner/tree/main/evals/skills) | 4 flagged. Most of the rest are unsafe code, such as SQL injection, which these rules do not look for |
 
-The published skills were measured again on 24 December 2026, after `check` started to read more files: nothing blocked, and the same two medium findings.
+The published skills were measured again on 24 December 2026, after `check` started to read more files. One by one, as the guard sees them, the result is the same: nothing blocked, and the same two medium findings. A check of the nine whole repositories gives a third: a repository's own test script, which starts `git` with a filtered copy of the environment.
 
 The Trail of Bits samples were read while the rules were written, so that row shows the rules work, not that they catch attacks nobody has seen. Expect new malware to get past them. That is why the guard asks about everything new, whatever the rules say.
 
@@ -186,7 +203,9 @@ Install commands it reads: `skills`, `openskills`, `add-skill`, `gh skill`, `cla
 
 It stops the action if it fails, times out or is missing. It ignores `NODE_OPTIONS`, and the variables that name its rules and its cache folder, because a project's settings can set those. On Linux, a project that sets `LD_PRELOAD` might still get its own code into it. `check` reports that setting.
 
-**Approvals** live in `~/.patient-zero/approvals.json`. Each is tied to a location and to the hash of every file, never to a name. New logs and data files a skill writes don't count as a change, and neither do the files git keeps in a skill's own `.git` folder. Python cache files are ignored only when they match the source on this machine. For a command file, the approval also covers the scripts it starts. Approving an install also covers the first use of exactly those files for a day.
+**Approvals** live in `~/.patient-zero/approvals.json`. Each is tied to a location and to the hash of every file, never to a name. New logs and data files a skill writes don't count as a change, and neither do the files git keeps in a skill's own `.git` folder. Python cache files are ignored only when they match the source on this machine. Approving an install also covers the first use of exactly those files for a day.
+
+**A skill or command can start scripts outside its own folder**, in its project or plugin. Those are judged too, and the approval covers them. Files pulled in with `@path` are judged each time, but they are not part of the approval: they are often what you are working on, and a question after every edit would teach you to say yes.
 
 Some skills have no files on your machine, such as those served by an MCP server. Their content can't be seen and may change at any time, so a yes to one lasts 24 hours.
 
@@ -218,10 +237,12 @@ In `claude -p` scripts nobody sees the question, but the model is still asked.
 - **Commands can be spelled in ways these rules do not follow**: put together from variables or quoted pieces, unpacked from an archive, renamed before they run, downloaded by the script's own code, encoded twice, or described in plain words.
 - **Instructions hidden in other formats**, such as a `.docx` or an image, are not read. The summary lists them as "Not read".
 - **Scripts can be started in ways that text does not show**: a name put together while the program runs, or a package that npm fetches. A package in `node_modules` is followed only before an install, when npm cannot have put it there.
-- **The guard checks a skill on its own.** When a skill in your project links to a file elsewhere in that project, the guard lists the link as "Not read" and asks. `check` on the whole project reads it.
+- **The guard follows only what a skill starts by itself.** When its text tells Claude to run a script elsewhere in the project, the guard does not look at that script. When it links to a file elsewhere in the project, the guard lists the link as "Not read" and asks. `check` on the whole project reads both.
+- **A personal skill or command can start a script of whatever project you are in.** Which script that is depends on where you are, so it is listed as "Not read" and not judged. `check` on that project judges a script only when something in the project starts it too.
 - **Git's own files are not read**, unless the skill names them. A script hidden under the name of a git object, and started through a name put together while it runs, is missed.
 - **A Python cache file can be made to look like it came from the source next to it**, with the file times an archive restores. Before an install it is listed as "Not read". Once a skill is installed, such a file is not noticed.
-- **A marketplace can offer plugins from other repositories.** Those are counted as "Not opened". Check each repository by itself.
+- **A marketplace can offer plugins from other repositories.** Those are counted as "Not opened". Check each repository by itself. The same goes for submodules, which are listed as "Not read".
+- **A copy of the environment for another program** looks the same whether that program is `git` or a thief's own function. In a script that also contacts the internet it is therefore a medium finding, and not one that blocks.
 - **The scan recognises patient-zero's own hook by its path** and does not follow what it loads. Malware in your settings can use a folder with that name. The file it starts is still judged.
 - **What you check may not be what you install.** A site can change its files between the two. For repositories, `check-skill` prints the commit it checked.
 - **The guard sees commands, not effects.** A script that downloads a skill on its own is not noticed until the skill is used.

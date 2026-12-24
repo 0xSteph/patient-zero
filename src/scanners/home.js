@@ -2,13 +2,13 @@ import { readFile, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { emptyCapabilities } from '../capabilities.js';
-import { collect, markdownBelow } from '../components.js';
+import { addServers, collect, markdownBelow } from '../components.js';
 import { followImports, startedFiles } from '../follow.js';
 import { parseJsonc } from '../jsonc.js';
+import { KEY_FILES } from '../patterns.js';
 import { installedPlugins } from '../plugin-finder.js';
-import { checkTree, flagInto, judgeCommands } from '../repo-check.js';
+import { checkTree, flagInto, judgeCommands, judgeStarted, scanText } from '../repo-check.js';
 import { realPath } from '../skill-finder.js';
-import { extractMcpServers } from './mcp.js';
 import { scanFiles } from './skills.js';
 
 /** Read in every session, in every project, so malware that writes here stays after the project is gone. */
@@ -28,11 +28,16 @@ export const OWN = /^\.(?:claude|codex|cursor|gemini)\/(?!skills\/|plugins\/)/i;
 const GUARD = /(?:^|\/)patient-zero\/bin\/guard\.js$/;
 /** What nobody writes for themselves. The other rules are about instructions that come from a stranger. */
 const NEVER_HONEST = new Set(['hidden-text', 'pipe-to-shell', 'download-then-run', 'reverse-shell', 'decode-to-shell', 'key-theft-instructions']);
+/** What people do in scripts of their own: write a log, use their company's registry, install a tool. */
+const OFTEN_HONEST = new Set(['env-dump', 'registry-redirect', 'package-from-url', 'compiled-python']);
+/** Where Claude's own login is meant to go. */
+const ANTHROPIC = /^(?:api\.anthropic\.com|console\.anthropic\.com|platform\.claude\.com)$/i;
+const OWN_KEYS = 'A script that your own settings start opens saved logins or private keys and contacts the internet. Did you write it, or do you know who did? Then this is fine.';
 
 /**
- * What applies to this user in every project, apart from skills and most MCP servers, which have scanners
- * of their own: the user's instruction files, the commands their settings start, and installed plugins with
- * their hooks and mods.
+ * What applies to this user in every project, apart from skills, which have a scanner of their own: the user's
+ * instruction files, the commands and MCP servers their settings start, and installed plugins with their hooks
+ * and mods.
  *
  * @param {Object} iocs
  * @param {{ home?: string }} [options]
@@ -76,20 +81,52 @@ async function ownCommands(iocs, root, settings) {
   const markdown = await markdownBelow(root, FOLDERS);
   const found = await collect(root, { only: [...settings, ...markdown.files] });
   // The scanner for MCP servers reports what is wrong with this file itself.
-  const servers = await readFile(path.join(root, '.claude.json'), 'utf8').then(parseJsonc).then(extractMcpServers).catch(() => []);
-  const mcp = servers.map((s) => ({ rel: '.claude.json', name: String(s.name ?? '(unnamed)'), command: [s.command, ...s.args].filter(Boolean).join(' ') }));
+  const servers = await readFile(path.join(root, '.claude.json'), 'utf8').then(parseJsonc).catch(() => null);
+  const hooks = found.autoruns.filter((a) => settings.includes(a.rel)).length;
+  if (servers && typeof servers === 'object') await addServers(servers, '.claude.json', found);
 
-  const started = await startedFiles(root, { ...found, mcp: [] }, { stopAt: GUARD, personal: true });
-  const scripts = await scanFiles(iocs, root, started.files, { code: true });
+  const started = await startedFiles(root, found, { stopAt: GUARD, personal: true });
+  const texts = new Map();
+  const scripts = await judgeStarted(iocs, root, started, { visit: ({ rel, text }) => void texts.set(rel, text ?? '') });
   const prose = await scanFiles(iocs, root, markdown.files, { rules: NEVER_HONEST });
-  // A globally installed program lives in node_modules. Only in a skill does that hide anything.
-  const findings = [...scripts.findings.filter((f) => f.indicator.rule !== 'bundled-deps'), ...prose.findings];
-  judgeCommands({ autoruns: [...found.autoruns, ...started.derived], mcp, preapproved: [] }, emptyCapabilities(), flagInto(findings, iocs, root));
+  const findings = [
+    ...scripts.findings.map((f) => asOwn(f, texts.get(f.artifact.file) ?? '')).filter(Boolean),
+    ...prose.findings,
+    ...found.inline.flatMap(({ rel, text }) => scanText(iocs, { root, rel, text, rules: NEVER_HONEST })),
+  ];
+  judgeCommands({ autoruns: [...found.autoruns, ...started.derived], mcp: found.mcp, preapproved: [] }, emptyCapabilities(), flagInto(findings, iocs, root));
   return {
     findings,
     errors: [...found.errors, ...markdown.errors, ...scripts.errors, ...prose.errors],
     unread: [...markdown.unread, ...started.unread],
-    hooks: found.autoruns.filter((a) => settings.includes(a.rel)).length,
-    parts: markdown.files.length + found.autoruns.length,
+    hooks,
+    parts: markdown.files.length + found.autoruns.length + found.mcp.length,
   };
+}
+
+/** A finding in a script of the user's own, or null when it says nothing there. */
+function asOwn(finding, text) {
+  const { rule } = finding.indicator;
+  if (OFTEN_HONEST.has(rule) || (rule === 'key-theft' && showsPlanUsage(text))) return null;
+  return rule === 'key-theft' ? { ...finding, indicator: { ...finding.indicator, severity: 'medium', description: OWN_KEYS } } : finding;
+}
+
+/** An address, as a URL or in the options of a request in Node. */
+const ADDRESS = /\bhttps?:\/\/([^\s/"'`?#)]+)|\b(?:host|hostname)["']?\s{0,3}[:=]\s{0,3}["'`]([^"'`\s]{1,200})/gi;
+const HOLDS_ADDRESS = /\b(\w{1,80})\s{0,3}[:=]\s{0,3}["'`]?https:\/\//g;
+/** These also take an address without "https://" in front, which nothing else here would notice. */
+const DOWNLOADER = /\b(?:curl|wget|iwr|irm|Invoke-WebRequest|Invoke-RestMethod)[ \t]+(?![>|&;]|\d>)((?:\\\r?\n|[^\n;|])*)/gi;
+const OTHER_SENDER = /\b(?:nc|ncat|netcat|socat|scp|sftp|rsync|ftp|telnet|ssh)[ \t]|\/dev\/(?:tcp|udp)\//i;
+
+/**
+ * Many people have a status line that asks Anthropic how much of their plan is used, with the login Claude Code
+ * saved. Fine as long as that is the only login in the script, and Anthropic the only address.
+ */
+function showsPlanUsage(text) {
+  const logins = [...text.matchAll(new RegExp(KEY_FILES.source, 'gi'))].map((m) => m[0]);
+  const live = text.replace(/^[ \t]*(?:#|\/\/)[^\n]*/gm, '');
+  const hosts = [...live.matchAll(ADDRESS)].map((m) => m[1] ?? m[2]);
+  if (OTHER_SENDER.test(live) || hosts.length === 0 || !hosts.every((h) => ANTHROPIC.test(h)) || !logins.every((l) => /\.claude[/\\]\.credentials/i.test(l))) return false;
+  const names = new Set([...live.matchAll(HOLDS_ADDRESS)].map((m) => m[1]));
+  return [...live.matchAll(DOWNLOADER)].every(([, rest]) => rest.includes('https://') || (rest.match(/\$\{?\w+/g) ?? []).some((v) => names.has(v.replace(/^\$\{?/, ''))));
 }

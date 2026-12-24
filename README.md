@@ -27,7 +27,7 @@ npx patient-zero@latest check owner/repo
 npx patient-zero@latest check https://some-site.example
 ```
 
-It reads what Claude Code would act on: skills, rules, hooks, plugins, mods, MCP servers, commands, agents and project settings, and the scripts those start. Then it tells you what the thing can do:
+It reads what Claude Code would act on: skills, rules, hooks, plugins, mods, MCP servers, commands, agents and project settings, and the scripts those start or tell Claude to run. Then it tells you what the thing can do:
 
 ```text
 ⚠️   No known threats found, but read the warnings below. 1 file could not be read.
@@ -43,7 +43,7 @@ What it can do
   Warning: It can read credentials and also reach the internet.
 ```
 
-"Not read" is what could not be read, such as compiled code or a link that leads out of the folder. "Not opened" is code that nothing seems to start. [What is read, and what is not](docs/SKILLS.md#what-is-read).
+"Not read" is what could not be read, such as compiled code, a submodule or a link that leads out of the folder. "Not opened" is code that nothing seems to start. [What is read, and what is not](docs/SKILLS.md#what-is-read).
 
 **Want a second opinion?** Rules only catch what someone thought of. Add `--ai` and Claude Code reads the files as well:
 

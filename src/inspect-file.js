@@ -1,46 +1,63 @@
-import { homedir } from 'node:os';
+import { stat } from 'node:fs/promises';
 import path from 'node:path';
 import { emptyCapabilities, addFile } from './capabilities.js';
 import { collect } from './components.js';
-import { startedFiles } from './follow.js';
-import { realHome } from './guard-run.js';
-import { describeUnread } from './paths.js';
-import { flagInto, judgeCommands } from './repo-check.js';
+import { followImports, startedFiles } from './follow.js';
+import { ownerOf } from './owner.js';
+import { describeAll, holdsSecrets, relativeTo } from './paths.js';
+import { flagInto, judgeCommands, judgeStarted, lostWhy, scanText } from './repo-check.js';
 import { scanFiles } from './scanners/skills.js';
 import { realPath } from './skill-finder.js';
 
 /**
  * Check a single command file such as .claude/commands/deploy.md, the same way as a skill: what it says,
  * what its header starts and allows, and the scripts that are started.
- * @param {{ home?: string }} [options] for tests
+ * @param {string} given
+ * @param {{ home?: string, cwd?: string }} [options] `cwd` is the folder of the session, when it is not that of
+ *   this process. `home` is for tests
  */
-export async function inspectFile(iocs, file, { home = realHome() } = {}) {
+export async function inspectFile(iocs, given, options = {}) {
+  // Its scripts are found by comparing real paths.
+  const file = await realPath(given);
+  const dir = path.dirname(file);
   const name = path.basename(file);
-  // Commands belong to a project or plugin, and that is where their scripts are.
-  const plain = file.split(path.sep).join('/');
-  const at = /^(.*)\/commands\/.+$/.exec(plain)?.[1].replace(/\/\.claude$/, '') ?? path.posix.dirname(plain);
-  const root = await realPath(`${at}/`);
-  const rel = plain.slice(at.length + 1);
+  const { root, places, personal = false } = (await ownerOf(file, 'command', options)) ?? { root: await besideCommands(dir), places: ['.'] };
 
   const capabilities = emptyCapabilities();
   const relFiles = Object.create(null);
   const texts = new Map();
-  // An approval knows the command by its own name, and its scripts by where they are in the project.
-  const visit = ({ rel: from, sha256, text, code }) => {
-    const as = from === rel ? name : from;
-    relFiles[as] = sha256;
-    if (text !== null) texts.set(as, text);
-    addFile(capabilities, { rel: as, text, code });
+  const visit = ({ rel, sha256, text, code }) => {
+    relFiles[rel] = sha256;
+    if (text !== null) texts.set(rel, holdsSecrets(rel) ? '' : text);
+    addFile(capabilities, { rel, text, code });
   };
-  const parts = await collect(root, { only: [rel] });
-  const command = await scanFiles(iocs, root, [rel], { visit });
-  const homes = await Promise.all([home, homedir()].map(realPath));
-  const started = await startedFiles(root, parts, { personal: homes.includes(root) });
-  const scripts = await scanFiles(iocs, root, started.files.filter((f) => f !== rel), { visit, code: true });
-  const findings = [...command.findings, ...scripts.findings];
-  judgeCommands({ ...parts, autoruns: [...parts.autoruns, ...started.derived] }, capabilities, flagInto(findings, iocs, root));
-  capabilities.not_read.push(...new Set(started.unread.map(describeUnread)));
-  // Shown by name, like everything else about a command.
-  for (const f of findings) if (f.artifact.file === rel) f.artifact = { ...f.artifact, file: name };
-  return { findings, errors: [...command.errors, ...parts.errors, ...scripts.errors], capabilities, relFiles, texts };
+  // An approval knows the command by its own name, and its scripts by where they are in the project.
+  const parts = await collect(dir, { only: [name] });
+  const command = await scanFiles(iocs, dir, [name], { visit });
+  const self = relativeTo(root, file);
+  const started = await startedFiles(root, parts, { personal, places });
+  const scripts = await judgeStarted(iocs, root, { ...started, files: started.files.filter((rel) => rel !== self) }, { visit });
+
+  // Pulled in with `@path`: judged every time, and not part of the approval, because it is often what the user works on.
+  const results = [command, scripts];
+  const readImport = async (rel) => {
+    let body = null;
+    results.push(await scanFiles(iocs, root, [rel], { visit: ({ text }) => void (body = text), text: true }));
+    return body;
+  };
+  const imported = await followImports(root, new Map([...texts].filter(([rel]) => rel === name).map(([, text]) => [self, text])), readImport, { places: () => places });
+
+  const findings = results.flatMap((r) => r.findings);
+  for (const { text } of parts.inline) findings.push(...scanText(iocs, { root: dir, rel: name, text }).filter((f) => !findings.some((g) => g.indicator.id === f.indicator.id && g.artifact.path === f.artifact.path)));
+  judgeCommands({ ...parts, autoruns: [...parts.autoruns, ...started.derived] }, capabilities, flagInto(findings, iocs, dir));
+  const lost = started.lost.map((rel) => ({ rel, why: lostWhy(personal) }));
+  capabilities.not_read.push(...describeAll([...lost, ...started.unread, ...imported]));
+  if (started.packages) capabilities.not_opened.push('installed packages');
+  return { findings, errors: [...results.flatMap((r) => r.errors), ...parts.errors], capabilities, relFiles, texts };
+}
+
+/** For a command of a plugin, or one in no known place: the folder that holds "commands", since that has the scripts too. */
+async function besideCommands(dir) {
+  const above = /^(.*?)(?:[\\/]commands)+$/i.exec(dir)?.[1];
+  return above && (await stat(above).then((s) => s.isDirectory(), () => false)) ? above : dir;
 }
