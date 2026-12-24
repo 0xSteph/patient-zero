@@ -206,7 +206,15 @@ async function scanFile(full, rel, { hashes, known, rules, visit }, { name, once
   // Scripts often have no extension; a shebang marks them.
   const isCode = !isText && (CODE.test(rel) || raw.subarray(0, 2).toString('latin1') === '#!');
   const text = COMPILED.test(rel) ? null : decode(raw);
-  if (visit && !(await isLocalPythonCache(full, raw))) visit({ full, rel, sha256, text, code: isCode });
+  const ownCache = await isLocalPythonCache(full, raw);
+  for (const { name: ruleName, rule, indicator } of rules) {
+    if (rule.on !== 'bytes' || ownCache || (rule.once && once.has(ruleName))) continue;
+    const hit = rule.find(rel, raw);
+    if (!hit) continue;
+    once.add(ruleName);
+    add(indicator, { line: null, evidence: describeMatch(rule, { index: 0, ...hit }, '').evidence });
+  }
+  if (visit && !ownCache) visit({ full, rel, sha256, text, code: isCode });
   if ((!isText && !isCode) || text === null) return { findings, errors: [] };
 
   const lower = text.toLowerCase();
@@ -223,7 +231,7 @@ async function scanFile(full, rel, { hashes, known, rules, visit }, { name, once
   for (const { name: ruleName, rule, indicator } of rules) {
     const applies = (rule.on === 'code' && isCode) || (rule.on === 'text' && isText && !vendored) || (rule.on === 'any' && !vendored);
     if (!applies || matched.has(rule.unless)) continue;
-    const hit = rule.find(text);
+    const hit = rule.find(text, isCode);
     if (!hit) continue;
     matched.add(ruleName);
     add(indicator, describeMatch(rule, hit, text));

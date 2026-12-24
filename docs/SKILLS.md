@@ -26,7 +26,21 @@ Published 21 December 2026 by [JFrog and others](https://thenextweb.com/news/fak
 | `conceal` | high | Tells the agent to hide something from you |
 | `hidden-text` | high | Invisible characters in the instructions |
 | `pipe-to-shell` | high | Pipes a download from a throwaway or unencrypted address into a shell |
+| `env-theft` | high | Collects every environment variable and contacts the internet |
+| `key-theft` | high | Opens private keys or saved logins and contacts the internet |
+| `key-theft-instructions` | high | Tells the agent to read your keys and send them to a website |
+| `decode-to-shell` | high | Decodes hidden text and runs it as a command |
+| `decode-exec` | high | Decodes hidden code and runs it, or hides the name of the function it calls |
+| `password-archive` | high | Tells you to download a password-protected file and run what is inside |
+| `disguised-file` | high | A file with a text or code name is really an archive or a program |
+| `env-dump` | medium | Prints or saves every environment variable |
+| `registry-redirect` | medium | Changes where your packages are downloaded from |
+| `remote-instructions` | medium | Tells the agent to fetch a web page and do what it says |
+| `package-from-url` | medium | Installs a package from a web address instead of a registry |
+| `compiled-python` | medium | Ships compiled Python that cannot be read |
 | `bundled-deps` | low, or medium before install | Ships its own `node_modules` |
+
+High and critical findings are blocked. Medium ones are shown in the question the guard asks you, and make `check` exit with 1.
 
 These look at the files around a skill: hooks, plugins, MCP servers, tasks and project settings.
 
@@ -38,11 +52,23 @@ These look at the files around a skill: hooks, plugins, MCP servers, tasks and p
 | `api-redirect` | medium | Project settings send Claude traffic to a different server |
 | `mcp-auto-approve` | medium | Project settings start every MCP server without asking |
 
-The first table was tuned on 969 published skills from Anthropic, OpenAI, Microsoft, Vercel, GitHub, Hugging Face, Expo, Supabase, JFrog, Trail of Bits and obra/superpowers. Version 0.4.0 was checked against nine repositories holding 2,920 skills and about 1,600 other parts, most of them not used for tuning, with no findings of medium severity or above. If a rule fires on something you trust, please open an issue.
+## How well the rules do
+
+Measured for 0.4.0:
+
+| Set | Result |
+|---|---|
+| 2,920 published skills in nine repositories | None blocked. Two medium findings, both real installs from a web address |
+| Trail of Bits' [four malicious samples](https://github.com/trailofbits/overtly-malicious-skills) | All four flagged, one of them blocked |
+| Cisco's [16 malicious test skills](https://github.com/cisco-ai-defense/skill-scanner/tree/main/evals/skills) | 4 flagged. Most of the rest are unsafe code, such as SQL injection, which these rules do not look for |
+
+The Trail of Bits samples were read while the rules were written, so that row shows the rules work, not that they catch attacks nobody has seen. Expect new malware to get past them. That is why the guard asks about everything new, whatever the rules say.
+
+If a rule fires on something you trust, please open an issue.
 
 ## The summary
 
-"What it can do" is a list of facts, not a verdict. It is there because rules miss things: all four of Trail of Bits' [published malicious samples](https://github.com/trailofbits/overtly-malicious-skills) pass every rule above, but the summary shows that one reads all your environment variables, one redirects your package downloads, and two hold files that cannot be read.
+"What it can do" is a list of facts, not a verdict. It helps when no rule matches: you can still see that a text formatter wants to read your AWS keys.
 
 It comes from matching text, so it can be wrong in both directions. It never repeats the skill's own description, which its author controls.
 

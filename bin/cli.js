@@ -401,8 +401,9 @@ async function runInstallGuard(opts) {
     const { action, path: file } = await installGuard({ ...where, guardPath: path.join(HERE, 'guard.js') });
     print(pc.green(`✅  Guard ${action} in ${file}\n`));
 
-    const { passed, failed } = await approveExisting(iocs, { home: realHome(), cwd: process.cwd() });
+    const { passed, review, failed } = await approveExisting(iocs, { home: realHome(), cwd: process.cwd() });
     if (passed.length > 0) print(`\nChecked and approved what you already have:\n  ${passed.map((n) => clean(n)).join(', ')}\n`);
+    for (const r of review) print(pc.yellow(`\nLeft for you to decide: ${clean(r.name)}\n  ${r.reason}\n`));
     for (const f of failed) print(pc.red(`\nNot approved: ${clean(f.name)}\n${f.reason}\n`));
 
     print(pc.dim('\nClaude Code now checks skills, plugins and MCP servers before it uses them. Restart open sessions.\n'));
