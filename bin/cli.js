@@ -1,10 +1,8 @@
 #!/usr/bin/env node
 import '../src/safe-start.js';
-import { execFile } from 'node:child_process';
 import { readFile, stat, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
-import { promisify } from 'node:util';
 import { Command } from 'commander';
 import ora from 'ora';
 import pc from 'picocolors';
@@ -27,6 +25,7 @@ import { describe } from '../src/capabilities.js';
 import { installGuard, MIN_CLAUDE_CODE, removeGuard } from '../src/guard-installer.js';
 import { realHome, runGuard } from '../src/guard-run.js';
 import { checkServerPackage } from '../src/mcp-servers.js';
+import { execProgram } from '../src/programs.js';
 import { checkTree } from '../src/repo-check.js';
 import { fetchSource, parseSource } from '../src/skill-source.js';
 import { sourceAge } from '../src/source-age.js';
@@ -456,7 +455,7 @@ async function runInstallGuard(opts) {
 /** The installed Claude Code version, or null when it cannot be found. */
 async function claudeVersion() {
   try {
-    const { stdout } = await promisify(execFile)('claude', ['--version'], { timeout: 10_000 });
+    const { stdout } = await execProgram('claude', ['--version'], { timeout: 10_000 });
     return semver.coerce(stdout)?.version ?? null;
   } catch {
     return null;

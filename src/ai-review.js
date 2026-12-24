@@ -3,6 +3,7 @@ import { randomBytes } from 'node:crypto';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { findProgram } from './programs.js';
 import { packageManagerCommand } from './scanners/install-tree.js';
 import { clean } from './text.js';
 
@@ -157,7 +158,7 @@ const askCommand = (command, { system, message }) => run({ file: command, args: 
 
 function run({ file, args, options }, input, extra) {
   return new Promise((resolve, reject) => {
-    const child = spawn(file, args, { ...options, ...extra, stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true });
+    const child = spawn(options.shell ? file : findProgram(file), args, { ...options, ...extra, stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true });
     const chunks = [];
     let size = 0;
     const timer = setTimeout(() => (child.kill(), reject(new Error('it took too long'))), TIMEOUT_MS);

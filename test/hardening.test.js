@@ -11,6 +11,8 @@ import { approve, revoke, setTrust } from '../src/approve-cli.js';
 import { evaluate } from '../src/guard.js';
 import { cleanStart, installGuard, removeGuard } from '../src/guard-installer.js';
 import { loadIocs } from '../src/ioc-loader.js';
+import { findProgram } from '../src/programs.js';
+import { safePath } from '../src/safe-start.js';
 import { marketplaceOwner } from '../src/skill-finder.js';
 import { githubRepo } from '../src/source-age.js';
 
@@ -153,17 +155,30 @@ test('guard: a rule list planted in a project is not used', () =>
     assert.deepEqual(merged.indicators.skill.map((i) => [i.rule, i.severity]), iocs.indicators.skill.map((i) => [i.rule, i.severity]));
   }));
 
-test('scan: a program that a repo ships is never started', { skip: process.platform !== 'win32' }, () =>
-  withTree({}, async (dir) => {
-    // whoami.exe under other names: if one were started, there would be no process list or no commit.
-    for (const name of ['tasklist.exe', 'git.exe']) await copyFile(path.join(process.env.SystemRoot, 'System32/whoami.exe'), path.join(dir, name));
-    const env = { ...process.env };
+test('scan: a program that a repo ships is never started', () =>
+  withTree({ 'node_modules/.bin/x': '' }, async (dir) => {
+    // Stand-ins that only fail. If one were started, there would be no process list and no version.
+    const names = process.platform === 'win32' ? ['tasklist.exe', 'git.exe'] : ['ps', 'git'];
+    for (const name of names) {
+      for (const file of [path.join(dir, name), path.join(dir, 'node_modules/.bin', name)]) {
+        if (process.platform === 'win32') await copyFile(path.join(process.env.SystemRoot, 'System32/whoami.exe'), file);
+        else await writeFile(file, '#!/bin/sh\nexit 3\n', { mode: 0o755 });
+      }
+    }
+    // What npx does, and an empty entry, which means the current folder.
+    const env = { ...process.env, PATH: ['', '.', path.join(dir, 'node_modules/.bin'), process.env.PATH].join(path.delimiter), USERPROFILE: dir, HOME: dir };
     delete env.NoDefaultCurrentDirectoryInExePath;
-    const r = await run(['scan', '--offline', '--json'], { cwd: dir, env: { ...env, USERPROFILE: dir } });
-    assert.ok(JSON.parse(r.stdout).scanned.processes_checked > 5);
-    await writeFile(path.join(dir, 'start.mjs'), `import '${new URL('../src/safe-start.js', import.meta.url).href}'; import { spawnSync } from 'node:child_process'; process.stdout.write(String(spawnSync('git', ['--version']).stdout));`);
+    const r = await run(['scan', '--offline', '--json', '--no-github'], { cwd: dir, env });
+    assert.ok(JSON.parse(r.stdout).scanned.processes_checked > 5, r.stdout.slice(0, 300));
+    await writeFile(path.join(dir, 'start.mjs'), `import '${new URL('../src/safe-start.js', import.meta.url).href}'; import { execProgram } from '${new URL('../src/programs.js', import.meta.url).href}'; process.stdout.write((await execProgram('git', ['--version'])).stdout);`);
     assert.match((await promisify(execFile)(process.execPath, ['start.mjs'], { cwd: dir, env })).stdout, /^git version/);
   }));
+
+test('scan: the search path keeps ordinary folders and drops the project\'s', () => {
+  assert.equal(safePath('/usr/bin::.:bin:/r/node_modules/.bin:/r/node_modules/.bin/:/home/u/.local/bin', path.posix), '/usr/bin:/home/u/.local/bin');
+  assert.equal(safePath('C:\\Windows;;.;D:\\r\\node_modules\\.bin;"C:\\Program Files\\Git\\cmd"', path.win32), 'C:\\Windows;"C:\\Program Files\\Git\\cmd"');
+  assert.throws(() => findProgram('no-such-program-here', { platform: 'win32' }), { code: 'ENOENT' });
+});
 
 test('trust: a skill called "synced" is not from claude.ai', () =>
   withTree({ 'home/.claude/skills/synced/SKILL.md': SKILL('synced'), 'home/.claude/skills/synced/id/real/SKILL.md': SKILL('real') }, async (cwd) => {
