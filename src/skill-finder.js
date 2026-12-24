@@ -1,9 +1,18 @@
 import { open, readdir, readFile, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
+import { listedFolders } from './approvals.js';
+import { trackedFiles } from './git-index.js';
+import { MANAGED } from './guard-installer.js';
+import { parseJsonc } from './jsonc.js';
+import { within } from './mods.js';
 import { githubRepo } from './source-age.js';
 import { frontmatter } from './text.js';
 
 const SKIP = new Set(['node_modules', '.git', '__pycache__', '.venv', 'venv']);
+/** How far to look for skills in the subfolders of a project. Those that git tracks are found at any depth. */
+const MAX_NESTED_LEVELS = 12;
+const MAX_NESTED_FOLDERS = 5_000;
+const HOLDS_SKILLS = /^\.(?:claude|agents)$/i;
 
 /** Shipped inside Claude Code itself, so there is no file on disk to check. */
 const BUILT_IN = new Set(['artifact-capabilities', 'artifact-design', 'artifact-diagramming', 'batch', 'claude-api', 'claude-approvals', 'code-review', 'dataviz', 'debug', 'eval-builder', 'fewer-permission-prompts', 'init', 'keybindings-help', 'loop', 'plugin-authoring', 'review', 'run', 'schedule', 'security-review', 'ship', 'ship-local', 'simplify', 'steward', 'update-config', 'verify', 'workflow-authoring']);
@@ -13,9 +22,11 @@ export const isBuiltIn = (name) => BUILT_IN.has(name);
  * Find the files behind a skill or command name. Hooks only get the name, and a skill answers to
  * its folder name and to the `name` in its header, so both are tried in every place skills live.
  *
+ * @param {{ cwd: string, home: string, onPartial?: () => void }} where `onPartial` is called when nothing was
+ *   found and the project has folders that were not searched
  * @returns {Promise<Array<{ kind: 'skill'|'command', path: string }>>} real paths; empty if not found
  */
-export async function findSkill(name, { cwd, home }) {
+export async function findSkill(name, { cwd, home, onPartial }) {
   const full = String(name ?? '').replace(/^\//, '');
   const parts = full.split(':');
   const leaf = parts.pop();
@@ -33,13 +44,14 @@ export async function findSkill(name, { cwd, home }) {
     bases.push(dir);
     if (prefix && !/\.\./.test(prefix)) bases.push(path.join(dir, prefix));
   }
-  for (const base of new Set(bases)) {
+  const lookIn = async (base, called = full) => {
     for (const agent of ['.claude', '.agents']) {
       for (const dir of await skillDirs(path.join(base, agent, 'skills'), 3)) if (await wanted(dir)) await add('skill', dir);
     }
-    const command = path.join(base, '.claude/commands', ...full.split(':')) + '.md';
+    const command = path.join(base, '.claude/commands', ...called.split(':')) + '.md';
     if (await isFile(command)) await add('command', command);
-  }
+  };
+  for (const base of new Set(bases)) await lookIn(base);
 
   // Plugins. `marketplaces` is a catalogue, so it only counts when no installed copy exists.
   if (prefix) {
@@ -55,7 +67,90 @@ export async function findSkill(name, { cwd, home }) {
     await collect(tops.filter((t) => path.basename(t) !== 'marketplaces'));
     if (hits.size === 0) await collect([path.join(root, 'marketplaces')]);
   }
+
+  // Last, the places that take longer to find. A name that leads nowhere can only be asked about unseen.
+  if (hits.size === 0) {
+    const { folders, all } = await otherFolders({ cwd, home });
+    for (const base of folders) {
+      // The folder's own name comes first when another skill already has this one: `cli:verify`.
+      if (!prefix) await lookIn(base);
+      else if (`/${base.split(path.sep).join('/')}`.endsWith(`/${prefix}`)) await lookIn(base, leaf);
+    }
+    if (hits.size === 0 && !all) onPartial?.();
+  }
   return [...hits].map(([p, kind]) => ({ kind, path: p }));
+}
+
+/** Everywhere else Claude Code can load a skill or command from, apart from plugins. */
+async function otherFolders({ cwd, home }) {
+  const project = await projectFolder(cwd);
+  const out = [MANAGED[process.platform]].filter(Boolean);
+  // A worktree without skills of its own gets those of the main checkout.
+  const [, main] = /^gitdir: (.+)[\\/]\.git[\\/]worktrees[\\/][^\\/]+\s*$/.exec(await readFile(path.join(project, '.git'), 'utf8').catch(() => '')) ?? [];
+  if (main) out.push(path.resolve(project, main));
+
+  for (let dir = cwd, last; dir !== last; last = dir, dir = path.dirname(dir)) {
+    for (const file of ['settings.json', 'settings.local.json']) out.push(...(await addedFolders(path.join(dir, '.claude', file), dir, home)));
+  }
+  out.push(...(await addedFolders(path.join(home, '.claude/settings.json'), cwd, home)), ...(await listedFolders(home)));
+
+  // Skills in a subfolder load once Claude works on files there. Not below the home folder, which is no project.
+  const nested = within(await realPath(project), await realPath(home)) ? { folders: [], all: true } : await nestedFolders(project);
+  return { folders: new Set([...out, ...nested.folders].filter((dir) => !elsewhere(dir, cwd))), all: nested.all };
+}
+
+/**
+ * On another machine? Only looking at such a folder sends the user's Windows login to whoever runs that
+ * machine, and a project can name one. A folder on the share that the user works on is fine.
+ */
+export function elsewhere(p, cwd) {
+  if (process.platform !== 'win32' || !/^[\\/]{2}(?![?.][\\/][A-Za-z]:)/.test(p)) return false;
+  return path.parse(p).root.toLowerCase() !== path.parse(cwd).root.toLowerCase();
+}
+
+async function addedFolders(file, from, home) {
+  const doc = await readFile(file, 'utf8').then(parseJsonc).catch(() => null);
+  return [doc?.permissions?.additionalDirectories]
+    .flat()
+    .filter((d) => typeof d === 'string' && !d.includes('\0'))
+    .map((d) => path.resolve(from, d.replace(/^~(?=[\\/]|$)/, () => home)));
+}
+
+/**
+ * Subfolders with skills of their own, the nearest first.
+ * @returns {Promise<{ folders: string[], all: boolean }>} `all` is false when a skill could be in a folder
+ *   that was not reached
+ */
+async function nestedFolders(root) {
+  const out = [];
+  let level = [root];
+  let left = MAX_NESTED_FOLDERS;
+  let depth = 0;
+  for (; depth <= MAX_NESTED_LEVELS && level.length > 0 && left > 0; depth += 1) {
+    const now = level.slice(0, left);
+    const beyond = level.slice(left);
+    left -= now.length;
+    const lists = await Promise.all(now.map((dir) => readdir(dir, { withFileTypes: true }).catch(() => [])));
+    if (depth > 0) out.push(...now.filter((_, i) => lists[i].some((e) => HOLDS_SKILLS.test(e.name))));
+    level = [...beyond, ...now.flatMap((dir, i) => (isPackages(dir, lists[i]) ? [] : lists[i].filter((e) => e.isDirectory() && e.name !== '.git' && !HOLDS_SKILLS.test(e.name)).map((e) => path.join(dir, e.name))))];
+  }
+  // What came with a repository is in the list git keeps, however deep and in whatever folder.
+  const tracked = await trackedFiles(root);
+  const bases = new Set((tracked ?? []).map((name) => /^(.+?)\/\.(?:claude|agents)\//i.exec(name)?.[1]).filter(Boolean));
+  const folders = new Set([...out, ...[...bases].map((base) => path.join(root, base))]);
+  return { folders: [...folders], all: level.length === 0 || (tracked !== null && !tracked.includes('.gitmodules')) };
+}
+
+/** Filled by a package manager, with thousands of folders. Somebody can also give their own folder such a name. */
+function isPackages(dir, entries) {
+  const name = path.basename(dir);
+  return SKIP.has(name) && (!/^\.?venv$/.test(name) || entries.some((e) => e.name === 'pyvenv.cfg'));
+}
+
+/** The repository a folder is in, or the folder itself. */
+export async function projectFolder(cwd) {
+  for (let dir = cwd, last; dir !== last; last = dir, dir = path.dirname(dir)) if (await stat(path.join(dir, '.git')).catch(() => null)) return dir;
+  return cwd;
 }
 
 /** Folders below `root` that hold a SKILL.md. Links are followed, since installers link skills between agents. */
@@ -69,7 +164,10 @@ export async function skillDirs(root, depth) {
     const entries = await readdir(real, { withFileTypes: true }).catch(() => []);
     if (entries.some((e) => e.name.toLowerCase() === 'skill.md')) out.push(dir);
     if (level >= depth) return;
-    await Promise.all(entries.filter((e) => !e.isFile() && !SKIP.has(e.name)).map((e) => walk(path.join(dir, e.name), level + 1)));
+    // A skill can be called "venv" too. Then only its own SKILL.md matters, not everything below it.
+    const mayBeSkill = [dir, real].some((d) => path.basename(d).toLowerCase() === 'skills');
+    const next = entries.filter((e) => !e.isFile() && (!SKIP.has(e.name) || (mayBeSkill && e.name !== '.git')));
+    await Promise.all(next.map((e) => walk(path.join(dir, e.name), SKIP.has(e.name) ? depth : level + 1)));
   }
   await walk(root, 0);
   return out.sort();

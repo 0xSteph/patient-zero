@@ -1,0 +1,175 @@
+import { createHash } from 'node:crypto';
+import { copyFile, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { parseJsonc } from './jsonc.js';
+import { lookInside, within } from './mods.js';
+import { realPath } from './skill-finder.js';
+import { parseSource } from './skill-source.js';
+
+/**
+ * Works out what `claude plugin install` would fetch and load. An entry in a marketplace is more than
+ * an address: it can pin a commit, name a subfolder, and bring hooks that are in none of the plugin's files.
+ */
+
+const CATALOGUE = '.claude-plugin/marketplace.json';
+export const MANIFEST = '.claude-plugin/plugin.json';
+/** What a marketplace adds to a plugin, named like a file wherever one is expected. */
+export const ENTRY = 'its entry in the marketplace';
+const COMMIT = /^[0-9a-f]{40}$/i;
+/** What Claude Code loads from an entry as if the plugin's own manifest said it. */
+const PARTS = ['hooks', 'mcpServers', 'lspServers', 'monitors', 'experimental', 'commands', 'agents', 'outputStyles'];
+/** Those that start without being asked. */
+const STARTS = PARTS.slice(0, 5);
+const MAX_FILES = 20_000;
+
+/** Where `claude plugin marketplace add <value>` gets its files: `owner/repo@ref`, or any address with `#ref`. */
+export function marketplaceSource(value) {
+  const [, address, ref] = /^([^#]*)(?:#(.+))?$/.exec(value);
+  const short = /^([\w-][\w.-]*\/[\w.-]+)@([\w./-]+)$/.exec(address);
+  const parsed = parseSource(short ? short[1] : address);
+  return pin(parsed, ref ?? short?.[2] ?? parsed.ref);
+}
+
+/** The same source, at a branch, tag or commit. */
+export const pin = (parsed, ref) => ({ ...parsed, ...(COMMIT.test(ref ?? '') ? { ref: undefined, sha: ref } : { ref }) });
+
+/**
+ * The entries `plugin@marketplace` can mean in the marketplaces on this machine. Every one of them has
+ * to be fine, since it is not known which one Claude Code picks when a name occurs twice.
+ * @returns {Promise<Array<{ id: string, entry: Object, root: string, bare?: string }>>} `root` is the marketplace's folder
+ */
+export async function pluginEntries(value, home) {
+  const [plugin, marketplace] = value.split('@');
+  const plugins = path.join(home, '.claude/plugins');
+  const known = (await readJson(path.join(plugins, 'known_marketplaces.json'))) ?? {};
+  const names = marketplace ? [marketplace] : [...new Set([...Object.keys(known), ...(await readdir(path.join(plugins, 'marketplaces')).catch(() => []))])];
+  const out = [];
+  for (const name of names) {
+    if (/[\\/]|^\.\.?$/.test(name)) continue;
+    const { source, installLocation } = Object.hasOwn(known, name) ? (known[name] ?? {}) : {};
+    // One added from a folder on this machine stays there.
+    let root = typeof installLocation === 'string' ? installLocation : path.join(plugins, 'marketplaces', name);
+    if (/\.json$/i.test(root)) root = path.dirname(path.dirname(root));
+    const file = typeof source?.path === 'string' && ['github', 'git'].includes(source.source) ? source.path : CATALOGUE;
+    out.push(...(await entriesIn(root, plugin, { name, file })));
+  }
+  return out;
+}
+
+/** The entries for a plugin in one marketplace folder. */
+export async function entriesIn(root, plugin, { name, file = CATALOGUE } = {}) {
+  const doc = within(root, path.resolve(root, file)) ? await readJson(path.resolve(root, file)) : null;
+  if (!Array.isArray(doc?.plugins)) return [];
+  return doc.plugins.filter((p) => p?.name === plugin).map((entry) => ({ id: `${plugin}@${name ?? doc.name}`, entry, root, bare: doc.metadata?.pluginRoot }));
+}
+
+/**
+ * Where an entry's files come from, in the form fetchSource takes. `other` means patient-zero cannot
+ * get them before they are installed.
+ * @returns {{ type: 'local'|'git', path?: string, url?: string, ref?: string, sha?: string } | { type: 'other', from: string, command?: string, npm?: string }}
+ * @throws when the address is not one Claude Code would accept either
+ */
+export function entrySource({ entry: { source }, root, bare }) {
+  if (typeof source === 'string') {
+    const dir = path.resolve(root, !/^\.|[\\/]/.test(source) && typeof bare === 'string' ? bare : '.', source);
+    if (!within(root, dir)) throw new Error('its folder is outside the marketplace');
+    return { type: 'local', path: dir };
+  }
+  const text = (key) => (typeof source?.[key] === 'string' ? source[key] : undefined);
+  if (source?.source === 'npm') return { type: 'other', from: `the npm package ${text('package') ?? ''}`, npm: [text('package'), text('version')].filter(Boolean).join('@') };
+  if (source?.source === 'archive') return { type: 'other', from: `an archive at ${text('url') ?? ''}` };
+  if (source?.source === 'command') return { type: 'other', from: `a command that runs on your machine: ${text('command') ?? ''}`, command: text('command') ?? '' };
+
+  const [url, sha] = [gitAddress(text('repo') ?? text('url') ?? ''), text('sha')];
+  if (source.sha !== undefined && !COMMIT.test(sha ?? '')) throw new Error('it is pinned to something that is not a commit');
+  // Claude Code goes by the commit when there is a branch as well.
+  return { ...pin({ type: 'git', url }, sha ?? text('ref')), ...(sha ? { ref: text('ref') } : {}), path: text('path') };
+}
+
+function gitAddress(address) {
+  if (/^[\w-][\w.-]*\/[\w.-]+$/.test(address)) return `https://github.com/${address.replace(/\.git$/, '')}.git`;
+  if (/^(?:https:\/\/|ssh:\/\/)[\w[][^\s\0]*$|^git@[\w.-]+:[^\s\0]+$/.test(address)) return address;
+  throw new Error('it comes from an address that is not supported');
+}
+
+/**
+ * The plugin the way Claude Code would load it: its files, with what the marketplace adds to its manifest.
+ * @param {{ dir: string, revision: string|null, cleanup: () => Promise<void> }} fetched
+ * @returns {Promise<{ dir: string, added: boolean, needs: Array<{ plugin: string, marketplace?: string }>, cleanup: () => Promise<void> }>}
+ *   `needs` are the plugins that are installed along with it
+ */
+export async function asLoaded({ dir, revision, cleanup }, { entry, root }) {
+  const own = await readJson(path.join(dir, MANIFEST));
+  const needs = [entry.dependencies, own?.dependencies].flat().map(dependency).filter(Boolean);
+  const parts = PARTS.filter((key) => entry[key] !== undefined);
+  // A manifest that cannot be read is an error, and has to stay one.
+  const broken = own === null && (await stat(path.join(dir, MANIFEST)).catch(() => null));
+  if (parts.length === 0 || broken) return { dir, added: false, needs, cleanup };
+
+  const manifest = { name: entry.name, ...own };
+  for (const key of parts) {
+    if (own?.[key] === undefined) manifest[key] = entry[key];
+    else manifest[key] = /^(?:lspServers|experimental)$/.test(key) ? { ...entry[key], ...own[key] } : [own[key], entry[key]].flat();
+  }
+  if (revision !== null) {
+    await writeManifest(dir, manifest);
+    return { dir, added: true, needs, cleanup };
+  }
+  // These are the user's own files, so work on a copy.
+  const tmp = await mkdtemp(path.join(tmpdir(), 'p0-plugin-'));
+  const removeCopy = () => rm(tmp, { recursive: true, force: true });
+  try {
+    const copy = path.join(tmp, 'src');
+    await copyInto(copy, await realPath(dir), await realPath(root));
+    await writeManifest(copy, manifest);
+    return { dir: copy, added: true, needs, cleanup: async () => void (await Promise.all([removeCopy(), cleanup()])) };
+  } catch (err) {
+    await removeCopy();
+    throw err;
+  }
+}
+
+async function writeManifest(dir, manifest) {
+  await mkdir(path.join(dir, '.claude-plugin'), { recursive: true });
+  await writeFile(path.join(dir, MANIFEST), JSON.stringify(manifest));
+}
+
+/**
+ * What the marketplace adds to a plugin that is already installed, or null.
+ * @returns {Promise<{ hits: Array, print: string } | null>} `print` changes when any of it does
+ */
+export async function addedByMarketplace(dir, home) {
+  const [kind, marketplace, plugin] = path.relative(await realPath(path.join(home, '.claude/plugins')), await realPath(dir)).split(path.sep);
+  if (kind !== 'cache' || !plugin) return null;
+  const hits = (await pluginEntries(`${plugin}@${marketplace}`, home)).filter(({ entry }) => STARTS.some((key) => entry[key] !== undefined));
+  if (hits.length === 0) return null;
+  const added = hits.map(({ entry }) => STARTS.map((key) => entry[key] ?? null));
+  return { hits, print: createHash('sha256').update(JSON.stringify(added)).digest('hex') };
+}
+
+/** `"name"`, `"name@marketplace"` or `{ name, marketplace }`. */
+function dependency(d) {
+  const [plugin, marketplace] = String((typeof d === 'object' ? d?.name : d) ?? '').split('@');
+  return plugin && { plugin, marketplace: marketplace ?? d?.marketplace };
+}
+
+async function copyInto(target, dir, root) {
+  let left = MAX_FILES;
+  const queue = [''];
+  while (queue.length > 0) {
+    const rel = queue.pop();
+    await mkdir(path.join(target, rel), { recursive: true });
+    for (const e of await readdir(path.join(dir, rel), { withFileTypes: true })) {
+      if (e.name === '.git') continue;
+      left -= 1;
+      if (left < 0) throw new Error(`it has more than ${MAX_FILES} files`);
+      const name = path.join(rel, e.name);
+      const info = e.isSymbolicLink() ? (await lookInside(root, path.relative(root, path.join(dir, name))))?.info : e;
+      if (info?.isDirectory()) queue.push(name);
+      else if (info?.isFile()) await copyFile(path.join(dir, name), path.join(target, name));
+    }
+  }
+}
+
+const readJson = (file) => readFile(file, 'utf8').then(parseJsonc).then((doc) => (doc && typeof doc === 'object' ? doc : null), () => null);

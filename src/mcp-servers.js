@@ -5,8 +5,10 @@ import { keyFor } from './approvals.js';
 import { collect } from './components.js';
 import { parseJsonc } from './jsonc.js';
 import { launchedPackages, packagesOf } from './launchers.js';
+import { within } from './mods.js';
 import { loadsExtraCode } from './patterns.js';
 import { installedPlugins } from './plugin-finder.js';
+import { realPath } from './skill-finder.js';
 import { clean } from './text.js';
 
 /**
@@ -21,20 +23,30 @@ const SCRIPT = /\.(?:[cm]?[jt]sx?|py|sh|bash|zsh|ps1|bat|cmd|rb|pl|php|jar|json|
 const CREDENTIAL = /KEY|TOKEN|SECRET|PASS(?:WORD|WD)?\b|CREDENTIAL|AUTH/i;
 
 /**
- * Every MCP server configured in files on this machine that applies to this folder.
+ * Every MCP server configured in files on this machine that applies to this folder. `source` is what
+ * Claude Code calls the place it is configured in, and `place` the folder it belongs to.
  * @param {{ home: string, cwd: string, plugins?: Array<{ name: string, path: string }> }} where `plugins` when they are known already
  */
 export async function serversOnDisk({ home, cwd, plugins }) {
   const { extractMcpServers } = await import('./scanners/mcp.js');
   const out = [];
-  const add = async (file, pick = (d) => d) => {
-    const doc = await readFile(file, 'utf8').then(parseJsonc, () => null);
-    if (doc) for (const s of extractMcpServers(pick(doc) ?? {})) out.push({ ...s, name: String(s.name), file, bases: [path.dirname(file), cwd] });
+  const read = (file) => readFile(file, 'utf8').then(parseJsonc).catch(() => null);
+  const add = (doc, file, source, place, start) => {
+    for (const s of extractMcpServers(doc)) out.push({ ...s, name: String(s.name), file, source, place, bases: [start, cwd] });
   };
-  await add(path.join(home, '.claude.json'), ({ mcpServers }) => ({ mcpServers }));
-  await add(path.join(home, '.claude.json'), (d) => Object.entries(d.projects ?? {}).find(([dir]) => path.resolve(dir) === path.resolve(cwd))?.[1]);
+  const personal = path.join(home, '.claude.json');
+  const { mcpServers, projects } = (await read(personal)) ?? {};
+  add({ mcpServers }, personal, 'user', '', home);
+  // Claude may have moved into a subfolder since the session started.
+  const here = await realPath(cwd);
+  for (const [dir, project] of Object.entries(projects ?? {})) {
+    if (Object.keys(project?.mcpServers ?? {}).length === 0) continue;
+    const start = await realPath(dir);
+    if (within(start, here)) add({ mcpServers: project.mcpServers }, personal, 'local', start, start);
+  }
   for (let dir = cwd; ; dir = path.dirname(dir)) {
-    await add(path.join(dir, '.mcp.json'));
+    const file = path.join(dir, '.mcp.json');
+    add(await read(file), file, 'project', dir, dir);
     if (dir === path.dirname(dir)) break;
   }
   for (const plugin of plugins ?? (await installedPlugins(home, { cwd }))) out.push(...(await pluginServers(plugin)));
@@ -44,14 +56,41 @@ export async function serversOnDisk({ home, cwd, plugins }) {
 /** The servers a plugin brings along. */
 export async function pluginServers(plugin) {
   const { mcp } = await collect(plugin.path, { depth: 2 });
-  return mcp.map(({ server, rel }) => ({ ...server, name: String(server.name), file: path.join(plugin.path, rel), plugin: plugin.name, bases: [plugin.path] }));
+  return mcp.map(({ server, rel }) => ({ ...server, name: String(server.name), file: path.join(plugin.path, rel), source: 'plugin', place: plugin.path, plugin: plugin.name, bases: [plugin.path] }));
+}
+
+/** What Claude Code calls a server. */
+export const serverName = (s) => (s.plugin ? `plugin:${s.plugin}:${s.name}` : s.name);
+
+/** Where the approval of a server is kept: by where it is configured, not by where Claude is working. */
+export const serverKey = (s) => keyFor('mcp', `${s.source}:${serverName(s)}:${s.place}`);
+
+/**
+ * Compare a server with what was approved. The guard, `approve` and the notice at the start of a session
+ * all ask here, so they cannot disagree.
+ * @returns {Promise<{ parts: Object, before: Object|undefined, changed: string[]|null }>} approved and
+ *   unchanged when there is a `before` and `changed` is empty
+ */
+export async function serverStatus(s, approved) {
+  const parts = await serverParts(s);
+  let before = approved[serverKey(s)];
+  if (s.plugin) {
+    // Each version of a plugin has its own folder. A server that stayed the same is not a new one.
+    const earlier = earlierKeys(s, approved).map((k) => approved[k]);
+    before = earlier.find((v) => changedParts(v.files, parts)?.length === 0) ?? before ?? earlier.at(-1);
+  }
+  return { parts, before, changed: before ? changedParts(before.files, parts) : [] };
 }
 
 /**
- * Where an approval for a server is kept. A project's server belongs to the folder of its .mcp.json,
- * wherever inside it Claude Code was started.
+ * Approvals for the same server in other versions of the same plugin. They are next to each other, in
+ * plugins/cache/<marketplace>/<plugin>/<version>. The same name from another marketplace is another plugin.
  */
-export const serverKey = (source, name, servers) => keyFor('mcp', `${source}:${name}:${source === 'project' ? servers.filter((s) => path.basename(s.file) === '.mcp.json').map((s) => path.dirname(s.file))[0] ?? '' : ''}`);
+function earlierKeys({ place, ...s }, approved) {
+  if (!/[\\/]plugins[\\/]cache[\\/][^\\/]+[\\/][^\\/]+[\\/][^\\/]+$/.test(place)) return [];
+  const start = serverKey({ ...s, place: path.dirname(place) + path.sep });
+  return Object.keys(approved).filter((k) => k.startsWith(start) && !/[\\/]/.test(k.slice(start.length)));
+}
 
 export const launchLine = (s) => [s.command, ...s.args].filter(Boolean).join(' ');
 
@@ -59,15 +98,11 @@ export const launchLine = (s) => [s.command, ...s.args].filter(Boolean).join(' '
  * Everything that decides what a server does, as named hashes, so a change can be named too.
  * Values are hashed because they can be secrets.
  */
-export async function serverParts(servers) {
-  const parts = {};
-  for (const [i, s] of servers.entries()) {
-    const at = servers.length > 1 ? ` (${i + 1})` : '';
-    parts[`how it starts${at}`] = hash([s.command, s.args, s.url, s.type, s.cwd, s.headersHelper]);
-    if (s.env) parts[`its environment settings${at}`] = hash(withoutCredentials(s.env));
-    if (s.headers) parts[`its request headers${at}`] = hash(withoutCredentials(s.headers));
-    for (const [name, sha] of await scriptHashes(s)) parts[`${name}${at}`] = sha;
-  }
+export async function serverParts(s) {
+  const parts = { 'how it starts': hash([s.command, s.args, s.url, s.type, s.cwd, s.headersHelper]) };
+  if (s.env) parts['its environment settings'] = hash(withoutCredentials(s.env));
+  if (s.headers) parts['its request headers'] = hash(withoutCredentials(s.headers));
+  for (const [name, sha] of await scriptHashes(s)) parts[name] = sha;
   return parts;
 }
 
@@ -133,12 +168,13 @@ export const serverPackage = (words) => launchedPackages(words).find(isNamed) ??
 const labelOf = (pkg) => `${pkg.ecosystem === 'npm' ? 'npm' : 'PyPI'} package ${clean(pkg.name, 80)}`;
 
 /**
- * Is that package known malware? Asks the registry for the newest version when none is pinned.
+ * Is that package known malware? Online, asks the registry for the newest version when none is pinned.
+ * Offline, only the bundled list is used.
  * @returns {Promise<{ malicious: boolean, line: string } | null>} null when there is no package
  */
-export async function checkServerPackage(words, iocs, { fetchFn = fetch } = {}) {
+export async function checkServerPackage(words, iocs, { online = true, fetchFn = fetch } = {}) {
   const all = packagesOf({ words });
-  const { malicious, lines } = await lookUpPackages(all.filter(isNamed), iocs, { fetchFn });
+  const { malicious, lines } = await lookUpPackages(all.filter(isNamed), iocs, { online, fetchFn });
   for (const pkg of all) if (pkg.unclear) lines.push(`Package      it downloads something, but the command does not say what: ${clean(pkg.name, 80)}`);
   if (malicious.length > 0) return { malicious: true, line: `the ${malicious[0].label} is known malware` };
   return lines.length > 0 ? { malicious: false, line: lines.join('\n  ') } : null;

@@ -13,8 +13,10 @@ const OPINION_WINDOW_MS = 24 * 60 * 60_000;
 const UNSEEN_WINDOW_MS = 24 * 60 * 60_000;
 // Claude Code installs these itself, from Anthropic and from the user's own claude.ai account.
 const DEFAULT_TRUSTED = ['anthropics', 'claude.ai'];
-/** Files a skill writes while it works. New ones are not a change to the skill. */
-const DATA = /\.(?:log|csv|tsv|db|sqlite3?|tmp|cache|pid)$/i;
+/** Files a skill or the system writes. They are never a change to the skill. */
+const WORK = /\.(?:log|db|sqlite3?|tmp|cache|pid)$|(?:^|\/)\.DS_Store$/i;
+/** Data that a skill can write, but can also come with and tell the agent to read. Only new files are ignored. */
+const DATA = /\.(?:csv|tsv|json)$/i;
 const CONFIG_JSON = /(?:^|\/)(?:package|hooks|plugin|marketplace|monitors|settings(?:\.local)?|\.mcp|\.lsp)\.json$/i;
 
 export const stateDir = (home) => path.join(home, '.patient-zero');
@@ -28,6 +30,7 @@ export async function loadApprovals(home) {
 export async function updateApprovals(home, change) {
   const doc = await loadApprovals(home);
   const result = change(doc);
+  for (const [key, approval] of Object.entries(doc.approved)) if (!stillCounts(approval)) delete doc.approved[key];
   await writeState(path.join(stateDir(home), 'approvals.json'), { version: 1, ...doc });
   return result;
 }
@@ -53,10 +56,13 @@ export function keyFor(kind, id) {
  * @returns {{ added: string[], changed: string[] }} both empty when nothing that matters changed
  */
 export function compareFiles(approved, now) {
-  const added = Object.keys(now).filter((f) => !(f in approved) && !DATA.test(f) && (!/\.json$/i.test(f) || CONFIG_JSON.test(f)));
-  const changed = Object.keys(now).filter((f) => f in approved && approved[f] !== now[f] && !DATA.test(f));
+  const added = Object.keys(now).filter((f) => !Object.hasOwn(approved, f) && !WORK.test(f) && (!DATA.test(f) || CONFIG_JSON.test(f)));
+  const changed = Object.keys(now).filter((f) => Object.hasOwn(approved, f) && approved[f] !== now[f] && !WORK.test(f));
   return { added, changed };
 }
+
+/** Worth telling, but not a question by itself: a missing file gives nobody anything new. */
+export const removedFiles = (approved, now) => Object.keys(approved).filter((f) => !Object.hasOwn(now, f) && !WORK.test(f));
 
 // ---------- questions waiting for an answer ----------
 
@@ -131,6 +137,12 @@ export async function loadConfig(home) {
   const { ai } = await readState(configFile(home));
   const usable = ai?.on === true && [ai.model, ai.command].every((v) => v === undefined || (typeof v === 'string' && v.trim() !== ''));
   return { ai: usable ? { model: ai.model, command: ai.command } : null };
+}
+
+/** Folders the person listed as `folders` in that file, for skills loaded with `--add-dir`. Hooks are not told about those. */
+export async function listedFolders(home) {
+  const { folders } = await readState(configFile(home));
+  return Array.isArray(folders) ? folders.filter((f) => typeof f === 'string' && path.isAbsolute(f)) : [];
 }
 
 /** Turn the second opinion on with `{ model?, command? }`, or off with null. */

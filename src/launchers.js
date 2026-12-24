@@ -61,7 +61,7 @@ const isOption = (w) => w.length > 1 && w.startsWith('-');
  *   `server` is where the command says to get it, when that is not the public registry
  */
 export function launchedPackages(words) {
-  const all = words.filter((w) => typeof w === 'string').map(withDefaults).flatMap((w, i) => (i === 0 ? shellWords(w.replace(/\\/g, '/')).map((x) => x.text).filter(Boolean) : [w]));
+  const all = words.filter((w) => typeof w === 'string').map(withDefaults).flatMap((w, i) => (i === 0 ? shellWords(w.replace(/\\/g, '/')) : [w]));
   // Windows setups often wrap the launcher: `cmd /c npx ...`
   if (programName(all[0]) === 'cmd' && /^\/c$/i.test(all[1] ?? '')) all.splice(0, 2);
   const name = programName(all[0]);
@@ -198,16 +198,11 @@ function serverHost(address, ecosystem) {
 /** The same for a command line, where the launcher can be one of several commands or inside `bash -c`. */
 function packagesInLine(line) {
   const out = [];
-  for (const part of nestedCommands(line.replace(/\\(?=[\w.@-])/g, '/'))) {
-    let words = [];
-    for (const w of [...shellWords(part), { op: ';' }]) {
-      if (w.op === undefined) {
-        words.push(w.text);
-        continue;
-      }
+  for (const { commands } of nestedCommands(line.replace(/\\(?=[\w.@-])/g, '/'))) {
+    for (const command of commands) {
+      const words = command.words.map((w) => w.text).filter(Boolean);
       const at = words.findIndex(isLauncher);
       if (at !== -1) out.push(...launchedPackages(words.slice(at)));
-      words = [];
     }
   }
   return out;
