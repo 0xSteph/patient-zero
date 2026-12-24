@@ -1,10 +1,8 @@
-import { execFile } from 'node:child_process';
 import { mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { promisify } from 'node:util';
+import { execProgram } from './programs.js';
 
-const execFileAsync = promisify(execFile);
 const CLONE_TIMEOUT_MS = 90_000;
 const FETCH_TIMEOUT_MS = 20_000;
 const MAX_FILE_BYTES = 8 * 1024 * 1024;
@@ -36,7 +34,7 @@ export function parseSource(source) {
  * Download a skill source into a temporary folder without running anything from it.
  * @returns {Promise<{ dir: string, revision: string|null, cleanup: () => Promise<void> }>}
  */
-export async function fetchSource(source, { cwd = process.cwd(), execFn = execFileAsync, fetchFn = fetch } = {}) {
+export async function fetchSource(source, { cwd = process.cwd(), execFn = execProgram, fetchFn = fetch } = {}) {
   const parsed = parseSource(source);
   if (parsed.type === 'local') {
     const dir = path.resolve(cwd, parsed.path.replace(/^~(?=[\\/]|$)/, process.env.HOME ?? process.env.USERPROFILE ?? '~'));

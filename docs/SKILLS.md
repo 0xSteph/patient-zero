@@ -24,8 +24,10 @@ Published 21 December 2026 by [JFrog and others](https://thenextweb.com/news/fak
 | `impersonated-config` | high | JavaScript inside a bundled `@tsconfig` package, which is JSON only |
 | `auto-run` | high | Tells the agent to run a script on install or without asking |
 | `conceal` | high | Tells the agent to hide something from you |
-| `hidden-text` | high | Invisible characters in the instructions |
-| `pipe-to-shell` | high | Pipes a download from a throwaway or unencrypted address into a shell |
+| `hidden-text` | high | Invisible characters, characters that reverse the reading order, or zero bytes, in instructions or code |
+| `pipe-to-shell` | high | Runs a download from a throwaway or unencrypted address straight away |
+| `download-then-run` | high | Saves a file from a throwaway or unencrypted address, then runs it |
+| `reverse-shell` | high | Lets another machine run commands on yours |
 | `env-theft` | high | Collects every environment variable and contacts the internet |
 | `key-theft` | high | Opens private keys or saved logins and contacts the internet |
 | `key-theft-instructions` | high | Tells the agent to read your keys and send them to a website |
@@ -41,6 +43,10 @@ Published 21 December 2026 by [JFrog and others](https://thenextweb.com/news/fak
 | `bundled-deps` | low, or medium before install | Ships its own `node_modules` |
 
 High and critical findings are blocked. Medium ones are shown in the question the guard asks you, and make `check` exit with 1.
+
+Before matching, a file is also read the way a shell or a model would read it: with lines joined that end in a backslash, without invisible characters, and with look-alike letters (such as a Cyrillic `с` in `curl`) turned into the Latin ones. Mixed alphabets are never reported by themselves. Rules about commands also look inside one layer of base64, and the report then shows the hidden command.
+
+A file that should be text but cannot be read as text is an error, so `check` does not pass it and the guard stops it. Files that are honestly binary, such as images, are listed as "Not read".
 
 These look at the files around a skill: hooks, plugins, MCP servers, tasks and project settings.
 
@@ -58,7 +64,7 @@ Measured for 0.4.0:
 
 | Set | Result |
 |---|---|
-| 2,920 published skills in nine repositories | None blocked. Two medium findings, both real installs from a web address |
+| 2,920 published skills in nine repositories | None blocked. Two medium findings: one real install from a web address, and one false alarm, a test file that lists bad commands |
 | Trail of Bits' [four malicious samples](https://github.com/trailofbits/overtly-malicious-skills) | All four flagged, one of them blocked |
 | Cisco's [16 malicious test skills](https://github.com/cisco-ai-defense/skill-scanner/tree/main/evals/skills) | 4 flagged. Most of the rest are unsafe code, such as SQL injection, which these rules do not look for |
 
@@ -101,7 +107,7 @@ These are small sets and the answer can differ between runs. A cleverer attempt 
 
 ## The Claude Code guard
 
-`patient-zero install-guard` adds hooks to `~/.claude/settings.json` (or the project's, with `--project`, or the machine's, with `--managed`):
+`patient-zero install-guard` adds hooks to `~/.claude/settings.json` (or to your own `.claude/settings.local.json` in one project, with `--project`, or to the machine's settings, with `--managed`):
 
 | Hook | What it covers |
 |---|---|
@@ -113,15 +119,22 @@ These are small sets and the answer can differ between runs. A cleverer attempt 
 
 Install commands it reads: `skills`, `openskills`, `add-skill`, `gh skill`, `clawhub`, `claude plugin`, `claude mcp add` and `git clone` into a skills folder, including inside `bash -c "..."`.
 
-It stops the action if it fails, times out or is missing. It ignores environment variables that a project could set.
+It stops the action if it fails, times out or is missing. It ignores `NODE_OPTIONS`, and the variables that name its rules and its cache folder, because a project's settings can set those. On Linux, a project that sets `LD_PRELOAD` might still get its own code into it. `check` reports that setting.
 
 **Approvals** live in `~/.patient-zero/approvals.json`. Each is tied to a location and to the hash of every file, never to a name. New logs and data files a skill writes don't count as a change. Python cache files are ignored only when they match the source on this machine. Approving an install also covers the first use of exactly those files for a day.
 
-Claude cannot approve anything itself: `patient-zero approve` needs a terminal, and the guard stops Claude from running it or editing the approvals.
+For MCP servers, the approval covers the launch command, address, headers, environment settings and the local script it starts. Keys and passwords are left out, so changing one doesn't ask again. Files that the script loads are not followed. An unpinned package, such as `npx some-server`, can change without anything on your machine changing, so the question says when that is the case.
+
+The guard also asks before a command changes Claude Code's own settings files.
+
+`revoke` also forgets everything you allowed in the last day, so nothing brings the approval back. An MCP server whose settings can't be found is only remembered for a day.
+
+Claude cannot approve anything itself: `patient-zero approve`, `trust` and `install-guard --remove` need a terminal, and the guard stops Claude from running it or editing the approvals.
 
 ## What it can miss
 
 - **Rules can be evaded.** Someone who studies them can write around them. Trail of Bits [bypassed several skill scanners](https://blog.trailofbits.com/2026/06/03/the-sorry-state-of-skill-distribution/) in 2026, and this one is no exception in principle.
+- **Commands can be spelled in ways these rules do not follow**: put together from variables or quoted pieces, unpacked from an archive, renamed before they run, downloaded by the script's own code, encoded twice, or described in plain words.
 - **Instructions hidden in other formats**, such as a `.docx` or an image, are not read. The summary lists them as "Not read".
 - **What you check may not be what you install.** A site can change its files between the two. For repositories, `check-skill` prints the commit it checked.
 - **The guard sees commands, not effects.** A script that downloads a skill on its own is not noticed until the skill is used.

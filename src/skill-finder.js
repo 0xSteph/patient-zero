@@ -1,5 +1,6 @@
 import { open, readdir, readFile, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
+import { githubRepo } from './source-age.js';
 import { frontmatter } from './text.js';
 
 const SKIP = new Set(['node_modules', '.git', '__pycache__', '.venv', 'venv']);
@@ -103,15 +104,20 @@ async function declaredName(file) {
 
 /** The GitHub owner of the marketplace an installed plugin came from, or null. */
 export async function marketplaceOwner(dir, home) {
-  const m = /[\\/]plugins[\\/](?:cache|marketplaces)[\\/]([^\\/]+)[\\/]/.exec(dir);
-  if (!m) return null;
+  // Only the user's own plugins folder counts. A project can contain a folder that looks like it.
+  const root = await realPath(path.join(home, '.claude/plugins'));
+  const [kind, name, ...rest] = path.relative(root, await realPath(dir)).split(path.sep);
+  if (!/^(?:cache|marketplaces)$/.test(kind) || !name || rest.length === 0) return null;
   try {
-    const known = JSON.parse(await readFile(path.join(home, '.claude/plugins/known_marketplaces.json'), 'utf8'));
-    const source = known[m[1]]?.source;
-    return /^([\w-]+)\/|github\.com[/:]([\w-]+)\//.exec(source?.repo ?? source?.url ?? '')?.slice(1).find(Boolean) ?? null;
+    const known = JSON.parse(await readFile(path.join(root, 'known_marketplaces.json'), 'utf8'));
+    const source = Object.hasOwn(known, name) ? known[name]?.source : null;
+    return /^([\w.-]+)\/[\w.-]+$/.exec(source?.repo ?? '')?.[1] ?? githubRepo(source?.url)?.owner ?? null;
   } catch {
     return null;
   }
 }
+
+/** Where a path really leads. Installers link skills between agents, and one folder must have one name. */
+export const realPath = (p) => realpath(p).catch(() => path.resolve(p));
 
 const isFile = (p) => stat(p).then((s) => s.isFile(), () => false);

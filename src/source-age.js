@@ -8,10 +8,24 @@ const NEW_REPO_DAYS = 14;
 const NEW_ACCOUNT_DAYS = 30;
 const TIMEOUT_MS = 10_000;
 
-/** @returns {{ owner: string, repo: string } | null} */
-export function githubRepo(url) {
-  const m = /github\.com[/:]([\w.-]+)\/([\w.-]+?)(?:\.git)?(?:[/?#]|$)/.exec(url ?? '');
-  return m ? { owner: m[1], repo: m[2] } : null;
+/**
+ * The owner and name of a repository on github.com, or null for any other address. The host is
+ * compared exactly: `evil.example/github.com/anthropics` and `notgithub.com/anthropics` are not GitHub,
+ * and an owner can be trusted.
+ * @returns {{ owner: string, repo: string } | null}
+ */
+export function githubRepo(address) {
+  const text = String(address ?? '').replace(/^git\+/, '').replace(/^git@([\w.-]+):(?!\/)/, 'ssh://git@$1/');
+  let url;
+  try {
+    url = new URL(text);
+  } catch {
+    return null;
+  }
+  if (!/^(?:www\.)?github\.com$/i.test(url.hostname) || !/^(?:https?|ssh|git):$/.test(url.protocol)) return null;
+  const [, owner, repo = ''] = url.pathname.split('/');
+  const name = repo.replace(/\.git$/, '');
+  return /^[\w.-]+$/.test(owner) && /^[\w.-]+$/.test(name) ? { owner, repo: name } : null;
 }
 
 /**

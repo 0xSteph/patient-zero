@@ -1,4 +1,5 @@
 import { homedir, userInfo } from 'node:os';
+import path from 'node:path';
 
 /**
  * Entry point for the Claude Code hooks. Everything heavy is loaded only when an event needs it,
@@ -6,7 +7,7 @@ import { homedir, userInfo } from 'node:os';
  */
 
 const DEADLINE_MS = 150_000;
-const RELEVANT_COMMAND = /skill|plugin|\bmcp\b|claw(?:d)?hub|patient-zero|\bp0\b/i;
+const RELEVANT_COMMAND = /skill|plugin|\bmcp\b|claw(?:d)?hub|patient-zero|\bp0\b|\.claude[\\/]+settings|\.claude\.json|managed-settings|disableAllHooks/i;
 
 /** Cheap test run on every event, so ordinary commands pay almost nothing. */
 export function isRelevant(event) {
@@ -60,8 +61,9 @@ export async function runGuard(args = []) {
       return finish(0, process.stdout, notice && JSON.stringify({ systemMessage: notice }));
     }
     const needsRules = name !== 'PostToolUse';
-    const { iocs } = needsRules ? await (await import('./ioc-loader.js')).loadIocs({ offline, ignoreEnv: true }) : { iocs: null };
-    const { decision, reason } = await guard.evaluate(event, iocs, { home });
+    // The usual cache folder is named by an environment variable, which a project could point at its own files.
+    const { iocs } = needsRules ? await (await import('./ioc-loader.js')).loadIocs({ offline, ignoreEnv: true, cacheDir: path.join(home, '.patient-zero/cache') }) : { iocs: null };
+    const { decision, reason } = await guard.evaluate(event, iocs, { home, online: !offline });
     // A typed command is answered to the person, and this form shows them the reason without the hook's file path.
     if (decision === 'block' && name === 'UserPromptExpansion') return finish(0, process.stdout, JSON.stringify({ decision: 'block', reason }));
     if (decision === 'block') return finish(2, process.stderr, `${reason}\n`);

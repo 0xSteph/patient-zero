@@ -1,4 +1,4 @@
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, realpath, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
 
@@ -16,16 +16,28 @@ const MANAGED = {
 };
 
 /** Checks that fail, time out or cannot start stop the action instead of letting it through. */
-const checked = (command) => ({ type: 'command', command, timeout: 180, onFailure: 'block' });
+const checked = (program) => ({ type: 'command', ...program, timeout: 180, onFailure: 'block' });
 
-function hooksFor(command) {
+/**
+ * Start Node without NODE_OPTIONS. A project's settings can set it, and Node would run the project's
+ * code before the first line of the guard, which could then answer yes to everything.
+ */
+export function cleanStart(words, plat = process.platform, systemRoot = process.env.SystemRoot ?? 'C:\\Windows') {
+  if (plat !== 'win32') return { command: '/usr/bin/env', args: ['-u', 'NODE_OPTIONS', ...words] };
+  // cmd would act on these characters. A guard that cannot start blocks everything, which is worse.
+  if (words.some((w) => /[&|<>^%!"]/.test(w))) return { command: words[0], args: words.slice(1) };
+  return { command: path.win32.join(systemRoot, 'System32', 'cmd.exe'), args: ['/d', '/c', 'set', 'NODE_OPTIONS=&', ...words] };
+}
+
+/** `program` is a command with a list of arguments, so no shell has to understand the quoting. */
+function hooksFor(program) {
   return {
-    PreToolUse: { matcher: 'Bash|PowerShell|Skill|mcp__.*', hooks: [checked(command)] },
-    UserPromptExpansion: { hooks: [checked(command)] },
-    PreSkillShellCommand: { hooks: [checked(command)] },
+    PreToolUse: { matcher: 'Bash|PowerShell|Skill|mcp__.*', hooks: [checked(program)] },
+    UserPromptExpansion: { hooks: [checked(program)] },
+    PreSkillShellCommand: { hooks: [checked(program)] },
     // Only records an answer you already gave, so it never makes Claude wait.
-    PostToolUse: { matcher: 'Bash|PowerShell|Skill|mcp__.*', hooks: [{ type: 'command', command, timeout: 60, async: true }] },
-    SessionStart: { hooks: [{ type: 'command', command, timeout: 30 }] },
+    PostToolUse: { matcher: 'Bash|PowerShell|Skill|mcp__.*', hooks: [{ type: 'command', ...program, timeout: 60, async: true }] },
+    SessionStart: { hooks: [{ type: 'command', ...program, timeout: 30 }] },
   };
 }
 
@@ -39,10 +51,11 @@ export async function installGuard({ guardPath, project = false, managed = false
   if (/[\\/]_npx[\\/]|[\\/]dlx-/.test(guardPath)) {
     throw new Error('the guard needs a permanent install. Run `npm install -g patient-zero`, then `patient-zero install-guard`.');
   }
+  if (project) await removeGuard({ cwd, home: cwd });
   const { file, settings } = await load({ project, managed, cwd, home, managedDir });
   const existed = strip(settings);
   settings.hooks ??= {};
-  for (const [event, group] of Object.entries(hooksFor(`"${nodePath}" "${guardPath}" ${TAG}`))) {
+  for (const [event, group] of Object.entries(hooksFor(cleanStart([await lastingNode(nodePath), guardPath, TAG])))) {
     settings.hooks[event] ??= [];
     settings.hooks[event].push(group);
   }
@@ -53,6 +66,8 @@ export async function installGuard({ guardPath, project = false, managed = false
 }
 
 export async function removeGuard({ project = false, managed = false, cwd = process.cwd(), home = homedir(), managedDir = MANAGED[process.platform] }) {
+  // Up to 0.4.0, --project wrote to the file a team shares, with paths that only exist on one machine.
+  if (project) await removeGuard({ cwd, home: cwd });
   const { file, settings } = await load({ project, managed, cwd, home, managedDir });
   const removed = strip(settings);
   if (removed) await save(file, settings);
@@ -61,7 +76,7 @@ export async function removeGuard({ project = false, managed = false, cwd = proc
 
 async function load({ project, managed, cwd, home, managedDir }) {
   if (managed && !managedDir) throw new Error(`machine-wide settings are not supported on ${process.platform}`);
-  const file = managed ? path.join(managedDir, 'managed-settings.json') : path.join(project ? cwd : home, '.claude/settings.json');
+  const file = managed ? path.join(managedDir, 'managed-settings.json') : path.join(project ? cwd : home, project ? '.claude/settings.local.json' : '.claude/settings.json');
   let raw;
   try {
     raw = await readFile(file, 'utf8');
@@ -83,6 +98,18 @@ async function save(file, settings) {
   await writeFile(file, `${JSON.stringify(settings, null, 2)}\n`, 'utf8');
 }
 
+/**
+ * Package managers keep Node in a folder named after its version and delete that on an upgrade. The
+ * guard would then be missing, and Claude Code would block everything it covers. Use the lasting name
+ * when there is one that leads to the same program.
+ */
+async function lastingNode(nodePath) {
+  for (const link of ['/opt/homebrew/bin/node', '/usr/local/bin/node', '/usr/bin/node', '/home/linuxbrew/.linuxbrew/bin/node']) {
+    if ((await realpath(link).catch(() => null)) === (await realpath(nodePath).catch(() => nodePath))) return link;
+  }
+  return nodePath;
+}
+
 /** Take out everything installGuard added, and anything left empty by that. */
 function strip(settings) {
   let found = false;
@@ -91,7 +118,7 @@ function strip(settings) {
     const kept = groups
       .map((g) => {
         if (!Array.isArray(g?.hooks)) return g;
-        const hooks = g.hooks.filter((h) => !MARKER.test(h?.command ?? ''));
+        const hooks = g.hooks.filter((h) => !MARKER.test([h?.command, ...(Array.isArray(h?.args) ? h.args : [])].join(' ')));
         if (hooks.length === g.hooks.length) return g;
         found = true;
         return { ...g, hooks };

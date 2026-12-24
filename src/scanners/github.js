@@ -1,7 +1,4 @@
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
-
-const execFileAsync = promisify(execFile);
+import { execProgram } from '../programs.js';
 
 /**
  * GitHub account scanner. Lists the authenticated user's repos via `gh` CLI
@@ -66,7 +63,7 @@ export async function scan(iocs, options = {}) {
 
 async function fetchReposViaGh(ghCommand) {
   // Limit to user-owned repos. `gh repo list` defaults to current user; --limit caps results.
-  const { stdout } = await execFileAsync(ghCommand, [
+  const { stdout } = await execProgram(ghCommand, [
     'repo',
     'list',
     '--limit',

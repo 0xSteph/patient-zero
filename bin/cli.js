@@ -1,16 +1,15 @@
 #!/usr/bin/env node
-import { execFile } from 'node:child_process';
+import '../src/safe-start.js';
 import { readFile, stat, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
-import { promisify } from 'node:util';
 import { Command } from 'commander';
 import ora from 'ora';
 import pc from 'picocolors';
 import semver from 'semver';
 
 import { loadIocs } from '../src/ioc-loader.js';
-import { renderTerminal, renderJson } from '../src/reporter.js';
+import { printable, renderTerminal, renderJson } from '../src/reporter.js';
 import { renderMarkdown } from '../src/markdown-reporter.js';
 import { renderSarif } from '../src/sarif-reporter.js';
 import { scan as scanLockfiles } from '../src/scanners/lockfiles.js';
@@ -21,10 +20,12 @@ import { scan as scanGithub } from '../src/scanners/github.js';
 import { scan as scanSkills } from '../src/scanners/skills.js';
 import { aiReview } from '../src/ai-review.js';
 import { loadApprovals } from '../src/approvals.js';
-import { approve, approveExisting, revoke, setTrust } from '../src/approve-cli.js';
+import { approve, approveExisting, needPerson, revoke, setTrust } from '../src/approve-cli.js';
 import { describe } from '../src/capabilities.js';
 import { installGuard, MIN_CLAUDE_CODE, removeGuard } from '../src/guard-installer.js';
 import { realHome, runGuard } from '../src/guard-run.js';
+import { checkServerPackage } from '../src/mcp-servers.js';
+import { execProgram } from '../src/programs.js';
 import { checkTree } from '../src/repo-check.js';
 import { fetchSource, parseSource } from '../src/skill-source.js';
 import { sourceAge } from '../src/source-age.js';
@@ -65,6 +66,7 @@ program
   .option('--report <file>', 'also write a markdown report to <file>')
   .option('--sarif <file>', 'also write a SARIF v2.1.0 file (for GitHub Security tab)')
   .option('--debug', 'verbose error output')
+  .allowExcessArguments(false) // `patient-zero some/repo` would scan this folder instead and look clean
   .action(runScan);
 
 // New v0.2 subcommand: install interceptor.
@@ -106,7 +108,7 @@ program
   .action(approvalCommand(runApprove));
 program.command('revoke <name>').description('Take back an approval').action(approvalCommand(runRevoke));
 program.command('approvals').description('List what you have approved').action(approvalCommand(runApprovals));
-program.command('trust <owner-or-folder>').description('Stop asking about a GitHub owner, or a folder where you write skills').action(approvalCommand(runTrust(true)));
+program.command('trust <owner-or-folder>').description('Stop asking about a GitHub owner (github:name), or a folder where you write skills (./folder)').action(approvalCommand(runTrust(true)));
 program.command('untrust <owner-or-folder>').description('Undo trust').action(approvalCommand(runTrust(false)));
 
 // The hook installed by 0.3.0 still calls this. Newer ones start bin/guard.js, which loads faster.
@@ -122,7 +124,7 @@ program
   .action(runInstallHook);
 
 program.parseAsync(process.argv).catch((err) => {
-  process.stderr.write(pc.red(`patient-zero: fatal: ${err.message}\n`));
+  process.stderr.write(pc.red(`patient-zero: fatal: ${printable(err.message)}\n`));
   process.exit(EXIT_ERROR);
 });
 
@@ -132,7 +134,7 @@ async function runScan(opts) {
   try {
     await runScanImpl(opts);
   } catch (err) {
-    process.stderr.write(pc.red(`patient-zero: fatal: ${err.message}\n`));
+    process.stderr.write(pc.red(`patient-zero: fatal: ${printable(err.message)}\n`));
     if (opts.debug) process.stderr.write(err.stack + '\n');
     process.exit(EXIT_ERROR);
   }
@@ -148,7 +150,7 @@ async function runScanImpl(opts) {
     iocsResult = await loadIocs({ offline: Boolean(opts.offline) });
   } catch (err) {
     spinner?.fail('Failed to load IoC database');
-    process.stderr.write(pc.red(`patient-zero: cannot load IoCs: ${err.message}\n`));
+    process.stderr.write(pc.red(`patient-zero: cannot load IoCs: ${printable(err.message)}\n`));
     process.exit(EXIT_ERROR);
   }
   const { iocs, source: iocSource, ageMs: iocAgeMs } = iocsResult;
@@ -165,6 +167,7 @@ async function runScanImpl(opts) {
   const scanSpinner = useSpinners ? ora({ text: 'Scanning…', color: 'cyan' }).start() : null;
   const root = path.resolve(opts.dir);
   const depth = Number.parseInt(opts.depth, 10);
+  if (opts.ecosystem !== undefined && !['npm', 'pypi'].includes(opts.ecosystem)) throw new Error(`--ecosystem must be npm or pypi, got "${opts.ecosystem}"`);
   if (!Number.isInteger(depth) || depth < 0) throw new Error(`--depth must be a whole number, got "${opts.depth}"`);
   if (!(await stat(root).catch(() => null))?.isDirectory()) throw new Error(`${root} is not a folder`);
   const nothing = { findings: [], scanned: {}, errors: [] };
@@ -202,7 +205,7 @@ async function runScanImpl(opts) {
       await writeFile(opts.report, renderMarkdown(reportArgs), 'utf8');
       if (!opts.json) process.stdout.write(pc.dim(`Markdown report written: ${opts.report}\n\n`));
     } catch (err) {
-      process.stderr.write(pc.red(`patient-zero: failed to write report: ${err.message}\n`));
+      process.stderr.write(pc.red(`patient-zero: failed to write report: ${printable(err.message)}\n`));
     }
   }
 
@@ -211,13 +214,12 @@ async function runScanImpl(opts) {
       await writeFile(opts.sarif, JSON.stringify(renderSarif(reportArgs), null, 2) + '\n', 'utf8');
       if (!opts.json) process.stdout.write(pc.dim(`SARIF report written: ${opts.sarif}\n\n`));
     } catch (err) {
-      process.stderr.write(pc.red(`patient-zero: failed to write SARIF: ${err.message}\n`));
+      process.stderr.write(pc.red(`patient-zero: failed to write SARIF: ${printable(err.message)}\n`));
     }
   }
 
-  if (allErrors.length > 0 && allFindings.length === 0) process.exit(EXIT_ERROR);
   if (allFindings.some((f) => severityRank(f.indicator.severity) <= severityRank('medium'))) process.exit(EXIT_FINDING);
-  process.exit(EXIT_CLEAN);
+  process.exit(allErrors.length > 0 ? EXIT_ERROR : EXIT_CLEAN);
 }
 
 // ---------- install (new v0.2) ----------
@@ -226,7 +228,7 @@ async function runInstall(pkgs, opts) {
   try {
     await runInstallImpl(pkgs, opts);
   } catch (err) {
-    process.stderr.write(pc.red(`patient-zero install: fatal: ${err.message}\n`));
+    process.stderr.write(pc.red(`patient-zero install: fatal: ${printable(err.message)}\n`));
     if (opts.debug) process.stderr.write(err.stack + '\n');
     process.exit(EXIT_ERROR);
   }
@@ -326,6 +328,7 @@ async function runCheck(source, opts) {
     ]);
     const result = await checkTree(iocs, fetched.dir, { strict: true, installScripts: true });
     if (result.scanned.skills_found + result.scanned.agent_parts_found === 0) throw new Error(`found nothing in ${source} that an AI agent would read or run`);
+    if (!opts.offline) result.findings.push(...(await maliciousServers(result, iocs)));
     const ai = await secondOpinion(result.texts, opts);
     // Report paths inside the source, not the temporary download folder.
     const findings = [
@@ -342,11 +345,25 @@ async function runCheck(source, opts) {
     if (findings.some((f) => severityRank(f.indicator.severity) <= severityRank('medium'))) code = EXIT_FINDING;
     else code = result.errors.length > 0 ? EXIT_ERROR : EXIT_CLEAN;
   } catch (err) {
-    process.stderr.write(pc.red(`patient-zero check: ${err.message}\n`));
+    process.stderr.write(pc.red(`patient-zero check: ${printable(err.message)}\n`));
   } finally {
     await fetched?.cleanup();
   }
   process.exitCode = code;
+}
+
+/** MCP servers in this repo whose npm or PyPI package is known malware. */
+async function maliciousServers({ mcp, root }, iocs) {
+  const out = [];
+  for (const { rel, server } of mcp) {
+    const pkg = await checkServerPackage([server.command, ...server.args], iocs);
+    if (!pkg?.malicious) continue;
+    out.push({
+      indicator: { id: 'PZ-mcp-malicious-package', type: 'skill', attack_family: 'osv-malicious', attack_family_display: 'Known malicious package (OSV.dev)', severity: 'critical', description: `An MCP server in this file would run it: ${pkg.line}.`, references: [], remediation: { what_to_do: ['Do not open this folder in an AI coding agent', 'If the server has already run, treat the machine as compromised and rotate credentials from a clean one'], commands: [] } },
+      artifact: { part: rel, path: path.join(root, rel), file: rel, line: null, evidence: null },
+    });
+  }
+  return out;
 }
 
 /** Only when asked for: it sends file contents to a model. */
@@ -370,7 +387,7 @@ function approvalCommand(fn) {
     try {
       await fn(...args);
     } catch (err) {
-      process.stderr.write(pc.red(`patient-zero: ${err.message}\n`));
+      process.stderr.write(pc.red(`patient-zero: ${printable(err.message)}\n`));
       process.exitCode = EXIT_ERROR;
     }
   };
@@ -378,13 +395,13 @@ function approvalCommand(fn) {
 
 async function runApprove(name, opts) {
   const { iocs } = await loadIocs({ offline: Boolean(opts.offline) });
-  const count = await approve(name, iocs, { home: realHome(), cwd: process.cwd(), print, review: (texts) => secondOpinion(texts, opts) });
+  const count = await approve(name, iocs, { home: realHome(), cwd: process.cwd(), print, review: (texts) => secondOpinion(texts, opts), online: !opts.offline });
   print(count > 0 ? pc.green('✅  Approved. You will be asked again if it changes.\n') : 'Nothing was approved.\n');
 }
 
 async function runRevoke(name) {
   const count = await revoke(name, { home: realHome() });
-  print(count > 0 ? pc.green(`✅  Approval removed for ${name}\n`) : `${name} was not approved.\n`);
+  print(count > 0 ? pc.green(`✅  Approval removed for ${clean(name)}. You will be asked the next time it is used.\n`) : `There was no saved approval for ${clean(name)}. Anything you allowed in the last day has been forgotten too, so you will be asked again.\n`);
 }
 
 async function runApprovals() {
@@ -395,8 +412,9 @@ async function runApprovals() {
 
 function runTrust(on) {
   return async (what) => {
-    const value = await setTrust(what, on, { home: realHome(), cwd: process.cwd() });
-    print(pc.green(`✅  ${value} is ${on ? 'trusted: still checked for threats, but you will not be asked about it' : 'no longer trusted'}\n`));
+    if (on) needPerson('trusting someone');
+    const { value, kind } = await setTrust(what, on, { home: realHome(), cwd: process.cwd() });
+    print(pc.green(`✅  The ${kind} ${value} is ${on ? 'trusted: still checked for threats, but you will not be asked about it' : 'no longer trusted'}\n`));
   };
 }
 
@@ -406,6 +424,7 @@ async function runInstallGuard(opts) {
   const where = { project: opts.project, managed: opts.managed };
   try {
     if (opts.remove) {
+      needPerson('removing the guard');
       const { removed, path: file } = await removeGuard(where);
       print(removed ? pc.green(`✅  Guard removed from ${file}\n`) : pc.dim(`No guard found in ${file}\n`));
       return;
@@ -418,7 +437,7 @@ async function runInstallGuard(opts) {
     const { action, path: file } = await installGuard({ ...where, guardPath: path.join(HERE, 'guard.js') });
     print(pc.green(`✅  Guard ${action} in ${file}\n`));
 
-    const { passed, review, failed } = await approveExisting(iocs, { home: realHome(), cwd: process.cwd() });
+    const { passed, review, failed } = await approveExisting(iocs, { home: realHome(), cwd: process.cwd(), online: true });
     if (passed.length > 0) print(`\nChecked and approved what you already have:\n  ${passed.map((n) => clean(n)).join(', ')}\n`);
     for (const r of review) print(pc.yellow(`\nLeft for you to decide: ${clean(r.name)}\n  ${r.reason}\n`));
     for (const f of failed) print(pc.red(`\nNot approved: ${clean(f.name)}\n${f.reason}\n`));
@@ -428,7 +447,7 @@ async function runInstallGuard(opts) {
     print(pc.dim('Before you uninstall patient-zero, run: patient-zero install-guard --remove\n'));
   } catch (err) {
     const hint = opts.managed && ['EACCES', 'EPERM'].includes(err.code) ? ' Run this from an administrator terminal.' : '';
-    process.stderr.write(pc.red(`patient-zero install-guard: ${err.message}${hint}\n`));
+    process.stderr.write(pc.red(`patient-zero install-guard: ${printable(err.message)}${hint}\n`));
     process.exitCode = EXIT_ERROR;
   }
 }
@@ -436,7 +455,7 @@ async function runInstallGuard(opts) {
 /** The installed Claude Code version, or null when it cannot be found. */
 async function claudeVersion() {
   try {
-    const { stdout } = await promisify(execFile)('claude', ['--version'], { timeout: 10_000 });
+    const { stdout } = await execProgram('claude', ['--version'], { timeout: 10_000 });
     return semver.coerce(stdout)?.version ?? null;
   } catch {
     return null;
@@ -474,7 +493,7 @@ async function runInstallHook(opts) {
     }
     process.exit(EXIT_CLEAN);
   } catch (err) {
-    process.stderr.write(pc.red(`patient-zero install-hook: ${err.message}\n`));
+    process.stderr.write(pc.red(`patient-zero install-hook: ${printable(err.message)}\n`));
     process.exit(EXIT_ERROR);
   }
 }

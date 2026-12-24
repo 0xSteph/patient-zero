@@ -1,12 +1,9 @@
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
 import { existsSync } from 'node:fs';
 import { copyFile, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { parsePackageLock, parsePnpmLock } from './lockfile-parsers.js';
-
-const execFileAsync = promisify(execFile);
+import { execProgram } from '../programs.js';
 
 /**
  * Detect which package manager to use for an install command.
@@ -32,10 +29,10 @@ export function detectPackageManager(cwd, options = {}) {
  * proposed install would produce, without touching the user's node_modules
  * and without ever executing postinstall scripts.
  *
- * @param {{ pm: 'npm'|'pnpm'|'yarn', pkgs: string[], cwd: string, execFn?: typeof execFileAsync }} args
+ * @param {{ pm: 'npm'|'pnpm'|'yarn', pkgs: string[], cwd: string, execFn?: typeof execProgram }} args
  * @returns {Promise<Array<{name: string, version: string, ecosystem: 'npm'}>>}
  */
-export async function resolveInstallTree({ pm, pkgs, cwd, execFn = execFileAsync }) {
+export async function resolveInstallTree({ pm, pkgs, cwd, execFn = execProgram }) {
   if (pm === 'npm') return resolveViaTempDir('npm', pkgs, cwd, execFn);
   if (pm === 'pnpm') return resolveViaTempDir('pnpm', pkgs, cwd, execFn);
   if (pm === 'yarn') {

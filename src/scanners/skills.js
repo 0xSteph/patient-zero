@@ -2,7 +2,8 @@ import { createHash } from 'node:crypto';
 import { readdir, readFile, realpath, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
-import { RULES, describeMatch } from '../skill-rules.js';
+import { archiveOrProgram, describeMatch, RULES, TEXT_NAME } from '../skill-rules.js';
+import { decodeBase64, decodeText, readings, withoutZeros } from '../text.js';
 
 const CODE = /\.(?:[cm]?[jt]sx?|py|sh|bash|zsh|ps1|psm1|bat|cmd|vbs|rb|pl|php|lua|json)$/i;
 const TEXT = /\.(?:md|mdx|mdc|txt)$/i;
@@ -115,7 +116,8 @@ async function discover(start, depth, dirs, agentFiles, errors) {
   await walk(start, 0);
 }
 
-function compile(iocs, strict, visit) {
+/** Turn the database into something a file can be matched against. */
+export function compile(iocs, strict, visit) {
   const hashes = new Map();
   const known = [];
   const rules = [];
@@ -176,7 +178,8 @@ async function scanSkillDir(dir, matcher, others = new Set()) {
   return { findings, errors, files };
 }
 
-async function scanFile(full, rel, { hashes, known, rules, visit }, { name, once = new Set(), text: forceText = false }) {
+async function scanFile(full, rel, matcher, { name, once = new Set(), text: forceText = false }) {
+  const { hashes, rules, visit } = matcher;
   const findings = [];
   const add = (indicator, extra) => findings.push({ indicator, artifact: { skill: name, path: full, file: rel, ...extra } });
 
@@ -202,48 +205,82 @@ async function scanFile(full, rel, { hashes, known, rules, visit }, { name, once
   const exact = hashes.get(sha256);
   if (exact) add(exact, { line: null, evidence: 'SHA-256 match' });
 
-  const isText = forceText || TEXT.test(rel);
-  // Scripts often have no extension; a shebang marks them.
-  const isCode = !isText && (CODE.test(rel) || raw.subarray(0, 2).toString('latin1') === '#!');
-  const text = COMPILED.test(rel) ? null : decode(raw);
   const ownCache = await isLocalPythonCache(full, raw);
   for (const { name: ruleName, rule, indicator } of rules) {
     if (rule.on !== 'bytes' || ownCache || (rule.once && once.has(ruleName))) continue;
     const hit = rule.find(rel, raw);
     if (!hit) continue;
     once.add(ruleName);
-    add(indicator, { line: null, evidence: describeMatch(rule, { index: 0, ...hit }, '').evidence });
+    add(indicator, { line: null, evidence: describeMatch(rule, { index: 0, ...hit }, { text: '' }).evidence });
   }
-  if (visit && !ownCache) visit({ full, rel, sha256, text, code: isCode });
-  if ((!isText && !isCode) || text === null) return { findings, errors: [] };
+  const { texts, code, matches, unreadable } = checkContents(raw, rel, matcher, forceText);
+  if (visit && !ownCache) visit({ full, rel, sha256, text: texts && withoutZeros(texts[0]), code });
+  for (const { indicator, ...where } of matches) add(indicator, where);
+  // Saying nothing here would let a file through because nobody could read it.
+  return { findings, errors: unreadable ? [`${full} should be text but could not be read as text`] : [] };
+}
 
-  const lower = text.toLowerCase();
+/**
+ * What the rules say about the contents of one file. Never touches the disk, so attacks can be tested
+ * without writing one to it.
+ */
+export function checkContents(raw, rel, { known, rules }, forceText = false) {
+  const isText = forceText || TEXT.test(rel);
+  // Scripts often have no extension; a shebang marks them.
+  const isCode = !isText && (CODE.test(rel) || raw.subarray(0, 2).toString('latin1') === '#!');
+  const texts = decode(raw, rel, isText || isCode);
+  const matches = [];
+  const relevant = isText || isCode;
+  if (!relevant || texts === null) return { texts, code: isCode, matches, unreadable: relevant };
+
+  const versions = readings(texts);
+  const firstHit = (among, find) => {
+    for (const reading of among) {
+      const hit = find(reading);
+      if (hit) return { hit, reading };
+    }
+    return null;
+  };
+  const report = (indicator, rule, found) => matches.push({ indicator, ...describeMatch(rule, found.hit, found.reading) });
+
   for (const { indicator, strings, patterns } of known) {
     // Literal markers count in code only: a write-up about the malware may name them too.
-    const at = isCode ? strings.map((s) => ({ index: lower.indexOf(s), 0: s })).find((m) => m.index !== -1) : null;
-    const hit = at ?? (isText ? patterns.map((re) => re.exec(text)).find(Boolean) : null);
-    if (hit) add(indicator, describeMatch({}, hit, text));
+    const literal = (reading) => {
+      reading.lower ??= reading.text.toLowerCase();
+      return strings.map((s) => ({ index: reading.lower.indexOf(s), 0: s })).find((m) => m.index !== -1);
+    };
+    const pattern = ({ text }) => patterns.map((re) => re.exec(text)).find(Boolean);
+    const found = (isCode && strings.length > 0 && firstHit(versions, literal)) || (isText && patterns.length > 0 && firstHit(versions, pattern));
+    if (found) report(indicator, {}, found);
   }
 
   // Third-party READMEs and changelogs are not instructions to the agent.
   const vendored = /(?:^|\/)node_modules\//.test(rel);
   const matched = new Set();
+  let decoded;
+  const hidden = () => (decoded ??= versions.filter((v) => v.breaks.length === 0).flatMap((v) => decodeBase64(v.text)));
   for (const { name: ruleName, rule, indicator } of rules) {
     const applies = (rule.on === 'code' && isCode) || (rule.on === 'text' && isText && !vendored) || (rule.on === 'any' && !vendored);
     if (!applies || matched.has(rule.unless)) continue;
-    const hit = rule.find(text, isCode);
-    if (!hit) continue;
+    const found = firstHit(rule.shell ? [...versions, ...hidden()] : versions, ({ text }) => rule.find(text, isCode));
+    if (!found) continue;
     matched.add(ruleName);
-    add(indicator, describeMatch(rule, hit, text));
+    report(indicator, rule, found);
   }
-  return { findings, errors: [] };
+  return { texts, code: isCode, matches, unreadable: false };
 }
 
-/** Text, or null when the bytes are not text whatever the file is called. */
-function decode(raw) {
-  // PowerShell scripts are often UTF-16, which would otherwise slip past every rule.
-  if (raw[0] === 0xff && raw[1] === 0xfe) return raw.subarray(2).toString('utf16le');
-  return raw.subarray(0, 8192).includes(0) || raw.subarray(0, 4).toString('latin1') === 'PK\x03\x04' ? null : raw.toString('utf8');
+/**
+ * The file as text, or null when it is not text. A zero byte alone does not make a file binary when its
+ * name or first line says text or code: one was once enough to switch off every rule.
+ */
+function decode(raw, rel, relevant) {
+  const zeros = raw.includes(0);
+  if (raw.subarray(0, 4).toString('latin1') === 'PK\x03\x04' || (zeros && archiveOrProgram(raw))) return null;
+  if (COMPILED.test(rel) && (zeros || !relevant)) return null;
+  const marked = raw[0] === 0xff && raw[1] === 0xfe;
+  if (!relevant && !TEXT_NAME.test(rel) && !marked && raw.subarray(0, 8192).includes(0)) return null;
+  return decodeText(raw);
 }
 
 /**

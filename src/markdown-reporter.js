@@ -1,3 +1,5 @@
+import { printable } from './reporter.js';
+
 /**
  * Render scan results as a Markdown report. Shape:
  *
@@ -108,7 +110,7 @@ export function renderMarkdown(args) {
     lines.push('');
   }
 
-  return lines.join('\n');
+  return lines.map(printable).join('\n');
 }
 
 function renderFindingMd(finding) {

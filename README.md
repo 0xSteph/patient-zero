@@ -12,6 +12,8 @@ npx patient-zero@latest
 
 No signup, no config, no telemetry.
 
+**Checking a repo you don't trust?** Run it from outside that repo, for example in your home folder: `npx patient-zero@latest check ./the-repo`. Inside it, npm follows the repo's own `.npmrc`, which can make it download something else under this name.
+
 ## Fake AI agent skills (December 2026)
 
 Thousands of fake skills on skills.sh tell Claude Code, Cursor and Codex to run a script that installs a Windows password stealer ([SafeDep's analysis](https://safedep.io/blog/malicious-agent-skills-skills-sh-infostealer)). The agent isn't hacked. It just follows the skill's instructions.
@@ -65,21 +67,25 @@ Before Claude Code loads a skill, runs one, installs one or calls an MCP server'
 | **Changed since you approved it** | You are asked again, and shown what is new |
 | **Approved and unchanged** | Nothing happens |
 
-If you type a new skill's command yourself, it is stopped once with the summary. Send it again to approve it.
+For an MCP server, "changed" covers how it starts, its environment settings, and the script it runs. If it comes from npm or PyPI, that package is looked up in the malware lists too.
+
+If you type a new skill's command yourself, it is stopped once with the summary. Send it again in the same session to approve it.
 
 ```sh
 patient-zero approvals              # what you have approved
 patient-zero approve <name>         # review something and approve it
 patient-zero revoke <name>          # take an approval back
-patient-zero trust <owner|folder>   # stop asking about a publisher, or a folder where you write skills
+patient-zero trust github:<owner>   # stop asking about a publisher
+patient-zero trust ./my-skills      # stop asking about a folder where you write skills
 ```
 
 Skills from your own claude.ai account and from Anthropic are trusted from the start. Trusted things are still checked for threats.
 
-**Three limits to know about:**
+**Four limits to know about:**
 
 - **A plugin or MCP server you install yourself can start before patient-zero sees it**, because Claude Code has no event for that. Run `check` first. You are told about unapproved ones when a session starts.
-- **A project can switch off all hooks in its own settings**, this guard included. `check` reports that setting. To make it impossible, run `patient-zero install-guard --managed` as administrator.
+- **A project can switch off all hooks in its own settings**, this guard included. `check` reports that setting. To prevent that, run `patient-zero install-guard --managed` as administrator.
+- **A plugin can contain a "mod"**, code that runs inside Claude Code and can overrule this guard. A skill you install can bring one. This version does not point them out yet, so look for `modules` in `hooks/hooks.json` yourself. The next version will.
 - **Without anyone to ask**, such as in `claude -p` scripts, anything you have not approved is refused.
 
 Needs Claude Code 2.1.332 or later. Before you uninstall patient-zero, run `patient-zero install-guard --remove`, or Claude Code will block actions because the check is missing.
@@ -99,7 +105,7 @@ For packages from a GitHub repository (`github:owner/repo`), the install scripts
 ## In CI
 
 ```yaml
-- uses: 0xSteph/patient-zero@v0.4.0
+- uses: 0xSteph/patient-zero@v0.4.1
   with:
     fail-on: medium   # critical | high | medium | low | info
 
@@ -129,7 +135,7 @@ Package versions are checked against two sources:
 
 ### What leaves your machine
 
-Package names and versions from your lockfiles go to `api.osv.dev`. If you have private package names you don't want to send, use `--offline`: only named attacks are checked then. The threat list is downloaded from this repo. When you check something from GitHub, or the guard sees one being installed, GitHub is asked how old the repository and its account are. Nothing else is sent.
+Package names and versions from your lockfiles go to `api.osv.dev`. If you have private package names you don't want to send, use `--offline`: only named attacks are checked then. The threat list is downloaded from this repo. When you check something from GitHub, or the guard sees one being installed, GitHub is asked how old the repository and its account are. For an MCP server that runs an npm or PyPI package, the package's name goes to OSV.dev and to that registry. Nothing else is sent.
 
 With `--ai`, the contents of the files being checked go to Anthropic through your own Claude Code login, and count towards your plan. Files that usually hold secrets, such as `.env` and private keys, are left out. With `--ai-command`, they go to the program you name instead.
 

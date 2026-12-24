@@ -60,12 +60,15 @@ async function updatePending(home, change) {
   return result;
 }
 
-/** True the second time the same person types the same unchanged skill within ten minutes. */
-export function typedAgain(home, key, print) {
+/**
+ * True the second time the same unchanged skill is typed within ten minutes, in the same session. A
+ * script that starts Claude twice is not a person answering.
+ */
+export function typedAgain(home, key, print, session) {
   return updatePending(home, (doc, at) => {
-    const again = doc.typed[key]?.print === print;
+    const again = doc.typed[key]?.print === print && doc.typed[key].session === session;
     if (again) delete doc.typed[key];
-    else doc.typed[key] = { print, at };
+    else doc.typed[key] = { print, session, at };
     return again;
   });
 }
@@ -95,6 +98,9 @@ export async function approvedAtInstall(home, print) {
 
 /** Someone who was allowed to install from a trusted source does not need to be asked again. */
 export const allowPrints = (home, prints) => updatePending(home, (doc, at) => void prints.forEach((p) => (doc.installed[p] = { at })));
+
+/** After a revoke, nothing that was allowed earlier today may bring the approval back. */
+export const forgetRecent = (home) => updatePending(home, (doc) => void Object.assign(doc, { typed: {}, asked: {}, installed: {} }));
 
 // ---------- files ----------
 

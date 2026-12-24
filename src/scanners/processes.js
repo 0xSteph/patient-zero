@@ -1,8 +1,7 @@
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
 import { platform } from 'node:os';
+import path from 'node:path';
+import { execProgram } from '../programs.js';
 
-const execFileAsync = promisify(execFile);
 const INTERPRETERS = /^(?:ba|z|da|k)?sh$|^(?:node|bun|deno|python[\d.]*|osascript)$/;
 const LINUX_COMM_MAX = 15; // the kernel truncates process names to this many characters
 
@@ -61,7 +60,7 @@ const basename = (p) => p.replace(/\\/g, '/').split('/').pop().toLowerCase();
 async function listProcesses(plat) {
   const opts = { maxBuffer: 32 * 1024 * 1024 };
   if (plat === 'win32') {
-    const { stdout } = await execFileAsync('tasklist', ['/FO', 'CSV', '/NH'], opts);
+    const { stdout } = await execProgram(path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'tasklist.exe'), ['/FO', 'CSV', '/NH'], opts);
     return stdout
       .split('\n')
       .map((l) => l.split(',')[0]?.replace(/^"|"$/g, '').trim())
@@ -69,7 +68,7 @@ async function listProcesses(plat) {
   }
   const [comm, args] = await Promise.all(
     ['comm', 'args'].map(async (field) => {
-      const { stdout } = await execFileAsync('ps', ['-A', '-ww', '-o', `pid=,${field}=`], opts);
+      const { stdout } = await execProgram('ps', ['-A', '-ww', '-o', `pid=,${field}=`], opts);
       return new Map([...stdout.matchAll(/^\s*(\d+)\s+(.*)$/gm)].map((m) => [m[1], m[2].trim()]));
     }),
   );
