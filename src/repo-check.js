@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { addCommand, addFile, DOWNLOAD_AND_RUN, emptyCapabilities } from './capabilities.js';
 import { collect } from './components.js';
@@ -10,13 +11,15 @@ import { clean } from './text.js';
  * hooks, MCP servers, settings and instruction files. Nothing from it is run.
  *
  * @param {Object} iocs
- * @param {string} root
+ * @param {string} folder
  * @param {{ depth?: number, strict?: boolean, installScripts?: boolean }} [options]
  * @returns {Promise<{ findings: Array, errors: string[], scanned: Object, capabilities: Object,
- *   files: Map<string, string>, skillDirs: string[], mcp: Array, autoruns: Array }>}
- *   `files` maps each file's full path to its SHA-256.
+ *   root: string, files: Map<string, string>, skillDirs: string[], mcp: Array, autoruns: Array }>}
+ *   `files` maps each file's full path to its SHA-256. All paths are real ones, below the returned `root`.
  */
-export async function checkTree(iocs, root, { depth = 12, strict = false, installScripts = false } = {}) {
+export async function checkTree(iocs, folder, { depth = 12, strict = false, installScripts = false } = {}) {
+  // The scanner reports real paths. Compare against anything else and every file seems to be outside.
+  const root = await realpath(folder);
   const capabilities = emptyCapabilities();
   const files = new Map();
   const visit = ({ full, sha256, text, code }) => {
@@ -55,6 +58,7 @@ export async function checkTree(iocs, root, { depth = 12, strict = false, instal
       agent_parts_found: skills.scanned.agent_files_found + parts.instructions.length + parts.autoruns.length + parts.mcp.length + parts.settings.length,
     },
     capabilities,
+    root,
     files,
     skillDirs: skills.dirs,
     mcp: parts.mcp,

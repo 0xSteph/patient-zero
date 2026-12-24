@@ -1,3 +1,4 @@
+import { realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { keyFor, loadApprovals, updateApprovals } from './approvals.js';
@@ -28,7 +29,7 @@ async function pluginEntry(plugin, iocs) {
   const result = await checkTree(iocs, plugin.path);
   const target = { kind: 'plugin', path: plugin.path };
   const key = keyFor('plugin', plugin.path);
-  const records = { [key]: { ...record({ ...result, relFiles: filesUnder(result.files, plugin.path) }, target), name: clean(plugin.name) } };
+  const records = { [key]: { ...record({ ...result, relFiles: filesUnder(result.files, result.root) }, target), name: clean(plugin.name) } };
   for (const dir of result.skillDirs) records[keyFor('skill', dir)] = record({ relFiles: filesUnder(result.files, dir), capabilities: result.capabilities }, { path: dir });
   for (const s of result.mcp) Object.assign(records, serverRecord('plugin', `plugin:${plugin.name}:${s.name}`, [s], ''));
   return { label: `plugin ${plugin.path}`, key, records, lines: describe(result.capabilities), blocked: malicious(result, clean(plugin.name))?.reason ?? null };
@@ -84,7 +85,7 @@ export async function revoke(name, { home }) {
 
 /** Trust a GitHub owner, or a folder such as one where you write your own skills. */
 export async function setTrust(what, on, { home, cwd }) {
-  const value = /^[\w.-]+$/.test(what) && what !== '.' && what !== '..' ? what : path.resolve(cwd, what);
+  const value = /^[\w.-]+$/.test(what) && what !== '.' && what !== '..' ? what : await realpath(path.resolve(cwd, what)).catch(() => path.resolve(cwd, what));
   await updateApprovals(home, (doc) => void (doc.trusted = on ? [...new Set([...doc.trusted, value])] : doc.trusted.filter((t) => t !== value)));
   return value;
 }

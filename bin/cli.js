@@ -322,7 +322,7 @@ async function runCheck(source, opts) {
     // Report paths inside the source, not the temporary download folder.
     const findings = result.findings.map((f) => ({
       ...f,
-      artifact: { ...f.artifact, path: path.relative(fetched.dir, f.artifact.path) || f.artifact.file },
+      artifact: { ...f.artifact, path: path.relative(result.root, f.artifact.path) || f.artifact.file },
     }));
     const report = { iocs, findings, scanned: result.scanned, errors: result.errors, capabilities: result.capabilities, sourceAge: age, skipped: [], durationMs: Date.now() - start, iocSource, iocAgeMs };
     if (opts.json) {

@@ -1,4 +1,4 @@
-import { readdir, readFile, stat } from 'node:fs/promises';
+import { readdir, readFile, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { allowPrints, approvedAtInstall, compareFiles, keyFor, loadApprovals, recordAnswer, rememberQuestion, typedAgain, updateApprovals } from './approvals.js';
 import { addCommand, describe, DOWNLOAD_AND_RUN, emptyCapabilities, newAbilities } from './capabilities.js';
@@ -98,11 +98,14 @@ async function skillByName(name, ctx) {
 }
 
 /** Look at one skill or command that is already on this machine. */
-async function checkInstalled(target, ctx) {
+async function checkInstalled(found, ctx) {
+  const target = { ...found, path: await real(found.path) };
   const result = await inspect(target, ctx.iocs);
   const label = `${target.kind} "${clean(path.basename(target.path, '.md'))}"`;
   const bad = malicious(result, label);
   if (bad) return bad;
+  // An empty list would match itself for ever, whatever changes later.
+  if (Object.keys(result.relFiles).length === 0) return block(`patient-zero could not read the files of the ${label}, so it was stopped. Tell the user.`);
 
   const { approved, trusted } = await loadApprovals(ctx.home);
   if (await isTrusted(target.path, trusted, ctx.home)) return ALLOW;
@@ -136,7 +139,7 @@ export async function inspect(target, iocs) {
   const root = target.kind === 'command' ? path.dirname(target.path) : target.path;
   if (target.kind !== 'command') {
     const result = await checkTree(iocs, root);
-    return { ...result, relFiles: filesUnder(result.files, root) };
+    return { ...result, relFiles: filesUnder(result.files, result.root) };
   }
   const { inspectFile } = await import('./inspect-file.js');
   return inspectFile(iocs, target.path);
@@ -145,10 +148,10 @@ export async function inspect(target, iocs) {
 export const record = (result, target, source) => ({ name: clean(path.basename(target.path, '.md')), files: result.relFiles, capabilities: result.capabilities, at: now(), ...(source ? { source } : {}) });
 
 /** Synced from the user's own account, from a trusted publisher's marketplace, or inside a trusted folder. */
-export async function isTrusted(dir, trusted, home) {
-  const synced = [path.join(home, '.claude/skills/synced'), path.join(home, '.claude/plugins/synced')];
-  if (trusted.includes('claude.ai') && synced.some((s) => inside(dir, s))) return true;
-  if (trusted.some((t) => path.isAbsolute(t) && inside(dir, t))) return true;
+export async function isTrusted(location, trusted, home) {
+  const dir = await real(location);
+  const synced = trusted.includes('claude.ai') ? [path.join(home, '.claude/skills/synced'), path.join(home, '.claude/plugins/synced')] : [];
+  for (const folder of [...synced, ...trusted.filter((t) => path.isAbsolute(t))]) if (inside(dir, await real(folder))) return true;
   const owner = await marketplaceOwner(dir, home);
   return owner !== null && trusted.some((t) => t.toLowerCase() === owner.toLowerCase());
 }
@@ -334,7 +337,7 @@ export async function installedPlugins(home) {
     const manifest = path.join(dir, '.claude-plugin/plugin.json');
     if (await stat(manifest).then((s) => s.isFile(), () => false)) {
       const doc = await readFile(manifest, 'utf8').then(parseJsonc, () => ({}));
-      out.push({ name: String(doc?.name ?? path.basename(dir)), path: dir });
+      out.push({ name: String(doc?.name ?? path.basename(dir)), path: await real(dir) });
       return;
     }
     if (level >= 5) return;
@@ -401,6 +404,9 @@ async function each(items, fn) {
   for (const item of items) out.push(await fn(item));
   return out;
 }
+
+/** Where a path really leads. Installers link skills between agents, and one folder must have one name. */
+const real = (p) => realpath(p).catch(() => path.resolve(p));
 
 const names = (files) => files.slice(0, 4).map((f) => clean(f, 60)).join(', ') + (files.length > 4 ? ` and ${files.length - 4} more` : '');
 const indent = (lines) => lines.map((l) => `  ${l}`);

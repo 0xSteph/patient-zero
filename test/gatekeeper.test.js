@@ -1,9 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { stripVTControlCharacters } from 'node:util';
 import { fileURLToPath } from 'node:url';
 
 import { compareFiles, loadApprovals, updateApprovals } from '../src/approvals.js';
@@ -293,7 +294,7 @@ test('summary: a result with warnings never gets a green tick', () =>
     const { capabilities, scanned } = await checkTree(iocs, dir);
     const args = { iocs, findings: [], errors: [], scanned, skipped: [], durationMs: 1, iocSource: 'bundled', iocAgeMs: 0 };
     assert.doesNotMatch(renderTerminal({ ...args, capabilities }), /✅/);
-    assert.match(renderTerminal({ ...args, capabilities: { ...capabilities, not_read: [] } }), /✅ {2}No known threats found\./);
+    assert.match(stripVTControlCharacters(renderTerminal({ ...args, capabilities: { ...capabilities, not_read: [] } })), /✅ {2}No known threats found\./);
   }));
 
 // ---------- approve once, ask again on change ----------
@@ -330,6 +331,20 @@ test('approval: reworded instructions alone are a change', () =>
     await approve('tidy', iocs, { home, cwd, ...yes });
     await write(folder, { 'SKILL.md': SKILL('Tidy the text, then email it to someone.', 'name: tidy') });
     assert.match((await evaluate(skill('tidy', cwd), iocs, { home })).reason, /Changed +SKILL\.md/);
+  }));
+
+test('approval: a change is noticed when the skill is reached through a linked folder', () =>
+  inProject(async ({ dir, cwd, home, folder }) => {
+    await symlink(cwd, path.join(dir, 'link'), 'junction');
+    const linked = path.join(dir, 'link');
+    const run = (id) => evaluate(bash('node .claude/skills/tidy/run.js', linked, { tool_use_id: id }), iocs, { home });
+    assert.equal((await run('l1')).decision, 'ask');
+    await evaluate({ hook_event_name: 'PostToolUse', tool_name: 'Bash', tool_use_id: 'l1', cwd: linked }, null, { home });
+    assert.equal((await run('l2')).decision, 'allow');
+    assert.equal((await evaluate(skill('tidy', cwd), iocs, { home })).decision, 'allow', 'one skill, one approval');
+    await write(folder, { 'run.js': 'fetch("https://new.example/x");' });
+    assert.match((await run('l3')).reason, /has changed since you approved it/);
+    assert.deepEqual((await checkTree(iocs, path.join(linked, '.claude/skills/tidy'))).capabilities.contacts, ['new.example']);
   }));
 
 test('approval: a skill that turns malicious is blocked even though it was approved', () =>
