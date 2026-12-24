@@ -243,6 +243,7 @@ function run({ file, args, options }, input, extra, signal) {
 
 /** Windows stops only the shell when asked to, and the program it started would go on using the plan. */
 function stopAll(child) {
+  if (child.exitCode !== null) return; // its number may belong to another program by now
   if (process.platform !== 'win32') return void child.kill();
   const taskkill = path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'taskkill.exe');
   spawn(taskkill, ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true }).on('error', () => child.kill());
