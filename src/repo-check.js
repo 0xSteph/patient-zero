@@ -15,17 +15,20 @@ import { clean } from './text.js';
  * @param {{ depth?: number, strict?: boolean, installScripts?: boolean }} [options]
  * @returns {Promise<{ findings: Array, errors: string[], scanned: Object, capabilities: Object,
  *   root: string, files: Map<string, string>, skillDirs: string[], mcp: Array, autoruns: Array }>}
- *   `files` maps each file's full path to its SHA-256. All paths are real ones, below the returned `root`.
+ *   `files` maps each file's full path to its SHA-256, `texts` its relative path to its contents. All paths are real ones, below the returned `root`.
  */
 export async function checkTree(iocs, folder, { depth = 12, strict = false, installScripts = false } = {}) {
   // The scanner reports real paths. Compare against anything else and every file seems to be outside.
   const root = await realpath(folder);
   const capabilities = emptyCapabilities();
   const files = new Map();
+  const texts = new Map();
   const visit = ({ full, sha256, text, code }) => {
     if (files.has(full)) return;
     files.set(full, sha256);
-    addFile(capabilities, { rel: path.relative(root, full).split(path.sep).join('/'), text, code });
+    const rel = path.relative(root, full).split(path.sep).join('/');
+    if (text !== null) texts.set(rel, text);
+    addFile(capabilities, { rel, text, code });
   };
   const skills = await scan(iocs, { root, home: null, depth, strict, visit });
   const parts = await collect(root, { depth, installScripts });
@@ -60,6 +63,7 @@ export async function checkTree(iocs, folder, { depth = 12, strict = false, inst
     capabilities,
     root,
     files,
+    texts,
     skillDirs: skills.dirs,
     mcp: parts.mcp,
     autoruns: parts.autoruns,

@@ -92,6 +92,13 @@ export function renderTerminal(args) {
     lines.push('');
   }
 
+  if (args.ai) {
+    lines.push(pc.bold('AI second opinion'));
+    lines.push(pc.dim('─────────────────'));
+    for (const line of describeAi(args.ai)) lines.push(`  ${line}`);
+    lines.push('');
+  }
+
   // Summary line
   lines.push(pc.dim(renderScanLine(scanned, skipped)));
   lines.push(pc.dim(renderMetaLine(iocs, durationMs, iocSource, iocAgeMs)));
@@ -104,6 +111,16 @@ export function renderTerminal(args) {
 
   lines.push('');
   return lines.join('\n');
+}
+
+/** What the AI did, worded so that silence is never taken for approval. */
+export function describeAi({ findings, sent, total, held, error }) {
+  if (error) return [`No opinion: ${error}. This is not a pass.`];
+  const kept = held.length > 0 ? ` ${held.length} that could hold secrets ${held.length === 1 ? 'was' : 'were'} not sent.` : '';
+  return [
+    findings.length > 0 ? `It raised ${findings.length} concern${findings.length === 1 ? '' : 's'}, listed above. It can be wrong.` : 'It raised no concerns. That does not mean this is safe.',
+    `It read ${sent} of ${total} files.${kept}${sent + held.length < total ? ' The rest were over the size limit.' : ''}`,
+  ];
 }
 
 function renderFinding(finding, repeated) {
@@ -150,7 +167,7 @@ function renderArtifact(finding) {
     case 'mcp':
       return `${pc.bold('MCP server:')} ${art.server} in ${art.config}${art.url ? ` (url: ${art.url})` : ''}`;
     case 'skill':
-      return `${art.part ? pc.bold('File:') : `${pc.bold('Skill:')} ${art.skill}`} · ${printable(art.path)}${art.line ? `:${art.line}` : ''}${art.evidence ? `\n     ${pc.bold('Matched:')} ${art.evidence}` : ''}`;
+      return `${art.part ? pc.bold('File:') : `${pc.bold('Skill:')} ${art.skill} ·`} ${printable(art.path)}${art.line ? `:${art.line}` : ''}${art.evidence ? `\n     ${pc.bold('Matched:')} ${art.evidence}` : ''}`;
     default:
       return JSON.stringify(art);
   }
@@ -235,6 +252,7 @@ export function renderJson(args) {
       skipped: args.skipped,
       errors: args.errors,
       ...(args.capabilities ? { capabilities: args.capabilities } : {}),
+      ...(args.ai ? { ai: { read: args.ai.sent, total: args.ai.total, held_back: args.ai.held.length, error: args.ai.error ?? null, concerns: args.ai.findings.length } } : {}),
       ...(args.sourceAge ? { source_age: args.sourceAge } : {}),
       findings: args.findings.map((f) => ({
         id: f.indicator.id,
