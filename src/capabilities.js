@@ -44,7 +44,7 @@ export const DOWNLOAD_AND_RUN = {
 };
 
 export function emptyCapabilities() {
-  return { mods: [], scripts: {}, starts: [], reads: [], contacts: [], runs_downloads: false, redirects_packages: [], installs_packages: false, preapproved: [], not_read: [] };
+  return { mods: [], scripts: {}, starts: [], reads: [], contacts: [], runs_downloads: false, redirects_packages: [], installs_packages: false, preapproved: [], not_read: [], not_opened: [] };
 }
 
 /**
@@ -101,6 +101,7 @@ export function warnings(cap) {
   if (cap.reads.length > 0 && (cap.contacts.length > 0 || cap.runs_downloads)) out.push('It can read credentials and also reach the internet.');
   if (cap.runs_downloads) out.push('It downloads code and runs it straight away.');
   if (cap.redirects_packages.length > 0) out.push('It changes where your packages are downloaded from.');
+  if (cap.not_read.some((f) => /(?:^|\/)SKILL\.md \(/i.test(f))) out.push('Its main instructions were not read, so nothing here says what it tells the agent to do.');
   if (cap.not_read.some((f) => /\.(?:pyc|exe|dll|so|dylib|node|wasm|scr|msi|jar)$/i.test(f))) out.push('It contains compiled code that cannot be read.');
   return out;
 }
@@ -121,6 +122,7 @@ export function describe(cap) {
     ['Redirects', cap.redirects_packages.length > 0 && `package downloads to ${list(cap.redirects_packages)}`],
     ['Pre-approved', cap.preapproved.length > 0 && list(cap.preapproved)],
     ['Not read', cap.not_read.length > 0 && `${cap.not_read.length} file${cap.not_read.length === 1 ? '' : 's'} (${list(cap.not_read, 3)})`],
+    ['Not opened', cap.not_opened?.length > 0 && list(cap.not_opened)],
   ].filter(([, v]) => v);
   if (rows.length === 0) rows.push(['Contains', 'instructions only']);
   return [...rows.map(([k, v]) => `${k.padEnd(13)}${v}`), ...warnings(cap).map((w) => `Warning: ${w}`)];

@@ -2,14 +2,28 @@ import { createHash } from 'node:crypto';
 import { readdir, readFile, realpath, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
+import { namesRun } from '../follow.js';
+import { follow, isLink, leftOut, markLink, onDisk, relativeTo, within } from '../paths.js';
 import { archiveOrProgram, describeMatch, RULES, TEXT_NAME } from '../skill-rules.js';
 import { decodeBase64, decodeText, readings, withoutZeros } from '../text.js';
 
 const CODE = /\.(?:[cm]?[jt]sx?|py|sh|bash|zsh|ps1|psm1|bat|cmd|vbs|rb|pl|php|lua|json)$/i;
 const TEXT = /\.(?:md|mdx|mdc|txt)$/i;
-const AGENT_FILES = new Set(['CLAUDE.md', 'CLAUDE.local.md', 'AGENTS.md', 'AGENTS.override.md', 'GEMINI.md', '.cursorrules', '.windsurfrules', '.clinerules']);
+/** Prose can be in these as well, but so can data. They are judged as text, and one that cannot be read is no error. */
+const SOFT_TEXT = /\.(?:markdown|rst|adoc|ya?ml|html?)$/i;
+// Letter case is ignored because Windows and macOS ignore it.
+const AGENT_FILE = /(?:^|\/)(?:CLAUDE(?:\.local)?\.md|AGENTS(?:\.override)?\.md|GEMINI\.md|\.cursorrules|\.windsurfrules|\.clinerules)$/i;
 const COMPILED = /\.(?:py[co]|exe|dll|so|dylib|node|wasm|class|jar|zip|gz|tgz|7z|rar|docx|xlsx|pptx|pdf)$/i;
-const SKIP_DIRS = new Set(['.git', '.svn', '.hg', '.venv', 'venv', '__pycache__', '.tox', '.next', '.nuxt', '.turbo']);
+/** Folders that agents look for, and that may be a link to where the skills really are. */
+const SKILL_HOME = /^(?:skills|\.(?:claude|agents|codex|cursor|gemini))$/i;
+/**
+ * What git keeps in its own folder and changes with every command. Everything else in there was put
+ * there by somebody, as a folder named .git is a good place to hide a script.
+ */
+const GITS_OWN = /^(?:[A-Z_]+|config(?:\.worktree)?|description|index|packed-refs|shallow|commondir|gitdir|[\w.-]+\.(?:lock|pid|log|cache|ipc|autostash)|objects\/(?:[0-9a-f]{2}|pack|info)\/.+|(?:refs|logs|info|branches|lfs|modules|worktrees|sequencer|rebase-\w+|rr-cache|fsmonitor--daemon)\/.+|hooks\/[\w.-]+\.sample)$/;
+/** A folder is worth opening when something in it could be somebody else's. */
+const GITS_FOLDERS = /^(?:objects\/(?:[0-9a-f]{2}|pack|info)|refs|logs|info|branches|lfs|modules|worktrees|sequencer|rebase-\w+|rr-cache|fsmonitor--daemon)$/;
+const GIT_PATH = /\.git[\\/]([\w./\\-]{1,300})/g;
 const MAX_FILES = 20_000;
 const MAX_TEXT_BYTES = 4 * 1024 * 1024;
 const MAX_HASH_BYTES = 64 * 1024 * 1024;
@@ -18,45 +32,57 @@ const MAX_HASH_BYTES = 64 * 1024 * 1024;
  * Scan installed AI agent skills. Reads files; never runs them.
  *
  * @param {Object} iocs
- * @param {{ root?: string, home?: string|null, depth?: number, strict?: boolean }} [options]
+ * @param {{ root?: string, home?: string|null, depth?: number, strict?: boolean, also?: string[], visit?: Function }} [options]
  *   `home: null` limits the scan to `root`. `strict` is for a skill that has not been
  *   installed yet, where a shipped node_modules cannot be the result of a local npm install.
+ *   `also` are more folders below `root` that hold skills.
  *   `visit` is called with every file read, as { full, rel, sha256, text, code }. `text` is null
- *   for files whose contents could not be read, such as archives and compiled code.
+ *   for files whose contents could not be read, such as archives and compiled code. `again` marks a file that
+ *   turned out to be code, and `link` one behind a link that was not followed, of which only the hash is known.
+ * @returns `unread` has the links that were not followed, as { path, why }
  */
 export async function scan(iocs, options = {}) {
   const home = options.home === undefined ? homedir() : options.home;
   const errors = [];
+  const unread = [];
   const dirs = new Set();
-  const agentFiles = new Set();
+  const agentFiles = new Map();
   const depth = options.depth ?? 5;
-  if (home) for (const dir of await userSkillRoots(home)) await discover(dir, /[\\/]plugins[\\/][^\\/]+$/.test(dir) ? 8 : 4, dirs, null, errors);
-  if (options.root) await discover(path.resolve(options.root), depth, dirs, agentFiles, errors);
+  const root = options.root && (await realpath(options.root).catch(() => path.resolve(options.root)));
+  if (home) for (const dir of await userSkillRoots(home)) await discover(dir, /[\\/]plugins[\\/][^\\/]+$/.test(dir) ? 8 : 4, { dirs, errors, unread });
+  if (root) for (const rel of new Set(['', ...(options.also ?? [])])) await discover(onDisk(root, rel), rel ? 3 : depth, { dirs, errors, unread, root, agentFiles, named: rel !== '' });
 
   const matcher = compile(iocs, options.strict, options.visit);
   const findings = [];
   let filesChecked = 0;
   for (const dir of [...dirs].sort()) {
-    const result = await scanSkillDir(dir, matcher, dirs);
+    // In a project, a skill can share files with the rest of it. On its own it has nothing else to share.
+    const result = await scanSkillDir(dir, matcher, dirs, root && within(root, dir) ? root : dir);
     findings.push(...result.findings);
     errors.push(...result.errors);
+    unread.push(...result.unread);
     filesChecked += result.files;
   }
-  for (const file of agentFiles) {
+  for (const [file, read] of agentFiles) {
     if ([...dirs].some((d) => file.startsWith(d + path.sep))) continue; // already covered
-    const result = await scanFile(file, path.basename(file), matcher, { name: path.basename(file), text: true });
+    // CLAUDE.md is often a link to AGENTS.md. One text, one report.
+    if (read !== file && agentFiles.get(read) === read) continue;
+    const result = await scanFile(file, path.basename(file), matcher, { name: path.basename(file), text: true, read });
     findings.push(...result.findings);
     errors.push(...result.errors);
     filesChecked += 1;
   }
-  return { findings, scanned: { skills_found: dirs.size, skill_files_checked: filesChecked, agent_files_found: agentFiles.size }, errors, dirs: [...dirs] };
+  return { findings, scanned: { skills_found: dirs.size, skill_files_checked: filesChecked, agent_files_found: agentFiles.size }, errors, unread, dirs: [...dirs] };
 }
 
-/** Scan single files that belong to a repo or plugin but not to a skill: commands, agents, hook scripts. */
-export async function scanFiles(iocs, root, rels, { strict, visit } = {}) {
-  const matcher = compile(iocs, strict, visit);
+/**
+ * Scan single files that belong to a repo or plugin but not to a skill: commands, agents, hook scripts.
+ * `text` and `code` say what the files are for, whatever their names say. `rules` limits which ones apply.
+ */
+export async function scanFiles(iocs, root, rels, { strict, visit, text = false, code = false, rules } = {}) {
+  const matcher = compile(iocs, strict, visit, rules);
   const results = [];
-  for (const rel of rels) results.push(await scanFile(path.join(root, rel), rel, matcher, { name: rel, text: TEXT.test(rel) }));
+  for (const rel of rels) results.push(await scanFile(path.join(root, rel), rel, matcher, { name: rel, text: text || TEXT.test(rel), code: code && !TEXT.test(rel), read: onDisk(root, rel) }));
   return { findings: results.flatMap((r) => r.findings), errors: results.flatMap((r) => r.errors) };
 }
 
@@ -87,9 +113,19 @@ async function listDirs(dir) {
   return entries.filter((e) => e.isDirectory() || e.isSymbolicLink()).map((e) => e.name);
 }
 
-/** Find directories holding a SKILL.md. Installers symlink skills between agents, so follow links once. */
-async function discover(start, depth, dirs, agentFiles, errors) {
+/**
+ * Find directories holding a SKILL.md. Installers link skills between agents, so links in a skills folder
+ * are followed: anywhere for the user's own skills, and only inside `root` for somebody else's project.
+ * `named` means a manifest says that `start` holds skills.
+ */
+async function discover(start, depth, { dirs, errors, unread, root, agentFiles, named = false }) {
   const seen = new Set();
+  /** Where a link leads, when it may be followed. */
+  async function inside(full) {
+    const found = await follow(root, relativeTo(root, full));
+    if (found.why) unread.push({ path: full, why: found.why });
+    return found.why ? null : found;
+  }
   async function walk(dir, level) {
     let real;
     let entries;
@@ -106,18 +142,28 @@ async function discover(start, depth, dirs, agentFiles, errors) {
       dirs.add(real);
       if (!agentFiles) return;
     }
+    const among = (named && level === 0) || [dir, real].some((d) => path.basename(d).toLowerCase() === 'skills');
     for (const e of entries) {
-      if (agentFiles && AGENT_FILES.has(e.name) && e.isFile()) agentFiles.add(path.join(real, e.name));
-      if (level >= depth || SKIP_DIRS.has(e.name) || e.name === 'node_modules') continue;
-      // Links are only followed inside a skills folder, so a project link cannot lead the scan elsewhere.
-      if (e.isDirectory() || (e.isSymbolicLink() && path.basename(real) === 'skills')) await walk(path.join(real, e.name), level + 1);
+      const full = path.join(real, e.name);
+      const link = root ? isLink(root, relativeTo(root, full), e) : e.isSymbolicLink();
+      if (agentFiles && AGENT_FILE.test(e.name)) {
+        const found = link ? await inside(full) : { target: full, info: e };
+        if (found?.info.isFile()) agentFiles.set(full, found.target);
+        if (link || e.isFile()) continue;
+      }
+      if (level >= depth) continue;
+      if (link) {
+        if (!among && !(root && SKILL_HOME.test(e.name))) continue;
+        const found = root ? await inside(full) : { target: full };
+        if (found) await walk(found.target, level + 1);
+      } else if (e.isDirectory() && !(await leftOut(among ? `skills/${e.name}` : e.name, full))) await walk(full, level + 1);
     }
   }
   await walk(start, 0);
 }
 
 /** Turn the database into something a file can be matched against. */
-export function compile(iocs, strict, visit) {
+export function compile(iocs, strict, visit, only) {
   const hashes = new Map();
   const known = [];
   const rules = [];
@@ -131,107 +177,171 @@ export function compile(iocs, strict, visit) {
       });
     }
     const rule = RULES[indicator.rule];
-    if (rule) {
+    if (rule && (!only || only.has(indicator.rule))) {
       const raise = strict && indicator.rule === 'bundled-deps';
       rules.push({ name: indicator.rule, rule, indicator: raise ? { ...indicator, severity: 'medium' } : indicator });
     }
   }
-  return { hashes, known, rules, visit };
+  return { hashes, known: only ? [] : known, rules, visit, strict };
 }
 
-async function scanSkillDir(dir, matcher, others = new Set()) {
+/** @param {string} root the real path of the folder being checked: `dir`, or one around it */
+async function scanSkillDir(dir, matcher, others = new Set(), root = dir) {
   const name = path.basename(dir);
+  const top = relativeTo(root, dir);
+  const inSkill = (rel) => (top ? rel.slice(top.length + 1) : rel);
   const findings = [];
   const errors = [];
-  let files = 0;
+  const unread = [];
   const once = new Set();
+  const seen = new Map();
+  const run = new Set();
+  const gits = new Set();
 
-  const queue = [dir];
+  const check = async (rel, options) => {
+    const result = await scanFile(path.join(root, rel), inSkill(rel), matcher, { name, once, read: onDisk(root, rel), ...options });
+    findings.push(...result.findings);
+    errors.push(...result.errors);
+    seen.set(rel, result.code);
+    for (const word of namesRun(result.text)) run.add(path.posix.basename(word));
+    // Hidden among git's own files, which are left out below. A skill that names one of them brings it back.
+    for (const [, inner] of result.text.matchAll(GIT_PATH)) if (gits.size < 1000) gits.add(inner.replace(/\\/g, '/').replace(/[.\/]+$/, ''));
+  };
+  const passBy = async (rel, found) => {
+    unread.push({ path: path.join(root, rel), why: found.why });
+    if (matcher.visit) for (const [mark, sha256] of await markLink(root, rel, found)) matcher.visit({ full: path.join(root, mark), rel: inSkill(mark), sha256, text: null, code: false, link: true });
+  };
+
+  const queue = [top];
+  const followed = new Set();
+  const gitFolders = [];
   while (queue.length > 0) {
     const current = queue.pop();
     let entries;
     try {
-      entries = await readdir(current, { withFileTypes: true });
+      entries = await readdir(onDisk(root, current), { withFileTypes: true });
     } catch (err) {
-      errors.push(`could not read ${current}: ${err.message}`);
+      errors.push(`could not read ${path.join(root, current)}: ${err.message}`);
       continue;
     }
+    if (path.posix.basename(current) === '.git' && ['HEAD', 'objects', 'refs'].every((n) => entries.some((e) => e.name === n))) gitFolders.push(current);
+    const git = gitFolders.find((g) => current === g || current.startsWith(`${g}/`));
     for (const e of entries) {
-      const full = path.join(current, e.name);
-      if (e.isDirectory()) {
+      const rel = current ? `${current}/${e.name}` : e.name;
+      const full = path.join(root, rel);
+      if (git && (e.isDirectory() ? GITS_FOLDERS : GITS_OWN).test(rel.slice(git.length + 1))) continue;
+      let file = e.isFile();
+      if (isLink(root, rel, e)) {
+        const found = await follow(root, rel);
+        if (found.why) {
+          await passBy(rel, found);
+          continue;
+        }
+        // What stays in the skill is read under its own name. A file still counts under this one too, because the name decides how it is judged.
+        const at = relativeTo(root, found.target);
+        const own = within(dir, found.target) && !/(?:^|\/)\.git\//.test(at);
+        file = found.info.isFile();
+        if (own && (!file || /(?:^|\/)node_modules\//.test(rel))) continue;
+        if (!file) {
+          if (within(found.target, dir)) await passBy(rel, { why: 'around' });
+          else if (!followed.has(found.target)) followed.add(found.target), queue.push(rel);
+          continue;
+        }
+      } else if (e.isDirectory()) {
         // A skill nested in another (a repo with SKILL.md at its root) is reported on its own.
-        if (e.name !== '.git' && !others.has(full)) queue.push(full);
+        if (!others.has(full)) queue.push(rel);
         continue;
       }
-      if (!e.isFile()) continue;
-      if (files >= MAX_FILES) {
+      if (!file) continue;
+      if (seen.size >= MAX_FILES) {
         errors.push(`skill ${name} has more than ${MAX_FILES} files; it was only partly checked`);
-        return { findings, errors, files };
+        return { findings, errors, unread, files: seen.size };
       }
-      files += 1;
-      const rel = path.relative(dir, full).split(path.sep).join('/');
-      const result = await scanFile(full, rel, matcher, { name, once });
-      findings.push(...result.findings);
-      errors.push(...result.errors);
+      await check(rel, { text: AGENT_FILE.test(rel) });
     }
   }
-  return { findings, errors, files };
+  for (const git of gitFolders) for (const inner of gits) if (!inner.includes('..') && !seen.has(`${git}/${inner}`) && (await stat(onDisk(root, `${git}/${inner}`)).then((s) => s.isFile(), () => false))) await check(`${git}/${inner}`);
+
+  // The instructions can say to run a file whose name does not look like code. Each is judged again once.
+  const byName = new Map();
+  for (const [rel, code] of seen) {
+    const last = path.posix.basename(rel);
+    if (code) continue;
+    if (byName.has(last)) byName.get(last).push(rel);
+    else byName.set(last, [rel]);
+  }
+  for (const word of run) {
+    for (const rel of byName.get(word) ?? []) await check(rel, { code: true, again: true });
+    byName.delete(word);
+  }
+  return { findings, errors, unread, files: seen.size };
 }
 
-async function scanFile(full, rel, matcher, { name, once = new Set(), text: forceText = false }) {
-  const { hashes, rules, visit } = matcher;
+/**
+ * @param {{ name: string, once?: Set<string>, read?: string, text?: boolean, code?: boolean, again?: boolean }} options
+ *   `read` is where the file is, when that is not its name. `again` is for a file that was judged before and
+ *   turned out to be run: then only the rules for code are left.
+ */
+async function scanFile(full, rel, matcher, { name, once = new Set(), read = full, text: forceText = false, code: forceCode = false, again = false }) {
+  const { hashes, rules, visit, strict } = matcher;
   const findings = [];
+  const nothing = { findings, text: '', code: false };
   const add = (indicator, extra) => findings.push({ indicator, artifact: { skill: name, path: full, file: rel, ...extra } });
 
   for (const { name: ruleName, rule, indicator } of rules) {
-    if (rule.on !== 'layout' || (rule.once && once.has(ruleName)) || !rule.find(rel)) continue;
+    if (again || rule.on !== 'layout' || (rule.once && once.has(ruleName)) || !rule.find(rel)) continue;
     once.add(ruleName);
     add(indicator, { line: null, evidence: rel });
   }
 
   let raw;
   try {
-    const { size } = await stat(full);
+    const { size } = await stat(read);
     const relevant = CODE.test(rel) || TEXT.test(rel) || forceText;
     if (size > MAX_HASH_BYTES || (relevant && size > MAX_TEXT_BYTES)) {
-      return { findings, errors: [`${full} is too large to check (${Math.round(size / 1048576)} MB)`] };
+      return { ...nothing, errors: [`${full} is too large to check (${Math.round(size / 1048576)} MB)`] };
     }
-    raw = await readFile(full);
+    raw = await readFile(read);
   } catch (err) {
-    return { findings, errors: [`could not read ${full}: ${err.message}`] };
+    return { ...nothing, errors: [`could not read ${full}: ${err.message}`] };
   }
 
   const sha256 = createHash('sha256').update(raw).digest('hex');
   const exact = hashes.get(sha256);
-  if (exact) add(exact, { line: null, evidence: 'SHA-256 match' });
+  if (exact && !again) add(exact, { line: null, evidence: 'SHA-256 match' });
 
-  const ownCache = await isLocalPythonCache(full, raw);
+  const ownCache = await isLocalPythonCache(read, raw);
   for (const { name: ruleName, rule, indicator } of rules) {
-    if (rule.on !== 'bytes' || ownCache || (rule.once && once.has(ruleName))) continue;
+    if (again || rule.on !== 'bytes' || ownCache || (rule.once && once.has(ruleName))) continue;
     const hit = rule.find(rel, raw);
     if (!hit) continue;
     once.add(ruleName);
     add(indicator, { line: null, evidence: describeMatch(rule, { index: 0, ...hit }, { text: '' }).evidence });
   }
-  const { texts, code, matches, unreadable } = checkContents(raw, rel, matcher, forceText);
-  if (visit && !ownCache) visit({ full, rel, sha256, text: texts && withoutZeros(texts[0]), code });
+  const { texts, code, judged, matches, unreadable } = checkContents(raw, rel, matcher, forceText, forceCode, again);
+  const text = texts && withoutZeros(texts[0]);
+  // Before an install nothing ran here yet, so a cache was made by somebody else, however well it matches.
+  if (visit && (!ownCache || strict)) visit({ full, rel, sha256, text, code, again });
   for (const { indicator, ...where } of matches) add(indicator, where);
   // Saying nothing here would let a file through because nobody could read it.
-  return { findings, errors: unreadable ? [`${full} should be text but could not be read as text`] : [] };
+  return { findings, code, text: (judged && text) || '', errors: unreadable ? [`${full} should be text but could not be read as text`] : [] };
 }
 
 /**
  * What the rules say about the contents of one file. Never touches the disk, so attacks can be tested
  * without writing one to it.
  */
-export function checkContents(raw, rel, { known, rules }, forceText = false) {
-  const isText = forceText || TEXT.test(rel);
+export function checkContents(raw, rel, { known, rules }, forceText = false, forceCode = false, codeOnly = false) {
+  const named = forceText || TEXT.test(rel);
+  const isText = !codeOnly && (named || SOFT_TEXT.test(rel));
   // Scripts often have no extension; a shebang marks them.
-  const isCode = !isText && (CODE.test(rel) || raw.subarray(0, 2).toString('latin1') === '#!');
-  const texts = decode(raw, rel, isText || isCode);
+  const looksLikeCode = CODE.test(rel) || raw.subarray(0, 2).toString('latin1') === '#!';
+  const isCode = forceCode || (!isText && looksLikeCode);
+  // A file that is only named by something else, or that often holds data, may honestly be something else.
+  const expected = named || (!isText && looksLikeCode);
+  const texts = decode(raw, rel, expected);
   const matches = [];
-  const relevant = isText || isCode;
-  if (!relevant || texts === null) return { texts, code: isCode, matches, unreadable: relevant };
+  if ((!isText && !isCode) || texts === null) return { texts, code: isCode && texts !== null, judged: false, matches, unreadable: expected };
 
   const versions = readings(texts);
   const firstHit = (among, find) => {
@@ -260,14 +370,14 @@ export function checkContents(raw, rel, { known, rules }, forceText = false) {
   let decoded;
   const hidden = () => (decoded ??= versions.filter((v) => v.breaks.length === 0).flatMap((v) => decodeBase64(v.text)));
   for (const { name: ruleName, rule, indicator } of rules) {
-    const applies = (rule.on === 'code' && isCode) || (rule.on === 'text' && isText && !vendored) || (rule.on === 'any' && !vendored);
+    const applies = (rule.on === 'code' && isCode) || (rule.on === 'text' && isText && !vendored) || (rule.on === 'any' && !vendored && !codeOnly);
     if (!applies || matched.has(rule.unless)) continue;
     const found = firstHit(rule.shell ? [...versions, ...hidden()] : versions, ({ text }) => rule.find(text, isCode));
     if (!found) continue;
     matched.add(ruleName);
     report(indicator, rule, found);
   }
-  return { texts, code: isCode, matches, unreadable: false };
+  return { texts, code: isCode, judged: true, matches, unreadable: false };
 }
 
 /**

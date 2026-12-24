@@ -1,6 +1,7 @@
-import { mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { forgetLinks, rememberLinks } from './paths.js';
 import { execProgram } from './programs.js';
 
 const CLONE_TIMEOUT_MS = 90_000;
@@ -43,10 +44,18 @@ export async function fetchSource(source, { cwd = process.cwd(), execFn = execPr
   }
 
   const tmp = await mkdtemp(path.join(tmpdir(), 'p0-skill-'));
-  const cleanup = () => rm(tmp, { recursive: true, force: true });
+  const dir = path.join(tmp, 'src');
+  let real = dir;
+  const cleanup = () => {
+    forgetLinks(real);
+    return rm(tmp, { recursive: true, force: true });
+  };
   try {
-    const dir = path.join(tmp, 'src');
     const revision = parsed.type === 'git' ? await clone(parsed, dir, execFn) : await download(parsed.url, dir, fetchFn);
+    if (parsed.type === 'git') {
+      real = await realpath(dir).catch(() => dir);
+      rememberLinks(real, await storedLinks(dir, execFn));
+    }
     return { dir, revision, cleanup };
   } catch (err) {
     await cleanup();
@@ -62,6 +71,23 @@ async function clone({ url, ref }, dir, execFn) {
   await execFn('git', [...safe, 'clone', '--quiet', '--depth', '1', '--no-recurse-submodules', ...(ref ? ['--branch', ref] : []), '--', url, dir], opts);
   const { stdout } = await execFn('git', ['-C', dir, 'rev-parse', 'HEAD'], opts);
   return stdout.trim();
+}
+
+/**
+ * The links in a clone. They were switched off for it, but not for whoever installs from the same address,
+ * so what they lead to has to be checked under their names.
+ */
+async function storedLinks(dir, execFn) {
+  const { stdout } = await execFn('git', ['-C', dir, 'ls-files', '--stage', '-z'], { timeout: CLONE_TIMEOUT_MS, maxBuffer: 256 * 1024 * 1024 });
+  const links = new Map();
+  for (const entry of stdout.split('\0')) {
+    const name = /^120000 \w+ \d\t([\s\S]+)$/.exec(entry)?.[1];
+    if (!name) continue;
+    const file = path.join(dir, name);
+    const small = await stat(file).then((s) => s.isFile() && s.size <= 4096, () => false);
+    links.set(name, small ? await readFile(file, 'utf8') : '');
+  }
+  return links;
 }
 
 /** Download every skill a site lists in its well-known index. */
@@ -100,6 +126,8 @@ async function download(siteUrl, dir, fetchFn) {
     for (const [rel, url] of files) {
       const target = path.resolve(dir, skill.name, String(rel));
       if (!target.startsWith(path.resolve(dir, skill.name) + path.sep)) throw new Error(`skill ${skill.name} lists a file outside its own folder: ${rel}`);
+      // Git keeps its own files in such a folder, and tools leave it out. No site has a reason to offer one.
+      if (/(?:^|[\\/])\.git(?:[\\/]|$)/i.test(String(rel))) throw new Error(`skill ${skill.name} lists a file in a folder named .git: ${rel}`);
       if (url.protocol !== 'https:') throw new Error(`skill ${skill.name} is served over an unencrypted connection`);
       count += 1;
       if (count > MAX_REMOTE_FILES) throw new Error(`the site lists more than ${MAX_REMOTE_FILES} files, too many to check`);

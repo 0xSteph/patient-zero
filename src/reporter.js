@@ -203,6 +203,8 @@ function renderScanLine(scanned, skipped) {
   }
   if (scanned.skills_found != null) parts.push(`${scanned.skills_found} agent skills`);
   if (scanned.agent_parts_found) parts.push(`${scanned.agent_parts_found} other agent parts`);
+  if (scanned.installed_plugins != null) parts.push(`${scanned.installed_plugins} installed plugins`);
+  if (scanned.own_hooks != null) parts.push(`${scanned.own_hooks} hooks of your own`);
   if (scanned.processes_checked != null) parts.push(`${scanned.processes_checked} processes`);
   if (scanned.configs_found != null) parts.push(`${scanned.configs_found} MCP configs`);
   if (scanned.repos_checked != null) parts.push(`${scanned.repos_checked} repos`);

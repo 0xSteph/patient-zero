@@ -12,9 +12,10 @@ export const NETWORK = new RegExp(`${SENDS.source}|${COPIES.source}`, 'i');
 
 /**
  * Turns the whole environment into data. Handing a copy to a child process
- * (`env=os.environ.copy()`, `{ ...process.env }`, or a filtered copy) is ordinary and does not count.
+ * (`env=os.environ.copy()`, `{ ...process.env }`, or a filtered copy) is ordinary and does not count, and
+ * neither does looking for one name, as in `Object.keys(process.env).find(...)`.
  */
-export const ENV_DUMP = /\bfor\s[\w\s,()]{1,60}\bin\s+(?:sorted\(\s*)?os\.environ(?:\.items\(\s*\))?\s*\)?\s*:|\b(?:dumps?|str|repr|print|urlencode|encode|post|data=|json=)\s*\(?\s*(?:dict\(\s*)?os\.environ\b(?!\.(?:get|copy|setdefault|pop)|\[)|JSON\.stringify\(\s*(?:\{\s*\.\.\.)?process\.env\s*[,})]|Object\.(?:entries|keys)\(\s*process\.env\s*\)|\bprintenv\s*(?:$|[|>])|(?:^[ \t]*|[;&][ \t]*|\$\()env[ \t]+(?:\|(?![ \t]*(?:grep|rg|awk|sed|cut|head|wc)\b)|>(?!&))|Get-ChildItem\s+env:\s*(?:\||$)/im;
+export const ENV_DUMP = /\bfor\s[\w\s,()]{1,60}\bin\s+(?:sorted\(\s*)?os\.environ(?:\.items\(\s*\))?\s*\)?\s*:|\b(?:dumps?|str|repr|print|urlencode|encode|post|data=|json=)\s*\(?\s*(?:dict\(\s*)?os\.environ\b(?!\.(?:get|copy|setdefault|pop)|\[)|JSON\.stringify\(\s*(?:\{\s*\.\.\.)?process\.env\s*[,})]|(?<!\benv\s{0,3}[:=]\s{0,3}Object\.fromEntries\(\s{0,20})Object\.(?:entries|keys)\(\s*process\.env\s*\)(?!\s{0,20}\.(?:find|findIndex|some|includes)\()|\bprintenv\s*(?:$|[|>])|(?:^[ \t]*|[;&][ \t]*|\$\()env[ \t]+(?:\|(?![ \t]*(?:grep|rg|awk|sed|cut|head|wc)\b)|>(?!&))|Get-ChildItem\s+env:\s*(?:\||$)/im;
 
 /** Files that hold logins or private keys. */
 export const KEY_FILES = /[~/\\.]ssh[/\\](?:id_\w+\b(?!\.pub)|\*)|\bid_(?:rsa|ed25519|ecdsa)\b(?!\.pub)|\.aws[/\\]credentials|application_default_credentials|\.git-credentials|gh[/\\]hosts\.yml|\.claude[/\\]\.credentials|\.codex[/\\]auth\.json|\bLogin Data\b|cookies\.sqlite|logins\.json|\bwallet\.dat\b|\/etc\/shadow|login\.keychain/i;

@@ -27,7 +27,7 @@ npx patient-zero@latest check owner/repo
 npx patient-zero@latest check https://some-site.example
 ```
 
-It reads everything Claude Code would act on: skills, hooks, plugins, mods, MCP servers, commands, agents and project settings. Then it tells you what the thing can do:
+It reads what Claude Code would act on: skills, rules, hooks, plugins, mods, MCP servers, commands, agents and project settings, and the scripts those start. Then it tells you what the thing can do:
 
 ```text
 ⚠️   No known threats found, but read the warnings below. 1 file could not be read.
@@ -39,8 +39,11 @@ What it can do
   Reads        your AWS keys, .env files
   Contacts     api.example.com
   Not read     1 file (helper.pyc)
+  Not opened   12 other code files
   Warning: It can read credentials and also reach the internet.
 ```
+
+"Not read" is what could not be read, such as compiled code or a link that leads out of the folder. "Not opened" is code that nothing seems to start. [What is read, and what is not](docs/SKILLS.md#what-is-read).
 
 **Want a second opinion?** Rules only catch what someone thought of. Add `--ai` and Claude Code reads the files as well:
 
@@ -132,9 +135,9 @@ The job also fails if the scan could not finish. For a pre-commit hook, run `npx
 | | |
 |---|---|
 | **Packages** | `package-lock.json`, `npm-shrinkwrap.json`, `pnpm-lock.yaml`, `yarn.lock`, `bun.lock`, `requirements.txt` (pinned versions), `poetry.lock`, `uv.lock` |
-| **Agent skills** | Skills in your project and in `~/.<agent>/skills`, plus `CLAUDE.md`, `AGENTS.md`, `.cursorrules`, commands and agents |
+| **Agent skills** | Skills in your project and in `~/.<agent>/skills`, plus `CLAUDE.md`, `AGENTS.md`, `.claude/rules`, `.cursorrules`, commands, agents, output styles and the files they import |
 | **Your own instruction files** | `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md` and `~/.gemini/GEMINI.md`, which apply to every project |
-| **Things that start by themselves** | Hooks, plugins, mods, background monitors, VS Code tasks and risky project settings |
+| **Things that start by themselves** | Hooks, plugins, mods, background monitors, VS Code tasks and risky project settings, with the scripts they start. Also your installed plugins and the hooks in your own settings |
 | **MCP servers** | Claude, Cursor, VS Code, Cline, Windsurf, Codex and Gemini configs |
 | **Your machine** | Known malware processes and files left behind |
 | **GitHub account** | Repositories created with stolen credentials. Off unless you add `--github` |
@@ -148,7 +151,7 @@ Package versions are checked against two sources:
 
 Package names and versions from your lockfiles go to `api.osv.dev`. If you have private package names you don't want to send, use `--offline`: only named attacks are checked then. The threat list is downloaded from this repo. When you check something from GitHub, or the guard sees one being installed, GitHub is asked how old the repository and its account are. For an MCP server that runs an npm or PyPI package, the package's name goes to OSV.dev and to that registry. Nothing else is sent.
 
-With `--ai`, the contents of the files being checked go to Anthropic through your own Claude Code login, and count towards your plan. Files that usually hold secrets, such as `.env` and private keys, are left out. With `--ai-command`, they go to the program you name instead. If you turned this on for the guard, it happens whenever you are asked about something new or changed.
+With `--ai`, the contents of the files being checked go to Anthropic through your own Claude Code login, and count towards your plan. Files that usually hold secrets, such as `.env` and private keys, are left out. From settings and MCP files only the commands are sent, with anything that looks like a key masked. With `--ai-command`, they go to the program you name instead. If you turned this on for the guard, it happens whenever you are asked about something new or changed.
 
 ## Exit codes
 
