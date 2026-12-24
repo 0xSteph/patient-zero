@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import '../src/safe-start.js';
 import { readFile, stat, writeFile } from 'node:fs/promises';
+import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { Command, Option } from 'commander';
@@ -17,7 +18,7 @@ import { scan as scanMcp, serverMatcher } from '../src/scanners/mcp.js';
 import { scan as scanLocalFiles } from '../src/scanners/local-files.js';
 import { scan as scanProcesses } from '../src/scanners/processes.js';
 import { scan as scanGithub } from '../src/scanners/github.js';
-import { scan as scanHome } from '../src/scanners/home.js';
+import { OWN, scan as scanHome } from '../src/scanners/home.js';
 import { scan as scanSkills } from '../src/scanners/skills.js';
 import { aiReview, isModelName } from '../src/ai-review.js';
 import { loadApprovals, setAi, stillCounts } from '../src/approvals.js';
@@ -28,8 +29,8 @@ import { realHome, runGuard } from '../src/guard-run.js';
 import { checkLaunches } from '../src/mcp-servers.js';
 import { execProgram } from '../src/programs.js';
 import { checkTree } from '../src/repo-check.js';
-import { realPath } from '../src/skill-finder.js';
 import { fetchSource, parseSource } from '../src/skill-source.js';
+import { realPath } from '../src/skill-finder.js';
 import { sourceAge } from '../src/source-age.js';
 import { clean } from '../src/text.js';
 import { runInterceptor } from '../src/install-interceptor.js';
@@ -178,7 +179,9 @@ async function runScanImpl(opts) {
   if (opts.ecosystem !== undefined && !['npm', 'pypi'].includes(opts.ecosystem)) throw new Error(`--ecosystem must be npm or pypi, got "${opts.ecosystem}"`);
   if (!Number.isInteger(depth) || depth < 0) throw new Error(`--depth must be a whole number, got "${opts.depth}"`);
   if (!(await stat(root).catch(() => null))?.isDirectory()) throw new Error(`${root} is not a folder`);
-  const nothing = { findings: [], scanned: {}, errors: [], mods: [], parts: 0, trees: [] };
+  const nothing = { findings: [], scanned: {}, errors: [], mods: [], parts: 0, trees: [], unread: [] };
+  // Started in the home folder, the user's own settings are not those of a project from somebody else.
+  const own = opts.user && root === (await realPath(homedir())) ? OWN : undefined;
   const results = await Promise.all([
     scanLockfiles(iocs, { root, depth, ecosystem: opts.ecosystem, osv: !opts.offline }),
     opts.user ? scanSkills(iocs, { depth }) : { ...nothing, dirs: [] },
@@ -186,7 +189,7 @@ async function runScanImpl(opts) {
     scanLocalFiles(iocs, opts.user ? { root } : { root, home: root, localAppData: [] }),
     opts.user ? scanProcesses(iocs) : nothing,
     scanGithub(iocs, { enabled: runGithub }),
-    checkTree(iocs, root, { depth }),
+    checkTree(iocs, root, { depth, own }),
     opts.user ? scanHome(iocs) : nothing,
   ]);
   const rGithub = results[5];
@@ -194,8 +197,8 @@ async function runScanImpl(opts) {
   results.push(await checkStarted(trees, iocs, { online: !opts.offline, servers: results[2].servers }));
   scanSpinner?.succeed('Scan complete');
 
-  // A skill can be reached from the home folder and from the scanned one. Report it once.
-  const once = new Map(results.flatMap((r) => r.findings).map((f) => [JSON.stringify([f.indicator.id, f.artifact]), f]));
+  // A file can be reached from the home folder and from the scanned one, under different names. Report it once.
+  const once = new Map(results.flatMap((r) => r.findings).map((f) => [JSON.stringify([f.indicator.id, f.artifact.path ? [f.artifact.path, f.artifact.line, f.artifact.evidence] : f.artifact]), f]));
   const allFindings = [...once.values()].map((f) => withFamilyRemediation(f, iocs));
   const allErrors = results.flatMap((r) => r.errors);
   const scanned = Object.assign({}, ...results.map((r) => r.scanned));
@@ -206,6 +209,8 @@ async function runScanImpl(opts) {
   const skipped = [];
   if (rGithub.skipped) skipped.push('GitHub account, add --github');
   if (opts.offline) skipped.push('live OSV.dev lookup, offline');
+  const links = new Set(results.flatMap((r) => r.unread ?? []).map((u) => u.path ?? u.rel)).size;
+  if (links > 0) skipped.push(`${links} link${links === 1 ? '' : 's'} or path${links === 1 ? '' : 's'} that could not be followed`);
 
   const durationMs = Number(process.hrtime.bigint() - start) / 1_000_000;
   const notChecked = results.flatMap((r) => r.notChecked ?? []);

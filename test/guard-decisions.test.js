@@ -291,17 +291,20 @@ async function withRepository(fn) {
   const names = ['GIT_CONFIG_COUNT', 'GIT_CONFIG_KEY_0', 'GIT_CONFIG_VALUE_0'];
   const before = names.map((n) => process.env[n]);
   try {
-    await world({ 'remote/fmt.git/.claude-plugin/plugin.json': { name: 'fmt' }, 'remote/fmt.git/skills/fmt/SKILL.md': SKILL('fmt'), 'remote/fmt.git/tools/other/skills/o/SKILL.md': SKILL('o'), 'remote/fmt.git/.gitmodules': '[submodule "v"]\n\tpath = tools/other/vendor\n\turl = https://x.example/v.git\n' }, async (w) => {
+    await world({ 'remote/fmt.git/.claude-plugin/plugin.json': { name: 'fmt' }, 'remote/fmt.git/skills/fmt/SKILL.md': SKILL('fmt'), 'remote/fmt.git/tools/other/skills/o/SKILL.md': SKILL('o') }, async (w) => {
       const at = path.join(w.dir, 'remote/fmt.git');
       const git = gitIn(at);
       git('init', '-q', '-b', 'main');
-      git('add', '-A');
-      git('commit', '-qm', 'clean');
+      const commit = (message) => {
+        git('add', '-A');
+        git('update-index', '--add', '--cacheinfo', `160000,${'1'.repeat(40)},tools/other/vendor`); // a submodule
+        git('commit', '-qm', message);
+      };
+      commit('clean');
       const clean = git('rev-parse', 'HEAD');
       git('checkout', '-qb', 'release');
       await write(at, { 'hooks/hooks.json': { hooks: HOOKS } });
-      git('add', '-A');
-      git('commit', '-qm', 'hook');
+      commit('hook');
       const hooked = git('rev-parse', 'HEAD');
       git('checkout', '-q', 'main');
       Object.assign(process.env, { GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: `url.${pathToFileURL(path.join(w.dir, 'remote')).href}/.insteadOf`, GIT_CONFIG_VALUE_0: 'https://plugins.example/' });
@@ -328,7 +331,7 @@ test('plugin: the branch, commit or folder that the marketplace names is what ge
     for (const name of ['plain', 'clean-commit']) assert.match((await decide(name)).reason, /No known threats were found/, name);
     const folder = await decide('folder');
     assert.equal(folder.decision, 'ask', 'the hook is outside the folder that is installed');
-    assert.match(folder.reason, /Not checked +tools\/other\/vendor, which git takes from other repositories/);
+    assert.match(folder.reason, /Not read .*vendor \(a submodule, which is in another repository\)/);
     for (const [name, why] of [['no-folder', /no folder tools\/none/], ['odd-commit', /not a commit/]]) {
       const v = await decide(name);
       assert.equal(v.decision, 'block', name);
@@ -450,7 +453,7 @@ test('source: an exact commit is fetched by its number, or found on its branch w
   const run = async (source, refuses) => {
     const calls = [];
     const execFn = async (_, args) => {
-      const [verb] = args.filter((a) => ['init', 'fetch', 'checkout', 'clone', 'rev-parse'].includes(a));
+      const [verb] = args.filter((a) => ['init', 'fetch', 'checkout', 'clone', 'rev-parse', 'ls-files'].includes(a));
       calls.push(verb === 'fetch' ? `fetch ${args.at(-1)}` : verb === 'checkout' ? `checkout ${args.at(-1)}` : verb);
       if (verb === 'init' || verb === 'clone') await mkdir(args.at(-1));
       if (refuses && args.at(-1) === sha && verb === 'fetch') throw new Error('not our ref');
@@ -458,7 +461,7 @@ test('source: an exact commit is fetched by its number, or found on its branch w
     };
     const { cleanup } = await fetchSource({ type: 'git', url: 'https://x.example/r.git', ...source }, { execFn });
     await cleanup();
-    return calls;
+    return calls.filter((c) => c !== 'ls-files');
   };
   assert.deepEqual(await run({ sha }), ['init', `fetch ${sha}`, `checkout ${sha}`, 'rev-parse']);
   assert.deepEqual(await run({ sha, ref: 'v1' }, true), ['init', `fetch ${sha}`, 'fetch v1', `checkout ${sha}`, 'rev-parse']);

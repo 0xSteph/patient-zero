@@ -1,9 +1,9 @@
 import { createHash } from 'node:crypto';
-import { copyFile, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { copyFile, lstat, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { parseJsonc } from './jsonc.js';
-import { lookInside, within } from './mods.js';
+import { follow, forgetClone, isLink, lookInside, onDisk, relativeTo, rememberClone, submodulesOf, within } from './paths.js';
 import { realPath } from './skill-finder.js';
 import { parseSource } from './skill-source.js';
 
@@ -59,7 +59,8 @@ export async function pluginEntries(value, home) {
 
 /** The entries for a plugin in one marketplace folder. */
 export async function entriesIn(root, plugin, { name, file = CATALOGUE } = {}) {
-  const doc = within(root, path.resolve(root, file)) ? await readJson(path.resolve(root, file)) : null;
+  const found = await lookInside(await realPath(root), path.posix.normalize(file.replace(/\\/g, '/')));
+  const doc = found && (await readJson(found.target));
   if (!Array.isArray(doc?.plugins)) return [];
   return doc.plugins.filter((p) => p?.name === plugin).map((entry) => ({ id: `${plugin}@${name ?? doc.name}`, entry, root, bare: doc.metadata?.pluginRoot }));
 }
@@ -95,16 +96,20 @@ function gitAddress(address) {
 
 /**
  * The plugin the way Claude Code would load it: its files, with what the marketplace adds to its manifest.
- * @param {{ dir: string, revision: string|null, cleanup: () => Promise<void> }} fetched
+ * @param {{ dir: string, revision: string|null, cleanup: () => Promise<void> }} fetched `revision` is null for files that were already here
  * @returns {Promise<{ dir: string, added: boolean, needs: Array<{ plugin: string, marketplace?: string }>, cleanup: () => Promise<void> }>}
  *   `needs` are the plugins that are installed along with it
  */
 export async function asLoaded({ dir, revision, cleanup }, { entry, root }) {
-  const own = await readJson(path.join(dir, MANIFEST));
+  // Links may lead anywhere in the marketplace the files come from.
+  const [from, base] = await Promise.all([realPath(dir), realPath(revision === null ? root : dir)]);
+  const place = path.posix.join(relativeTo(base, from), MANIFEST);
+  const there = await lookInside(base, place);
+  const own = there && (await readJson(there.target));
   const needs = [entry.dependencies, own?.dependencies].flat().map(dependency).filter(Boolean);
   const parts = PARTS.filter((key) => entry[key] !== undefined);
   // A manifest that cannot be read is an error, and has to stay one.
-  const broken = own === null && (await stat(path.join(dir, MANIFEST)).catch(() => null));
+  const broken = own === null && (there || (await lstat(path.join(from, MANIFEST)).catch(() => null)));
   if (parts.length === 0 || broken) return { dir, added: false, needs, cleanup };
 
   const manifest = { name: entry.name, ...own };
@@ -112,27 +117,24 @@ export async function asLoaded({ dir, revision, cleanup }, { entry, root }) {
     if (own?.[key] === undefined) manifest[key] = entry[key];
     else manifest[key] = /^(?:lspServers|experimental)$/.test(key) ? { ...entry[key], ...own[key] } : [own[key], entry[key]].flat();
   }
-  if (revision !== null) {
-    await writeManifest(dir, manifest);
-    return { dir, added: true, needs, cleanup };
-  }
-  // These are the user's own files, so work on a copy.
-  const tmp = await mkdtemp(path.join(tmpdir(), 'p0-plugin-'));
-  const removeCopy = () => rm(tmp, { recursive: true, force: true });
+  // On a copy: these can be the user's own files, and the manifest can be a link.
+  const tmp = await realPath(await mkdtemp(path.join(tmpdir(), 'p0-plugin-')));
+  const copy = path.join(tmp, 'src');
+  const removeCopy = () => {
+    forgetClone(copy);
+    return rm(tmp, { recursive: true, force: true });
+  };
   try {
-    const copy = path.join(tmp, 'src');
-    await copyInto(copy, await realPath(dir), await realPath(root));
-    await writeManifest(copy, manifest);
+    const links = await copyInto(copy, from, base);
+    links.delete(MANIFEST);
+    rememberClone(copy, { links, submodules: submodulesOf(from) });
+    await mkdir(path.join(copy, '.claude-plugin'), { recursive: true });
+    await writeFile(path.join(copy, MANIFEST), JSON.stringify(manifest));
     return { dir: copy, added: true, needs, cleanup: async () => void (await Promise.all([removeCopy(), cleanup()])) };
   } catch (err) {
     await removeCopy();
     throw err;
   }
-}
-
-async function writeManifest(dir, manifest) {
-  await mkdir(path.join(dir, '.claude-plugin'), { recursive: true });
-  await writeFile(path.join(dir, MANIFEST), JSON.stringify(manifest));
 }
 
 /**
@@ -154,22 +156,33 @@ function dependency(d) {
   return plugin && { plugin, marketplace: marketplace ?? d?.marketplace };
 }
 
+/**
+ * Copy a folder, with what its links lead to inside `root`.
+ * @returns {Promise<Map<string, string>>} the links that were not followed, in the form rememberClone takes
+ */
 async function copyInto(target, dir, root) {
+  const start = relativeTo(root, dir);
+  const lost = new Map();
   let left = MAX_FILES;
   const queue = [''];
   while (queue.length > 0) {
     const rel = queue.pop();
     await mkdir(path.join(target, rel), { recursive: true });
-    for (const e of await readdir(path.join(dir, rel), { withFileTypes: true })) {
+    for (const e of await readdir(onDisk(root, path.posix.join(start, rel)), { withFileTypes: true })) {
       if (e.name === '.git') continue;
       left -= 1;
       if (left < 0) throw new Error(`it has more than ${MAX_FILES} files`);
-      const name = path.join(rel, e.name);
-      const info = e.isSymbolicLink() ? (await lookInside(root, path.relative(root, path.join(dir, name))))?.info : e;
-      if (info?.isDirectory()) queue.push(name);
-      else if (info?.isFile()) await copyFile(path.join(dir, name), path.join(target, name));
+      const name = path.posix.join(rel, e.name);
+      const place = path.posix.join(start, name);
+      const found = isLink(root, place, e) ? await follow(root, place) : { target: onDisk(root, place), info: e };
+      if (found.why) {
+        lost.set(name, '');
+        await writeFile(path.join(target, name), '');
+      } else if (found.info.isDirectory()) queue.push(name);
+      else if (found.info.isFile()) await copyFile(found.target, path.join(target, name));
     }
   }
+  return lost;
 }
 
 const readJson = (file) => readFile(file, 'utf8').then(parseJsonc).then((doc) => (doc && typeof doc === 'object' ? doc : null), () => null);

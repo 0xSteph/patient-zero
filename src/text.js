@@ -4,9 +4,21 @@ export function clean(s, max = 160) {
   return text.length > max ? `${text.slice(0, max - 3)}...` : text;
 }
 
+const KEY_WORD = String.raw`[\w-]{0,40}(?:key|token|secret|passw(?:or)?d|pwd|auth|credential|cookie)[\w-]{0,40}`;
+const KEYS = [
+  [/(\b[a-z][\w+.-]{0,20}:\/\/)[^\s/@"']{1,300}@/gi, '$1***@'],
+  [/([?&][\w.~-]{1,60}=)[^&\s"'#]{1,2000}/g, '$1***'],
+  [new RegExp(String.raw`(-{1,2}${KEY_WORD}[ \t]+["']?)(?!-)[^\s"']{1,2000}`, 'gi'), '$1***'],
+  [new RegExp(String.raw`(${KEY_WORD}["']?[ \t]{0,3}[=:][ \t]{0,3}["']?(?:(?:Bearer|Basic|Token)[ \t]+)?)[^\s"']{1,2000}`, 'gi'), '$1***'],
+  [/\b(Bearer|Basic)[ \t]+[\w.~+/=-]{8,2000}/gi, '$1 ***'],
+  [/\b(?:sk-|[rp]k_|gh[opsu]_|github_pat_|glpat-|xox[abprs]-|AKIA|AIza|npm_|hf_)[\w-]{12,2000}/g, '***'],
+];
+/** A command without the values that look like keys or passwords, for when it leaves the machine. */
+export const maskKeys = (command) => KEYS.reduce((text, [re, to]) => text.replace(re, to), String(command));
+
 /** The YAML header of a SKILL.md, command or agent file, as raw text. */
 export function frontmatter(text) {
-  return /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(text)?.[1] ?? '';
+  return /^\uFEFF?---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/.exec(text)?.[1] ?? '';
 }
 
 /**

@@ -374,15 +374,15 @@ async function checkInstall({ kind, value, command, ref, catalogue, marketplace 
 }
 
 /**
- * @param {{ marketplace?: string, root?: string, missing?: string[], neededBy?: string, seen?: Set<string> }} from
+ * @param {{ marketplace?: string, root?: string, neededBy?: string, seen?: Set<string> }} from
  *   `marketplace` is an address to take the plugin from, `root` a folder that has that marketplace
  */
-async function checkPlugin(value, ctx, { marketplace, root, missing, neededBy, seen = new Set() } = {}) {
+async function checkPlugin(value, ctx, { marketplace, root, neededBy, seen = new Set() } = {}) {
   if (marketplace) {
     let fetched;
     try {
       fetched = await fetchSource(marketplaceSource(marketplace), { cwd: ctx.cwd, ...ctx.fetchOptions });
-      return await checkPlugin(value, ctx, { root: fetched.dir, missing: fetched.missing, seen });
+      return await checkPlugin(value, ctx, { root: fetched.dir, seen });
     } catch (err) {
       return cannotCheck(`marketplace "${clean(marketplace)}"`, err);
     } finally {
@@ -395,11 +395,11 @@ async function checkPlugin(value, ctx, { marketplace, root, missing, neededBy, s
   if (seen.size > MAX_PLUGINS) return cannotCheck(label(value), new Error(`more than ${MAX_PLUGINS} plugins would be installed`));
   const hits = root ? await entriesIn(root, value) : await pluginEntries(value, ctx.home);
   if (hits.length === 0) return ask(`patient-zero: the ${label(value)} could not be found in your marketplaces, so it could not be checked. Its hooks can run as soon as it is installed.`);
-  return combine(await each(hits, (hit) => checkEntry(hit, ctx, label(hit.id), { missing, seen, fetched: Boolean(root) })));
+  return combine(await each(hits, (hit) => checkEntry(hit, ctx, label(hit.id), { seen, fetched: Boolean(root) })));
 }
 
 /** One plugin as a marketplace describes it, and the plugins it brings along. */
-async function checkEntry(hit, ctx, label, { missing, seen, fetched }) {
+async function checkEntry(hit, ctx, label, { seen, fetched }) {
   let source;
   try {
     source = entrySource(hit);
@@ -413,10 +413,10 @@ async function checkEntry(hit, ctx, label, { missing, seen, fetched }) {
     return ask([`patient-zero: the ${label} comes from ${clean(source.from, 200)}. Its files cannot be checked before it is installed, and its hooks can run as soon as it is.`, ...(pkg ? [`  ${pkg.line}`] : [])].join('\n'));
   }
   const needs = [];
-  const own = await checkSource(() => source, ctx, label, { hit, needs, missing });
+  const own = await checkSource(() => source, ctx, label, { hit, needs });
   // A name without a marketplace is one from the same marketplace.
   const others = await each(own.decision === 'block' ? [] : needs, ({ plugin, marketplace }) =>
-    fetched && !marketplace ? checkPlugin(plugin, ctx, { root: hit.root, missing, neededBy: hit.id, seen }) : checkPlugin(`${plugin}@${marketplace ?? hit.id.split('@')[1]}`, ctx, { neededBy: hit.id, seen }),
+    fetched && !marketplace ? checkPlugin(plugin, ctx, { root: hit.root, neededBy: hit.id, seen }) : checkPlugin(`${plugin}@${marketplace ?? hit.id.split('@')[1]}`, ctx, { neededBy: hit.id, seen }),
   );
   return combine([own, ...others]);
 }
@@ -424,7 +424,7 @@ async function checkEntry(hit, ctx, label, { missing, seen, fetched }) {
 const cannotCheck = (label, err) => block(`patient-zero could not check the ${label}: ${clean(err.message)}. The install was stopped because it could not be verified.`);
 
 /** @param {() => Object} source gives a source as fetchSource takes it, or throws when there is none */
-async function checkSource(source, { iocs, home, cwd, fetchOptions }, label, { hit, needs, missing = [] } = {}) {
+async function checkSource(source, { iocs, home, cwd, fetchOptions }, label, { hit, needs } = {}) {
   let parsed;
   let fetched;
   let loaded;
@@ -452,8 +452,7 @@ async function checkSource(source, { iocs, home, cwd, fetchOptions }, label, { h
     // exact commit, like what a marketplace adds, is only as good as whoever wrote it down.
     const writer = !(parsed.sha || loaded.added) || (hit && (await isTrusted(path.join(hit.root, '.claude-plugin'), trusted, home)));
     const known = publisher && writer;
-    const elsewhere = [...missing, ...(fetched.missing ?? [])];
-    if (known && result.mods.length === 0 && elsewhere.length === 0) {
+    if (known && result.mods.length === 0 && result.submodules.length === 0) {
       await allowPrints(home, prints);
       return ALLOW;
     }
@@ -465,7 +464,6 @@ async function checkSource(source, { iocs, home, cwd, fetchOptions }, label, { h
         ...modWarning(result.mods, { trusted: known }),
         ...suspicions(result),
         ...(age.hold ? [`  New source   ${clean(age.facts.join('; '), 240)}`] : []),
-        ...(elsewhere.length > 0 ? [`  Not checked  ${names(elsewhere)}, which git takes from other repositories`] : []),
         ...indent(facts(result)),
         'Allow it only if you trust where it comes from.',
       ].join('\n'),

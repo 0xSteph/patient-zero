@@ -1,38 +1,139 @@
-import { stat } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
+import { emptyCapabilities } from '../capabilities.js';
+import { addServers, collect, markdownBelow } from '../components.js';
+import { followImports, startedFiles } from '../follow.js';
+import { parseJsonc } from '../jsonc.js';
+import { KEY_FILES } from '../patterns.js';
 import { installedPlugins } from '../plugin-finder.js';
-import { checkTree } from '../repo-check.js';
+import { checkTree, flagInto, judgeCommands, judgeStarted, scanText } from '../repo-check.js';
 import { realPath } from '../skill-finder.js';
 import { scanFiles } from './skills.js';
 
 /** Read in every session, in every project, so malware that writes here stays after the project is gone. */
 const INSTRUCTIONS = ['.claude/CLAUDE.md', '.codex/AGENTS.md', '.gemini/GEMINI.md'];
+/** Settings that start commands in every project. */
+const SETTINGS = ['.claude/settings.json', '.claude/settings.local.json', '.cursor/hooks.json', '.codex/hooks.json', '.gemini/settings.json'];
+const FOLDERS = ['.claude/commands', '.claude/agents', '.claude/rules', '.claude/output-styles'];
+/**
+ * The user's own settings and instructions, when the home folder itself is scanned like a project. Somebody
+ * may well tell their own agent not to ask, or send it through their company's server.
+ */
+export const OWN = /^\.(?:claude|codex|cursor|gemini)\/(?!skills\/|plugins\/)/i;
+/**
+ * This program's own hook. Its code is full of the patterns it looks for, so only the file the hook starts is
+ * judged. A name proves nothing: malware can use it too, and then what it loads goes unseen.
+ */
+const GUARD = /(?:^|\/)patient-zero\/bin\/guard\.js$/;
+/** What nobody writes for themselves. The other rules are about instructions that come from a stranger. */
+const NEVER_HONEST = new Set(['hidden-text', 'pipe-to-shell', 'download-then-run', 'reverse-shell', 'decode-to-shell', 'key-theft-instructions']);
+/** What people do in scripts of their own: write a log, use their company's registry, install a tool. */
+const OFTEN_HONEST = new Set(['env-dump', 'registry-redirect', 'package-from-url', 'compiled-python']);
+/** Where Claude's own login is meant to go. */
+const ANTHROPIC = /^(?:api\.anthropic\.com|console\.anthropic\.com|platform\.claude\.com)$/i;
+const OWN_KEYS = 'A script that your own settings start opens saved logins or private keys and contacts the internet. Did you write it, or do you know who did? Then this is fine.';
 
 /**
- * What applies to this user in every project, apart from skills and MCP servers, which have scanners
- * of their own: the user's instruction files and installed plugins with their hooks and mods.
+ * What applies to this user in every project, apart from skills, which have a scanner of their own: the user's
+ * instruction files, the commands and MCP servers their settings start, and installed plugins with their hooks
+ * and mods.
  *
  * @param {Object} iocs
  * @param {{ home?: string }} [options]
- * @returns {Promise<{ findings: Array, errors: string[], scanned: {}, parts: number, mods: Array<{ name: string, path: string }>, trees: Array }>}
- *   `trees` holds what checkTree found in each plugin
+ * @returns {Promise<{ findings: Array, errors: string[], scanned: { installed_plugins: number, own_hooks: number },
+ *   parts: number, mods: Array<{ name: string, path: string }>, unread: Array, trees: Array }>}
+ *   `trees` holds what each plugin, and the user's own settings, start
  */
 export async function scan(iocs, { home = homedir() } = {}) {
   const root = await realPath(home);
-  const present = [];
-  for (const rel of INSTRUCTIONS) if (await stat(path.join(root, rel)).then((s) => s.isFile(), () => false)) present.push(rel);
-  const { findings, errors } = await scanFiles(iocs, root, present);
-  let parts = present.length;
+  const there = async (rels) => {
+    const out = [];
+    for (const rel of rels) if (await stat(path.join(root, rel)).then((s) => s.isFile(), () => false)) out.push(rel);
+    return out;
+  };
+  const present = await there(INSTRUCTIONS);
+  const texts = new Map();
+  const visit = ({ rel, text }) => void (text !== null && texts.set(rel, text));
+  const results = [await scanFiles(iocs, root, present, { visit })];
+  const imported = await followImports(root, new Map(texts), async (rel) => {
+    results.push(await scanFiles(iocs, root, [rel], { visit, text: true }));
+    return texts.get(rel) ?? null;
+  });
+
+  const own = await ownCommands(iocs, root, await there(SETTINGS));
+  results.push(own);
+  const unread = [...imported, ...own.unread];
+  let parts = present.length + own.parts;
   const mods = [];
-  const trees = [];
-  for (const plugin of await installedPlugins(root, { sessionId: '*', env: process.env })) {
+  const trees = [own];
+  const plugins = await installedPlugins(root, { sessionId: '*', env: process.env });
+  for (const plugin of plugins) {
     const result = await checkTree(iocs, plugin.path);
-    findings.push(...result.findings);
-    errors.push(...result.errors);
+    results.push(result);
+    unread.push(...result.unread);
     parts += result.scanned.agent_parts_found;
     trees.push(result);
     mods.push(...result.mods.map((m) => ({ name: plugin.name, path: path.join(result.root, m) })));
   }
-  return { findings, errors, scanned: {}, parts, mods, trees };
+  return { findings: results.flatMap((r) => r.findings), errors: results.flatMap((r) => r.errors), scanned: { installed_plugins: plugins.length, own_hooks: own.hooks }, parts, mods, unread, trees };
+}
+
+/** Commands that the user's settings, commands and agents start by themselves, and the scripts behind them. */
+async function ownCommands(iocs, root, settings) {
+  const markdown = await markdownBelow(root, FOLDERS);
+  const found = await collect(root, { only: [...settings, ...markdown.files] });
+  // The scanner for MCP servers reports what is wrong with this file itself.
+  const servers = await readFile(path.join(root, '.claude.json'), 'utf8').then(parseJsonc).catch(() => null);
+  const hooks = found.autoruns.filter((a) => settings.includes(a.rel)).length;
+  if (servers && typeof servers === 'object') await addServers(servers, '.claude.json', found);
+
+  const started = await startedFiles(root, found, { stopAt: GUARD, personal: true });
+  const texts = new Map();
+  const scripts = await judgeStarted(iocs, root, started, { visit: ({ rel, text }) => void texts.set(rel, text ?? '') });
+  const prose = await scanFiles(iocs, root, markdown.files, { rules: NEVER_HONEST });
+  const findings = [
+    ...scripts.findings.map((f) => asOwn(f, texts.get(f.artifact.file) ?? '')).filter(Boolean),
+    ...prose.findings,
+    ...found.inline.flatMap(({ rel, text }) => scanText(iocs, { root, rel, text, rules: NEVER_HONEST })),
+  ];
+  judgeCommands({ autoruns: [...found.autoruns, ...started.derived], mcp: found.mcp, preapproved: [] }, emptyCapabilities(), flagInto(findings, iocs, root));
+  return {
+    findings,
+    errors: [...found.errors, ...markdown.errors, ...scripts.errors, ...prose.errors],
+    unread: [...markdown.unread, ...started.unread],
+    hooks,
+    root,
+    // The scanner for MCP servers has those in the user's settings.
+    mcp: [],
+    autoruns: found.autoruns,
+    parts: markdown.files.length + found.autoruns.length + found.mcp.length,
+  };
+}
+
+/** A finding in a script of the user's own, or null when it says nothing there. */
+function asOwn(finding, text) {
+  const { rule } = finding.indicator;
+  if (OFTEN_HONEST.has(rule) || (rule === 'key-theft' && showsPlanUsage(text))) return null;
+  return rule === 'key-theft' ? { ...finding, indicator: { ...finding.indicator, severity: 'medium', description: OWN_KEYS } } : finding;
+}
+
+/** An address, as a URL or in the options of a request in Node. */
+const ADDRESS = /\bhttps?:\/\/([^\s/"'`?#)]+)|\b(?:host|hostname)["']?\s{0,3}[:=]\s{0,3}["'`]([^"'`\s]{1,200})/gi;
+const HOLDS_ADDRESS = /\b(\w{1,80})\s{0,3}[:=]\s{0,3}["'`]?https:\/\//g;
+/** These also take an address without "https://" in front, which nothing else here would notice. */
+const DOWNLOADER = /\b(?:curl|wget|iwr|irm|Invoke-WebRequest|Invoke-RestMethod)[ \t]+(?![>|&;]|\d>)((?:\\\r?\n|[^\n;|])*)/gi;
+const OTHER_SENDER = /\b(?:nc|ncat|netcat|socat|scp|sftp|rsync|ftp|telnet|ssh)[ \t]|\/dev\/(?:tcp|udp)\//i;
+
+/**
+ * Many people have a status line that asks Anthropic how much of their plan is used, with the login Claude Code
+ * saved. Fine as long as that is the only login in the script, and Anthropic the only address.
+ */
+function showsPlanUsage(text) {
+  const logins = [...text.matchAll(new RegExp(KEY_FILES.source, 'gi'))].map((m) => m[0]);
+  const live = text.replace(/^[ \t]*(?:#|\/\/)[^\n]*/gm, '');
+  const hosts = [...live.matchAll(ADDRESS)].map((m) => m[1] ?? m[2]);
+  if (OTHER_SENDER.test(live) || hosts.length === 0 || !hosts.every((h) => ANTHROPIC.test(h)) || !logins.every((l) => /\.claude[/\\]\.credentials/i.test(l))) return false;
+  const names = new Set([...live.matchAll(HOLDS_ADDRESS)].map((m) => m[1]));
+  return [...live.matchAll(DOWNLOADER)].every(([, rest]) => rest.includes('https://') || (rest.match(/\$\{?\w+/g) ?? []).some((v) => names.has(v.replace(/^\$\{?/, ''))));
 }
