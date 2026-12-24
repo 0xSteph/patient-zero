@@ -7,9 +7,9 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify, stripVTControlCharacters } from 'node:util';
 
+import { describeAi } from '../src/ai-lines.js';
 import { aiReview, CONCERNS } from '../src/ai-review.js';
 import { approve } from '../src/approve-cli.js';
-import { describeAi } from '../src/reporter.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const CLI = path.join(ROOT, 'bin/cli.js');
@@ -80,6 +80,25 @@ test('ai: padding is described, not sent, and files over the limit are counted',
   assert.match(m.seen.message, /a = 1\n\[100000 blank lines\]\nevil\(\)/);
   assert.match(describeAi(r).join(' '), /It read 2 of 3 files\. The rest were over the size limit\./);
 });
+
+test('ai: padding cannot stall the reader', async () => {
+  const start = Date.now();
+  await aiReview(files({ 'a.md': `${' '.repeat(1_000_000)}x`, 'b.md': `${' '.repeat(199)}x`.repeat(5_000), 'c.md': `${`${' '.repeat(199)}\n`.repeat(18)}x`.repeat(300) }), says([]));
+  assert.ok(Date.now() - start < 5_000, `${Date.now() - start} ms`);
+});
+
+test('ai: a program that takes too long is stopped, with everything it started', () =>
+  withSkill(async (dir) => {
+    await writeFile(path.join(dir, 'slow.mjs'), `import { writeFileSync } from 'node:fs'; writeFileSync(new URL('./pid', import.meta.url), String(process.pid)); setInterval(() => {}, 1000);`);
+    const start = Date.now();
+    const r = await aiReview(files(), { command: `"${process.execPath}" "${path.join(dir, 'slow.mjs')}"`, timeoutMs: 3_000, isolate: true });
+    assert.match(describeAi(r).join(' '), /No opinion: it took too long\. This is not a pass\./);
+    assert.ok(Date.now() - start < 60_000);
+    const pid = Number(await readFile(path.join(dir, 'pid'), 'utf8').catch(() => 0));
+    const running = () => { try { return pid > 0 && process.kill(pid, 0); } catch { return false; } };
+    for (let i = 0; i < 100 && running(); i += 1) await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.equal(running(), false);
+  }));
 
 async function withSkill(fn) {
   const dir = await mkdtemp(path.join(tmpdir(), 'p0-ai-test-'));

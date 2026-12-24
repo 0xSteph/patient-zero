@@ -9,6 +9,8 @@ import path from 'node:path';
 
 const TYPED_WINDOW_MS = 10 * 60_000;
 const ASKED_WINDOW_MS = 24 * 60 * 60_000;
+const OPINION_WINDOW_MS = 24 * 60 * 60_000;
+const UNSEEN_WINDOW_MS = 24 * 60 * 60_000;
 // Claude Code installs these itself, from Anthropic and from the user's own claude.ai account.
 const DEFAULT_TRUSTED = ['anthropics', 'claude.ai'];
 /** Files a skill writes while it works. New ones are not a change to the skill. */
@@ -28,6 +30,17 @@ export async function updateApprovals(home, change) {
   const result = change(doc);
   await writeState(path.join(stateDir(home), 'approvals.json'), { version: 1, ...doc });
   return result;
+}
+
+/**
+ * Is this approval still good? One without files says nothing about what it covers, and that can
+ * change without a trace, so it lasts a day.
+ */
+export function stillCounts(approval) {
+  if (!approval) return false;
+  if (Object.keys(approval.files ?? {}).length > 0) return true;
+  const age = Date.now() - Date.parse(approval.at);
+  return age >= 0 && age < UNSEEN_WINDOW_MS;
 }
 
 export function keyFor(kind, id) {
@@ -65,13 +78,15 @@ async function updatePending(home, change) {
  * script that starts Claude twice is not a person answering.
  */
 export function typedAgain(home, key, print, session) {
-  return updatePending(home, (doc, at) => {
+  return updatePending(home, (doc) => {
     const again = doc.typed[key]?.print === print && doc.typed[key].session === session;
     if (again) delete doc.typed[key];
-    else doc.typed[key] = { print, session, at };
     return again;
   });
 }
+
+/** Call this last. Someone who gives up waiting and types it again has not seen the question yet. */
+export const rememberTyped = (home, key, print, session) => updatePending(home, (doc, at) => void (doc.typed[key] = { print, session, at }));
 
 /** Keep what a prompt was about, so it can be recorded if the person says yes. */
 export const rememberQuestion = (home, id, answer) => updatePending(home, (doc, at) => void (doc.asked[id] = { ...answer, at }));
@@ -101,6 +116,43 @@ export const allowPrints = (home, prints) => updatePending(home, (doc, at) => vo
 
 /** After a revoke, nothing that was allowed earlier today may bring the approval back. */
 export const forgetRecent = (home) => updatePending(home, (doc) => void Object.assign(doc, { typed: {}, asked: {}, installed: {} }));
+
+// ---------- the AI second opinion ----------
+
+const configFile = (home) => path.join(stateDir(home), 'config.json');
+const opinionsFile = (home) => path.join(stateDir(home), 'opinions.json');
+
+/**
+ * What the person chose when they installed the guard. It is kept here because Claude cannot change
+ * this folder, and because a project's settings can set environment variables.
+ * @returns {Promise<{ ai: { model?: string, command?: string } | null }>} null means off, also when damaged
+ */
+export async function loadConfig(home) {
+  const { ai } = await readState(configFile(home));
+  const usable = ai?.on === true && [ai.model, ai.command].every((v) => v === undefined || (typeof v === 'string' && v.trim() !== ''));
+  return { ai: usable ? { model: ai.model, command: ai.command } : null };
+}
+
+/** Turn the second opinion on with `{ model?, command? }`, or off with null. */
+export async function setAi(home, ai) {
+  await writeState(configFile(home), { ...(await readState(configFile(home))), version: 1, ai: ai ? { on: true, ...ai } : { on: false } });
+  return configFile(home);
+}
+
+/** Opinions from the last day, as lists of concerns by key. */
+export async function recallOpinions(home) {
+  const age = (v) => Date.now() - v?.at;
+  const recent = Object.entries(await readState(opinionsFile(home))).filter(([, v]) => age(v) >= 0 && age(v) < OPINION_WINDOW_MS && Array.isArray(v.concerns));
+  return Object.fromEntries(recent.map(([key, v]) => [key, v.concerns]));
+}
+
+export async function rememberOpinions(home, fresh) {
+  const doc = await readState(opinionsFile(home));
+  const at = Date.now();
+  for (const key of Object.keys(doc)) if (!(at - doc[key]?.at < OPINION_WINDOW_MS)) delete doc[key];
+  for (const [key, concerns] of Object.entries(fresh)) doc[key] = { at, concerns };
+  await writeState(opinionsFile(home), doc);
+}
 
 // ---------- files ----------
 

@@ -9,6 +9,7 @@ export { scan as scanLocalFiles } from './scanners/local-files.js';
 export { scan as scanProcesses } from './scanners/processes.js';
 export { scan as scanGithub } from './scanners/github.js';
 export { scan as scanSkills } from './scanners/skills.js';
+export { scan as scanHome } from './scanners/home.js';
 export { fetchSource } from './skill-source.js';
 export { evaluate as evaluateToolCall } from './guard.js';
 export { lookupMalicious } from './osv.js';

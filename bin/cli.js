@@ -3,7 +3,7 @@ import '../src/safe-start.js';
 import { readFile, stat, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
-import { Command } from 'commander';
+import { Command, Option } from 'commander';
 import ora from 'ora';
 import pc from 'picocolors';
 import semver from 'semver';
@@ -17,9 +17,10 @@ import { scan as scanMcp } from '../src/scanners/mcp.js';
 import { scan as scanLocalFiles } from '../src/scanners/local-files.js';
 import { scan as scanProcesses } from '../src/scanners/processes.js';
 import { scan as scanGithub } from '../src/scanners/github.js';
+import { scan as scanHome } from '../src/scanners/home.js';
 import { scan as scanSkills } from '../src/scanners/skills.js';
-import { aiReview } from '../src/ai-review.js';
-import { loadApprovals } from '../src/approvals.js';
+import { aiReview, isModelName } from '../src/ai-review.js';
+import { loadApprovals, setAi, stillCounts } from '../src/approvals.js';
 import { approve, approveExisting, needPerson, revoke, setTrust } from '../src/approve-cli.js';
 import { describe } from '../src/capabilities.js';
 import { installGuard, MIN_CLAUDE_CODE, removeGuard } from '../src/guard-installer.js';
@@ -95,7 +96,11 @@ program
   .description('Make Claude Code check skills, plugins and MCP servers before using them')
   .option('--project', 'add to this project\'s .claude/settings.json instead of your user settings')
   .option('--managed', 'add to the machine-wide settings, which a project cannot switch off (needs administrator rights)')
+  .option('--ai', 'also ask Claude Code for a second opinion on anything new or changed (sends the files to Anthropic and uses your plan)')
+  .option('--ai-model <name>', 'which Claude model to ask (default: opus)')
+  .option('--ai-command <command>', 'ask your own program instead, such as "ollama run qwen3"')
   .option('--remove', 'remove the guard')
+  .addOption(new Option('--home <dir>', 'use another home folder, for tests').hideHelp())
   .action(runInstallGuard);
 
 program
@@ -170,7 +175,7 @@ async function runScanImpl(opts) {
   if (opts.ecosystem !== undefined && !['npm', 'pypi'].includes(opts.ecosystem)) throw new Error(`--ecosystem must be npm or pypi, got "${opts.ecosystem}"`);
   if (!Number.isInteger(depth) || depth < 0) throw new Error(`--depth must be a whole number, got "${opts.depth}"`);
   if (!(await stat(root).catch(() => null))?.isDirectory()) throw new Error(`${root} is not a folder`);
-  const nothing = { findings: [], scanned: {}, errors: [] };
+  const nothing = { findings: [], scanned: {}, errors: [], mods: [], parts: 0 };
   const results = await Promise.all([
     scanLockfiles(iocs, { root, depth, ecosystem: opts.ecosystem, osv: !opts.offline }),
     opts.user ? scanSkills(iocs, { depth }) : { ...nothing, dirs: [] },
@@ -179,6 +184,7 @@ async function runScanImpl(opts) {
     opts.user ? scanProcesses(iocs) : nothing,
     scanGithub(iocs, { enabled: runGithub }),
     checkTree(iocs, root, { depth }),
+    opts.user ? scanHome(iocs) : nothing,
   ]);
   const rGithub = results[5];
   scanSpinner?.succeed('Scan complete');
@@ -190,12 +196,14 @@ async function runScanImpl(opts) {
   const scanned = Object.assign({}, ...results.map((r) => r.scanned));
   scanned.skills_found = new Set([...results[1].dirs, ...results[6].skillDirs]).size;
   scanned.skill_files_checked = (results[1].scanned.skill_files_checked ?? 0) + results[6].scanned.skill_files_checked;
+  scanned.agent_parts_found = results[6].scanned.agent_parts_found + results[7].parts;
+  const mods = new Map([...results[6].mods.map((m) => ({ name: null, path: path.join(results[6].root, m) })), ...results[7].mods].map((m) => [m.path, m]));
   const skipped = [];
   if (rGithub.skipped) skipped.push('GitHub account, add --github');
   if (opts.offline) skipped.push('live OSV.dev lookup, offline');
 
   const durationMs = Number(process.hrtime.bigint() - start) / 1_000_000;
-  const reportArgs = { iocs, findings: allFindings, scanned, errors: allErrors, skipped, durationMs, iocSource, iocAgeMs };
+  const reportArgs = { iocs, findings: allFindings, mods: [...mods.values()], scanned, errors: allErrors, skipped, durationMs, iocSource, iocAgeMs };
 
   if (opts.json) process.stdout.write(renderJson(reportArgs) + '\n');
   else process.stdout.write(renderTerminal(reportArgs));
@@ -367,8 +375,10 @@ async function maliciousServers({ mcp, root }, iocs) {
 }
 
 /** Only when asked for: it sends file contents to a model. */
+const wantsAi = (opts) => Boolean(opts.ai || opts.aiCommand || opts.aiModel);
+
 async function secondOpinion(texts, opts) {
-  if (!opts.ai && !opts.aiCommand && !opts.aiModel) return null;
+  if (!wantsAi(opts)) return null;
   const spinner = !opts.json && process.stdout.isTTY ? ora({ text: 'Asking for a second opinion…', color: 'cyan' }).start() : null;
   const ai = await aiReview(texts, { command: opts.aiCommand, model: opts.aiModel });
   spinner?.stop();
@@ -406,7 +416,7 @@ async function runRevoke(name) {
 
 async function runApprovals() {
   const { approved, trusted } = await loadApprovals(realHome());
-  const rows = Object.entries(approved).map(([key, v]) => `  ${key.split(':')[0].padEnd(8)}${clean(v.name).padEnd(32)}${String(v.at).slice(0, 10)}`);
+  const rows = Object.entries(approved).map(([key, v]) => `  ${key.split(':')[0].padEnd(8)}${clean(v.name).padEnd(32)}${String(v.at).slice(0, 10)}${stillCounts(v) ? '' : '  expired'}`);
   print(`${rows.length > 0 ? `Approved\n${rows.sort().join('\n')}` : 'Nothing approved yet.'}\n\nTrusted: ${trusted.map((t) => clean(t)).join(', ') || 'nobody'}\n`);
 }
 
@@ -421,7 +431,8 @@ function runTrust(on) {
 // ---------- guard ----------
 
 async function runInstallGuard(opts) {
-  const where = { project: opts.project, managed: opts.managed };
+  const where = { project: opts.project, managed: opts.managed, ...(opts.home ? { home: opts.home } : {}) };
+  const home = opts.home ?? realHome();
   try {
     if (opts.remove) {
       needPerson('removing the guard');
@@ -429,6 +440,9 @@ async function runInstallGuard(opts) {
       print(removed ? pc.green(`✅  Guard removed from ${file}\n`) : pc.dim(`No guard found in ${file}\n`));
       return;
     }
+    // Found out now, not by every question saying there is no opinion.
+    if (opts.aiModel !== undefined && !isModelName(opts.aiModel)) throw new Error(`"${opts.aiModel}" is not a model name`);
+    if (opts.aiCommand !== undefined && !opts.aiCommand.trim()) throw new Error('--ai-command needs a command');
     const version = await claudeVersion();
     if (version && semver.lt(version, MIN_CLAUDE_CODE)) {
       print(pc.yellow(`⚠️  You have Claude Code ${version}. Some checks need ${MIN_CLAUDE_CODE} or later. Run "claude update".\n`));
@@ -436,20 +450,36 @@ async function runInstallGuard(opts) {
     const { iocs } = await loadIocs();
     const { action, path: file } = await installGuard({ ...where, guardPath: path.join(HERE, 'guard.js') });
     print(pc.green(`✅  Guard ${action} in ${file}\n`));
+    const config = await setAi(home, wantsAi(opts) ? { command: opts.aiCommand, model: opts.aiCommand ? undefined : opts.aiModel } : null);
 
-    const { passed, review, failed } = await approveExisting(iocs, { home: realHome(), cwd: process.cwd(), online: true });
+    const { passed, review, failed } = await approveExisting(iocs, { home, cwd: process.cwd(), online: true });
     if (passed.length > 0) print(`\nChecked and approved what you already have:\n  ${passed.map((n) => clean(n)).join(', ')}\n`);
     for (const r of review) print(pc.yellow(`\nLeft for you to decide: ${clean(r.name)}\n  ${r.reason}\n`));
     for (const f of failed) print(pc.red(`\nNot approved: ${clean(f.name)}\n${f.reason}\n`));
 
     print(pc.dim('\nClaude Code now checks skills, plugins and MCP servers before it uses them. Restart open sessions.\n'));
-    if (!opts.managed) print(pc.dim('A project can switch off all hooks in its own settings. To prevent that, run "patient-zero install-guard --managed" as administrator.\n'));
+    print(aboutAi(opts, config));
+    if (!opts.managed) print(pc.dim('A project can switch off all hooks in its own settings, and a mod can overrule this guard. To prevent both, run "patient-zero install-guard --managed" as administrator.\n'));
     print(pc.dim('Before you uninstall patient-zero, run: patient-zero install-guard --remove\n'));
   } catch (err) {
     const hint = opts.managed && ['EACCES', 'EPERM'].includes(err.code) ? ' Run this from an administrator terminal.' : '';
     process.stderr.write(pc.red(`patient-zero install-guard: ${printable(err.message)}${hint}\n`));
     process.exitCode = EXIT_ERROR;
   }
+}
+
+/** Says where file contents go, since that is what the person agrees to. */
+function aboutAi(opts, config) {
+  if (!wantsAi(opts)) return pc.dim('\nAI second opinion: off. Add --ai to get one with each question. It sends the contents of the files to Anthropic through your own Claude Code login, and counts towards your plan.\n\n');
+  return [
+    '\nAI second opinion: on.',
+    `  Before you are asked about something new or changed, the contents of its files are sent to ${opts.aiCommand ? `this program: ${opts.aiCommand}` : 'Anthropic through your own Claude Code login. This counts towards your plan'}.`,
+    '  Files that usually hold secrets, such as .env and private keys, are left out.',
+    ...(opts.aiCommand ? ['  It is started in an empty folder, so name any files in the command by their full path.'] : []),
+    '  A question can take up to a minute longer. The opinion never decides anything.',
+    `  This is saved for your account only, in ${config}`,
+    '  To turn it off, run "patient-zero install-guard" again without --ai.\n\n',
+  ].join('\n');
 }
 
 /** The installed Claude Code version, or null when it cannot be found. */

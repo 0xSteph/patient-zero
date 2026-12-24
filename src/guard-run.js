@@ -7,7 +7,7 @@ import path from 'node:path';
  */
 
 const DEADLINE_MS = 150_000;
-const RELEVANT_COMMAND = /skill|plugin|\bmcp\b|claw(?:d)?hub|patient-zero|\bp0\b|\.claude[\\/]+settings|\.claude\.json|managed-settings|disableAllHooks/i;
+const RELEVANT_COMMAND = /skill|plugin|dev-mods|\bmcp\b|claw(?:d)?hub|patient-zero|\bp0\b|\.claude[\\/]+settings|\.claude\.json|managed-settings|disableAllHooks/i;
 
 /** Cheap test run on every event, so ordinary commands pay almost nothing. */
 export function isRelevant(event) {
@@ -48,6 +48,7 @@ export async function runGuard(args = []) {
 
   const finish = (code, stream, text) => (text ? stream.write(text, () => process.exit(code)) : process.exit(code));
   // Decide before Claude Code gives up waiting: older versions let the call through on a timeout.
+  const deadline = Date.now() + DEADLINE_MS;
   setTimeout(() => finish(2, process.stderr, 'patient-zero ran out of time checking this, so it was stopped. Tell the user.\n'), DEADLINE_MS);
 
   // These come from the hook's own command line in the user's settings, for tests.
@@ -57,13 +58,13 @@ export async function runGuard(args = []) {
   try {
     const guard = await import('./guard.js');
     if (name === 'SessionStart') {
-      const notice = await guard.sessionNotice({ home, cwd: event.cwd ?? process.cwd() }).catch(() => null);
+      const notice = await guard.sessionNotice({ home, cwd: event.cwd ?? process.cwd(), sessionId: event.session_id, env: process.env }).catch(() => null);
       return finish(0, process.stdout, notice && JSON.stringify({ systemMessage: notice }));
     }
     const needsRules = name !== 'PostToolUse';
     // The usual cache folder is named by an environment variable, which a project could point at its own files.
     const { iocs } = needsRules ? await (await import('./ioc-loader.js')).loadIocs({ offline, ignoreEnv: true, cacheDir: path.join(home, '.patient-zero/cache') }) : { iocs: null };
-    const { decision, reason } = await guard.evaluate(event, iocs, { home, online: !offline });
+    const { decision, reason } = await guard.evaluate(event, iocs, { home, deadline, online: !offline });
     // A typed command is answered to the person, and this form shows them the reason without the hook's file path.
     if (decision === 'block' && name === 'UserPromptExpansion') return finish(0, process.stdout, JSON.stringify({ decision: 'block', reason }));
     if (decision === 'block') return finish(2, process.stderr, `${reason}\n`);

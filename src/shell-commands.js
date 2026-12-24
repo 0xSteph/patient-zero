@@ -101,7 +101,8 @@ export function skillInstallSources(command) {
 
 /**
  * Everything a command would install into an AI agent.
- * @returns {Array<{ kind: 'source'|'plugin'|'mcp'|'opaque', value: string, command?: string }>}
+ * @returns {Array<{ kind: 'source'|'plugin'|'mcp'|'opaque'|'copy', value: string, command?: string }>}
+ *   `copy` is a folder on this machine that is copied, moved or linked to where skills are loaded from
  */
 export function agentInstalls(command, cwd = '') {
   const found = [];
@@ -134,6 +135,11 @@ export function agentInstalls(command, cwd = '') {
       } else if (name === 'git' && at(i + 1) === 'clone') {
         const [value, dest = ''] = positionals(words, i + 2);
         if (value && /[\\/]skills?(?:[\\/]|$)/i.test(`${dest}\n${cwd}`)) found.push({ kind: 'source', value });
+      } else if (/^(?:cp|mv|ln|rsync|copy-item|move-item)$/i.test(name)) {
+        const end = words.findIndex((x, j) => j > i && x.op);
+        const names = words.slice(i + 1, end === -1 ? undefined : end).map((x) => x.text).filter((x) => !x.startsWith('-'));
+        const dest = names.pop();
+        if (/[\\/](?:skills|dev-mods)(?:[\\/]|$)/i.test(`${dest}\n${cwd}`)) for (const value of names) found.push({ kind: 'copy', value: value.replace(/[\\/]\*?$/, '') });
       }
     });
   }
