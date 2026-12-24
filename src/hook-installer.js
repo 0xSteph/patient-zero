@@ -111,13 +111,13 @@ const byHand = (name, why, lines) => new Error(`${name} ${why}, so it was left a
 
 async function installHusky(cwd, command) {
   // Husky 8 starts with a line that runs the whole file a second time, so anything above it runs twice.
-  return installScript(cwd, HUSKY_HOOK_PATH, command, (text) => /^.*\bhusky\.sh\b.*$/m.exec(text));
+  return installScript(cwd, HUSKY_HOOK_PATH, command, (text) => text.search(/\bhusky\.sh\b/));
 }
 
 async function installNative(cwd, command) {
   const hook = await nativeHook(cwd);
   if (hook.shared) throw byHand(hook.path, 'is where git looks for the hooks of all your repositories', [command]);
-  return installScript(cwd, hook.path, command, () => null);
+  return installScript(cwd, hook.path, command, () => -1);
 }
 
 /** Where git looks for the hook. Not in .git/hooks for a linked worktree, or when core.hooksPath is set. */
@@ -133,7 +133,8 @@ async function nativeHook(cwd) {
   }
 }
 
-async function installScript(cwd, rel, command, lastSetupLine) {
+/** `setupAt` finds something in the last line that has to stay above ours, or -1. */
+async function installScript(cwd, rel, command, setupAt) {
   const full = path.resolve(cwd, rel);
   const existed = existsSync(full);
   const raw = existed ? await readFile(full, 'utf8') : '';
@@ -143,11 +144,12 @@ async function installScript(cwd, rel, command, lastSetupLine) {
   if (rel !== HUSKY_HOOK_PATH && !text.startsWith('#!')) text = `#!/bin/sh\n${text}`;
   // First, and with its own exit: at the end, the script would forget that a check before it failed,
   // and a script that ends in `exit 0` would never get there.
-  const setup = lastSetupLine(text) ?? /^#!.*/.exec(text);
-  const at = setup ? setup.index + setup[0].length + 1 : 0;
-  const before = at > text.length ? `${text}\n` : text.slice(0, at);
+  const setup = Math.max(setupAt(text), text.startsWith('#!') ? 0 : -1);
+  if (setup !== -1 && !text.includes('\n', setup)) text += '\n';
+  // Behind the line feed, because with Windows line endings the line goes on for one more character.
+  const at = setup === -1 ? 0 : text.indexOf('\n', setup) + 1;
   await mkdir(path.dirname(full), { recursive: true });
-  await writeFile(full, `${before}${scriptBlock(command)}\n${text.slice(at)}`, 'utf8');
+  await writeFile(full, `${text.slice(0, at)}${scriptBlock(command)}\n${text.slice(at)}`, 'utf8');
   await chmod(full, 0o755);
   return { path: rel, action: existed ? 'updated' : 'created', existedAlready: existed };
 }

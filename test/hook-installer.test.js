@@ -257,6 +257,33 @@ for (const [label, script, without, withClean] of [
     }));
 }
 
+// Git checks files out like this on Windows. Only its own shell there reads them.
+for (const [label, rel, script] of [
+  ['husky 8', '.husky/pre-commit', '#!/usr/bin/env sh\r\n. "$(dirname -- "$0")/_/husky.sh"\r\n\r\necho OWN >&2\r\n'],
+  ['plain git', '.git/hooks/pre-commit', '#!/bin/sh\r\necho OWN >&2\r\n'],
+]) {
+  test(`installHook: ${label}, a hook with Windows line endings keeps its own lines`, () =>
+    inRepo({ 'bin/npx': NPX, '.husky/_/husky.sh': '#!/usr/bin/env sh\nif [ -z "$husky_skip_init" ]; then\n  readonly husky_skip_init=1\n  export husky_skip_init\n  sh -e "$0" "$@"\n  exit $?\nfi\n' }, async (dir, read) => {
+      execFileSync('git', ['init', '-q'], { cwd: dir });
+      if (rel.startsWith('.husky')) execFileSync('git', ['config', 'core.hooksPath', '.husky'], { cwd: dir });
+      const { chmod } = await import('node:fs/promises');
+      for (const [file, body] of [['bin/npx', NPX], [rel, script]]) {
+        await writeFile(path.join(dir, file), body);
+        await chmod(path.join(dir, file), 0o755);
+      }
+      await installHook({ cwd: dir, system: rel.startsWith('.husky') ? 'husky' : 'native' });
+      const lines = (await read(rel)).split('\n');
+      for (const line of script.split('\n')) assert.ok(lines.includes(line), JSON.stringify(line));
+      if (process.platform === 'win32') {
+        const passed = commit(dir, 0);
+        assert.deepEqual([passed.ok, passed.ran, passed.text.match(/OWN/g)?.length], [true, true, 1], passed.text);
+        assert.deepEqual([commit(dir, 1).ok, commit(dir, 1).ran], [false, true]);
+      }
+      await removeHook({ cwd: dir });
+      assert.equal(await read(rel), script);
+    }));
+}
+
 test('installHook: native, a hook without a first line for the shell gets one', () =>
   inRepo({ '.git/hooks/pre-commit': 'make lint\n' }, async (dir, read) => {
     await installHook({ cwd: dir });

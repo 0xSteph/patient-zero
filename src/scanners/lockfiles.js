@@ -2,7 +2,7 @@ import path from 'node:path';
 import { findFiles } from '../walk.js';
 import { createPackageMatcher } from '../package-match.js';
 import { osvFindings } from '../osv.js';
-import { LOCKFILE_PARSERS } from './lockfile-parsers.js';
+import { LOCKFILE_PARSERS, looksLikeCopy } from './lockfile-parsers.js';
 
 const LOCKFILE_NAMES = Object.keys(LOCKFILE_PARSERS);
 const MAX_HOSTS = 5;
@@ -48,9 +48,10 @@ export async function scan(iocs, options = {}) {
   }
 
   let osvChecked = 0;
-  if (options.osv && packages.length > 0) {
+  const asked = [...packages, ...outside].filter(canAsk);
+  if (options.osv && asked.length > 0) {
     try {
-      findings.push(...(await osvFindings(packages, findings, { fetchFn: options.fetchFn })));
+      findings.push(...(await osvFindings(asked, findings, { fetchFn: options.fetchFn })));
       osvChecked = packages.length;
     } catch (err) {
       errors.push(`live OSV.dev lookup failed (${err.message}); only named campaigns were checked. Use --offline to accept that.`);
@@ -77,6 +78,12 @@ function describePython(unpinned, unread) {
 
 /** True for a package from a repository, a web address or a file. A list can only be asked about names in a registry. */
 export const isOutside = (entry) => Boolean(entry.git || (entry.address && !entry.registry));
+
+/**
+ * Is it worth asking a list about this package? A copy on another server counts too, although nobody
+ * can tell whether it is the same: a hit is a reason to look, and no hit does not make it checked.
+ */
+export const canAsk = (entry) => !isOutside(entry) || (!entry.git && looksLikeCopy(entry));
 
 /** What to say about packages that the lists do not cover, or cover by name only. */
 export function describeSources(entries) {
@@ -108,7 +115,7 @@ function some(list, max = 3) {
 
 /** The finding for a lockfile entry that downloads another package than it names. */
 export function mismatch(entry, artifact) {
-  const { name, version, claimed } = entry;
+  const { name, version, claimed, unasked } = entry;
   return {
     indicator: {
       id: 'PZ-lockfile-address',
@@ -120,7 +127,7 @@ export function mismatch(entry, artifact) {
       ecosystem: entry.ecosystem,
       name,
       versions: version,
-      description: `The lockfile entry for ${claimed} downloads ${name}@${version}${entry.registry ? ` from ${entry.registry}` : ''} instead. Package managers do not do this by themselves, so somebody changed the file by hand.`,
+      description: `The lockfile entry for ${claimed} downloads ${name}@${version}${entry.registry ? ` from ${entry.registry}` : ''} instead. ${unasked ? 'Nothing in the project asks for that, so somebody changed the lockfile by hand, or it no longer belongs to this package.json.' : 'Package managers do not do this by themselves, so somebody changed the file by hand.'}`,
       references: [],
       remediation: {
         what_to_do: ['Do not install from this lockfile', 'Look up in the version history who changed this entry', 'Restore the entry, or delete the lockfile and make a new one'],

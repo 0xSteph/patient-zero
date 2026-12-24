@@ -1,14 +1,16 @@
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import http from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { promisify } from 'node:util';
 import { gzipSync } from 'node:zlib';
 
 import { outsideRegistry, runInterceptor } from '../src/install-interceptor.js';
-import { detectPackageManager, resolveInstallTree } from '../src/scanners/install-tree.js';
+import { detectPackageManager, packageManagerCommand, resolveInstallTree } from '../src/scanners/install-tree.js';
 
 /**
  * What the check looks at has to be what the package manager then installs. The real npm works out
@@ -21,8 +23,8 @@ let own; // stands for the registry in the person's own settings
 let other; // a registry only a project names
 let home;
 before(async () => {
-  own = await registry({ 'nice-lib': ['1.0.0'], 'bad-pkg': ['4.2.0'], 'uses-address': ['1.0.0', () => ({ helper: `${other.base}/files/helper.tgz` })], '@acme/ui': ['1.0.0'] });
-  other = await registry({ 'nice-lib': ['1.0.0', () => ({ 'bad-pkg': '4.2.0' })], 'bad-pkg': ['4.2.0'], '@acme/ui': ['2.0.0'] });
+  own = await registry({ 'nice-lib': ['1.0.0'], 'bad-pkg': ['4.2.0'], 'uses-address': ['1.0.0', () => ({ helper: `${other.base}/files/helper.tgz` })], '@acme/ui': ['1.0.0'], shifty: { '1.0.0': undefined, '1.1.0': () => ({ 'bad-pkg': '4.2.0' }) } });
+  other = await registry({ 'nice-lib': ['1.0.0', () => ({ 'bad-pkg': '4.2.0' })], 'bad-pkg': ['4.2.0'], '@acme/ui': ['2.0.0'], '@jsr/std__path': ['1.0.8'] });
   home = await mkdtemp(path.join(tmpdir(), 'p0-npm-home-'));
   // npm hands its own settings down to what it starts, this test included.
   for (const key of Object.keys(process.env)) if (/^npm_/i.test(key)) delete process.env[key];
@@ -37,16 +39,18 @@ after(async () => {
 });
 
 async function registry(pkgs) {
-  const self = { asked: [], logins: [] };
+  const self = { asked: [], logins: [], helper: { name: 'helper', version: '1.0.0' } };
   self.server = http.createServer((req, res) => {
     const name = decodeURIComponent(req.url.slice(1));
     self.asked.push(name);
     if (req.headers.authorization) self.logins.push(req.headers.authorization);
-    if (name.endsWith('.tgz')) return res.end(archive({ name: 'helper', version: '1.0.0' }));
-    const [version, dependencies = () => ({})] = pkgs[name] ?? [];
-    res.writeHead(version ? 200 : 404, { 'content-type': 'application/json' });
-    const dist = { tarball: `${self.base}/${name}/-/${name.split('/').pop()}-${version}.tgz`, shasum: '0'.repeat(40) };
-    return res.end(JSON.stringify(version ? { name, 'dist-tags': { latest: version }, versions: { [version]: { name, version, dependencies: dependencies(), dist } } } : { error: 'not found' }));
+    if (name.endsWith('.tgz')) return res.end(archive(self.helper));
+    const known = Array.isArray(pkgs[name]) ? { [pkgs[name][0]]: pkgs[name][1] } : pkgs[name];
+    res.writeHead(known ? 200 : 404, { 'content-type': 'application/json' });
+    if (!known) return res.end(JSON.stringify({ error: 'not found' }));
+    const dist = (version) => ({ tarball: name.startsWith('@jsr/') ? `${self.base}/~/11/${name}/${version}.tgz` : `${self.base}/${name}/-/${name.split('/').pop()}-${version}.tgz`, shasum: '0'.repeat(40) });
+    const versions = Object.fromEntries(Object.entries(known).map(([version, dependencies = () => ({})]) => [version, { name, version, dependencies: dependencies(), dist: dist(version) }]));
+    return res.end(JSON.stringify({ name, 'dist-tags': { latest: Object.keys(versions).at(-1) }, versions }));
   });
   await new Promise((ready) => self.server.listen(0, '127.0.0.1', ready));
   self.base = `http://127.0.0.1:${self.server.address().port}`;
@@ -85,6 +89,23 @@ async function install(cwd, pkgs = ['nice-lib'], options = {}) {
 }
 const found = (r) => [r.exitCode, r.findings.map((f) => f.artifact.name)];
 
+/** Runs npm for real. Only for archives that hold nothing but a package.json. */
+const npm = (args, cwd) => {
+  const cmd = packageManagerCommand('npm', args);
+  return promisify(execFile)(cmd.file, cmd.args, { cwd, ...cmd.options });
+};
+
+/** Adds lines to the person's own settings while `fn` runs. */
+async function withOwnSettings(lines, fn) {
+  const before = await readFile(process.env.NPM_CONFIG_USERCONFIG, 'utf8');
+  await writeFile(process.env.NPM_CONFIG_USERCONFIG, `${before}${lines}\n`);
+  try {
+    return await fn();
+  } finally {
+    await writeFile(process.env.NPM_CONFIG_USERCONFIG, before);
+  }
+}
+
 // ---------- the same packages as the real install ----------
 
 const APP = { name: 'app', version: '1.0.0' };
@@ -118,6 +139,61 @@ test('install: what a local package needs is checked too', () =>
     assert.match(r.error, /uses a package from .*nowhere, which does not exist\. Nothing was installed/);
   }));
 
+test('install: npm settings that switch the lockfile off count, wherever they are', () => {
+  const app = { ...APP, dependencies: { shifty: '^1.0.0' } };
+  // Version 1.0.0 is harmless, and what npm picks without the lockfile is not.
+  const lock = { lockfileVersion: 3, packages: { '': app, 'node_modules/shifty': { version: '1.0.0', resolved: `${own.base}/shifty/-/shifty-1.0.0.tgz` } } };
+  return inTemp({ 'package.json': app, 'package-lock.json': lock }, async (dir) => {
+    for (const line of ['package-lock=false', 'shrinkwrap=false']) await withOwnSettings(line, async () => assert.deepEqual(found(await install(dir)), [1, ['bad-pkg']], line));
+    // The environment counts for more than the project's settings, and those for more than the person's.
+    await writeFile(path.join(dir, '.npmrc'), 'package-lock=true\n');
+    process.env.npm_config_package_lock = 'false';
+    try {
+      assert.deepEqual(found(await install(dir)), [1, ['bad-pkg']]);
+    } finally {
+      delete process.env.npm_config_package_lock;
+    }
+    await withOwnSettings('package-lock=false', async () => assert.deepEqual(found(await install(dir)), [0, []]));
+  });
+});
+
+test('install: in a workspace, the npm settings of the folder around it count', () => {
+  const inner = { name: 'a', version: '1.0.0', dependencies: { shifty: '^1.0.0' } };
+  const lock = { lockfileVersion: 3, packages: { '': WORKSPACE, 'node_modules/a': { resolved: 'packages/a', link: true }, 'packages/a': inner, 'node_modules/shifty': { version: '1.0.0', resolved: `${own.base}/shifty/-/shifty-1.0.0.tgz` } } };
+  return inTemp({ 'package.json': WORKSPACE, 'package-lock.json': lock, '.npmrc': 'package-lock=false\n', 'packages/a/package.json': inner, 'packages/a/.npmrc': 'package-lock=true\n' }, async (dir) => {
+    assert.deepEqual(found(await install(path.join(dir, 'packages/a'))), [1, ['bad-pkg']]);
+    // npm does not read the settings of the workspace itself.
+    await writeFile(path.join(dir, '.npmrc'), '');
+    await writeFile(path.join(dir, 'packages/a/.npmrc'), 'package-lock=false\n');
+    assert.deepEqual(found(await install(path.join(dir, 'packages/a'))), [0, []]);
+  });
+});
+
+test('install: a setting that saves nothing does not make the old lockfile the answer', () =>
+  inTemp({ 'package.json': { ...APP, dependencies: { shifty: '1.0.0' } }, 'package-lock.json': { lockfileVersion: 3, packages: { '': { ...APP, dependencies: { shifty: '1.0.0' } }, 'node_modules/shifty': { version: '1.0.0', resolved: `${own.base}/shifty/-/shifty-1.0.0.tgz` } } } }, async (dir) => {
+    for (const line of ['save=false', 'lockfile-version=1']) await withOwnSettings(line, async () => assert.deepEqual(found(await install(dir, ['shifty@1.1.0'])), [1, ['bad-pkg']], line));
+  }));
+
+test('install: a folder that is no workspace may name packages that are not there', () =>
+  inTemp({
+    'package.json': WORKSPACE,
+    'packages/a/package.json': { name: 'a', version: '1.0.0', dependencies: { 'bad-pkg': '4.2.0' } },
+    'examples/demo/package.json': { name: 'demo', dependencies: { lib: 'file:../../dist', near: 'file:../near' }, workspaces: ['../../../x'] },
+    'examples/near/package.json': { name: 'near', dependencies: { gone: 'file:./gone.tgz' } },
+    'fixtures/tpl/package.json': { name: '{{name}}', dependencies: { x: './{{path}}' } },
+    'fixtures/broken/package.json': '{ not json',
+    'fixtures/odd/package.json/x': '',
+  }, async (dir) => {
+    assert.deepEqual(found(await install(dir)), [1, ['bad-pkg']]);
+    // In a real workspace the same thing is a reason to stop.
+    for (const [spec, why] of [['file:../../dist', /links lib to the folder dist, which the check could not read/], ['file:../../lib.tgz', /lib\.tgz/]]) {
+      await writeFile(path.join(dir, 'packages/a/package.json'), JSON.stringify({ name: 'a', version: '1.0.0', dependencies: { lib: spec } }));
+      const r = await install(dir);
+      assert.deepEqual([r.exitCode, r.passedThrough], [2, false]);
+      assert.match(r.error, why);
+    }
+  }));
+
 test('install: a package that comes from a web address one level down stops it', () =>
   inTemp({ 'package.json': APP }, async (dir) => {
     const asked = [];
@@ -141,6 +217,29 @@ test('install: a package from a web address that is installed already is named, 
     assert.match(r.notChecked.join(), /1 package from a repository, web address or file instead of a registry: helper \(http.*Already installed in this project/);
   });
 });
+
+test('install: after installing a package from an address, as the message says, it no longer stops', () =>
+  inTemp({ 'package.json': { ...APP, dependencies: { helper: `${other.base}/files/helper.tgz` } } }, async (dir) => {
+    // Forks often keep a name of their own, so the folder is not called like the package.
+    other.helper = { name: 'renamed-fork', version: '1.0.0' };
+    try {
+      assert.match((await install(dir)).error, /renamed-fork comes from http.*install it with your package manager first\. After that it no longer stops this check/);
+      await npm(['install', '--ignore-scripts'], dir);
+      const r = await install(dir);
+      assert.deepEqual([r.error, r.passedThrough], [undefined, true]);
+      assert.match(r.notChecked.join(), /renamed-fork \(http.*Already installed in this project/);
+
+      // Somebody puts another hash in the lockfile, for other code at the same address. npm would fetch that.
+      const lockfile = path.join(dir, 'package-lock.json');
+      const lock = await readFile(lockfile, 'utf8');
+      for (const integrity of [`"integrity": "sha512-${Buffer.alloc(64).toString('base64')}"`, '"license": "MIT"']) {
+        await writeFile(lockfile, lock.replace(/"integrity": "[^"]*"/, integrity));
+        assert.match((await install(dir)).error, /renamed-fork comes from http/, integrity);
+      }
+    } finally {
+      other.helper = { name: 'helper', version: '1.0.0' };
+    }
+  }));
 
 test('install: a lockfile entry that downloads another package stops it', () =>
   inTemp({ 'package.json': { ...APP, dependencies: { 'left-pad': '1.3.0' } }, 'package-lock.json': { lockfileVersion: 3, packages: { '': { ...APP, dependencies: { 'left-pad': '1.3.0' } }, 'node_modules/left-pad': { version: '1.3.0', resolved: 'https://registry.npmjs.org/bad-pkg/-/bad-pkg-4.2.0.tgz', integrity: 'sha512-AAAA' } } } }, async (dir) => {
@@ -202,6 +301,28 @@ test('install: packages of the project itself do not come from a registry, whate
     assert.doesNotMatch(r.notChecked.join(), /@acme/);
     assert.match((await install(dir, ['@acme/ui'])).error, /takes the @acme packages from http/);
   }));
+
+test('install: a registry with addresses of a form of its own can be chosen too', () =>
+  inTemp({ 'package.json': APP, '.npmrc': `@jsr:registry=${other.base}/\n` }, async (dir) => {
+    assert.match((await install(dir, ['@jsr/std__path'])).error, /takes the @jsr packages from http/);
+    const allowed = await install(dir, ['@jsr/std__path'], { allowRegistries: [other.base] });
+    await writeFile(path.join(dir, '.npmrc'), '');
+    const own = await withOwnSettings(`@jsr:registry=${other.base}/`, () => install(dir, ['@jsr/std__path']));
+    for (const r of [allowed, own]) {
+      assert.deepEqual([r.error, r.passedThrough], [undefined, true]);
+      assert.deepEqual(r.notChecked, [`1 package from ${new URL(other.base).host}, beyond the name (@jsr/std__path). The malware lists only know the public registries`]);
+    }
+  }));
+
+test('install: an address of the public registry in the lockfile is not where npm goes when the settings name another', () => {
+  const app = { ...APP, dependencies: { 'left-pad': '1.3.0', '@acme/x': '1.0.0' } };
+  const lock = { lockfileVersion: 3, packages: { '': app, 'node_modules/left-pad': { version: '1.3.0', resolved: 'https://registry.npmjs.org/left-pad/-/left-pad-1.3.0.tgz', integrity: 'sha512-AAAA' }, 'node_modules/@acme/x': { version: '1.0.0', resolved: 'https://registry.npmjs.org/@acme/x/-/x-1.0.0.tgz', integrity: 'sha512-AAAA' } } };
+  return inTemp({ 'package.json': app, 'package-lock.json': lock }, async (dir) => {
+    const r = await install(dir);
+    assert.deepEqual([r.error, r.passedThrough], [undefined, true]);
+    assert.deepEqual(r.notChecked, [`3 packages from ${new URL(own.base).host}, beyond the names (@acme/x, left-pad, nice-lib). The malware lists only know the public registries`]);
+  });
+});
 
 test('install: a registry in a lockfile that nobody chose stops it', () =>
   inTemp({ 'package.json': { ...APP, dependencies: { 'left-pad': '1.3.0' } }, 'package-lock.json': { lockfileVersion: 3, packages: { '': { ...APP, dependencies: { 'left-pad': '1.3.0' } }, 'node_modules/left-pad': { version: '1.3.0', resolved: 'https://npm.evil.example/left-pad/-/left-pad-1.3.0.tgz', integrity: 'sha512-AAAA' } } } }, async (dir) => {
@@ -285,6 +406,20 @@ test('install: pnpm does not write down registries, so they come from the settin
     assert.equal(r.passedThrough, true);
     assert.deepEqual(r.notChecked, ['1 package from npm.acme.example, beyond the name (@acme/ui). The malware lists only know the public registries']);
   }));
+
+test('install: with pnpm, a package from an address counts as installed wherever pnpm keeps it', () => {
+  const address = 'https://cdn.example/files/helper.tgz';
+  const lock = `lockfileVersion: '9.0'\npackages:\n  renamed-fork@${address}:\n    resolution: {tarball: ${address}}\n    version: 1.0.0\n  x@1.0.0: {}\n`;
+  return inTemp({ 'package.json': APP, 'node_modules/.pnpm/lock.yaml': lock }, async (dir) => {
+    const run = (text) => install(dir, ['x'], { pm: 'pnpm', resolveFn: (args) => resolveInstallTree({ ...args, execFn: fakePnpm(text).execFn }) });
+    assert.match((await run(lock)).error, /renamed-fork comes from https:/);
+    const place = path.join(dir, 'node_modules/.pnpm/renamed-fork@https+++cdn.example+files+helper.tgz/node_modules/renamed-fork');
+    await mkdir(place, { recursive: true });
+    await writeFile(path.join(place, 'package.json'), '{}');
+    assert.match((await run(lock)).notChecked.join(), /renamed-fork \(https.*Already installed in this project/);
+    assert.match((await run(lock.replace('{tarball', '{integrity: sha512-x, tarball'))).error, /renamed-fork comes from https:/);
+  });
+});
 
 test('install: links inside a workspace are followed once, and not in circles', () =>
   inTemp({ 'package.json': WORKSPACE, 'real/a/package.json': { name: 'a' }, 'packages/b/package.json': { name: 'b' }, 'x/f': '', 'y/f': '' }, async (dir) => {

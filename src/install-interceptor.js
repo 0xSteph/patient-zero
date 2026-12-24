@@ -5,7 +5,7 @@ import { checkTree } from './repo-check.js';
 import { fetchSource } from './skill-source.js';
 import { githubRepo } from './source-age.js';
 import { detectPackageManager, packageManagerCommand, resolveInstallTree } from './scanners/install-tree.js';
-import { describeSources, isOutside, mismatch } from './scanners/lockfiles.js';
+import { canAsk, describeSources, isOutside, mismatch } from './scanners/lockfiles.js';
 import { CannotCheck } from './scanners/project-copy.js';
 
 /**
@@ -138,7 +138,7 @@ export async function runInterceptor(args) {
     ...describeSources(resolved.filter((entry) => entry.known === 'registry')),
   ];
   if (args.osv) {
-    const packages = resolved.filter((entry) => !isOutside(entry)).map((entry) => ({ ...entry, artifact: installArtifact(entry) }));
+    const packages = resolved.filter(canAsk).map((entry) => ({ ...entry, artifact: installArtifact(entry) }));
     try {
       findings.push(...(await osvFindings(packages, findings, { fetchFn: args.fetchFn })));
     } catch (err) {

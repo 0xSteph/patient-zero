@@ -63,7 +63,7 @@ function readJson(text) {
 export async function copyProject(dest, { pm, cwd, pkgs, chosen }) {
   const folders = projectFolders(cwd);
   const files = new Map(); // full path -> contents, or null to copy it as it is
-  const settings = { registries: new Map(), refused: new Map(), useLockfile: true };
+  const settings = { registries: new Map(), refused: new Map() };
   const add = async (dir, name) => {
     const file = path.join(dir, name);
     if (!existsSync(file)) return '';
@@ -78,20 +78,30 @@ export async function copyProject(dest, { pm, cwd, pkgs, chosen }) {
     if (pm === 'pnpm') await readPnpmSettings(dir, await add(dir, 'pnpm-workspace.yaml'), settings, chosen);
   }
   if (settings.refused.has('')) throw refusal('This project takes its packages', settings.refused.get(''));
-  if (settings.useLockfile) for (const dir of folders) for (const name of LOCKFILES[pm]) await add(dir, name);
+  for (const dir of folders) for (const name of LOCKFILES[pm]) await add(dir, name);
 
-  const manifests = new Set(folders);
-  if (folders.some(hasWorkspaces)) for (const dir of await foldersWithManifest(folders.at(-1))) manifests.add(dir);
-  // The set grows while it is read: a local package can have local packages of its own.
-  for (const dir of manifests) {
-    for (const spec of localPackages(await add(dir, 'package.json'))) {
-      const target = path.resolve(dir, spec);
-      const info = await stat(target).catch(() => null);
-      if (info?.isDirectory()) manifests.add(target);
-      else if (info?.isFile()) files.set(target, null);
-      else throw new CannotCheck(`This project uses a package from ${target}, which does not exist`);
+  const manifests = new Set();
+  // The list grows while it is read: a local package can have local packages of its own.
+  const follow = async (dirs, required) => {
+    for (const dir of dirs) {
+      if (manifests.has(dir)) continue;
+      manifests.add(dir);
+      const doc = readJson(await add(dir, 'package.json'));
+      if (required) checkWorkspaces(doc?.workspaces?.packages ?? doc?.workspaces);
+      for (const spec of localPackages(doc)) {
+        const target = path.resolve(dir, spec);
+        const info = await stat(target).catch(() => null);
+        if (required && !info) throw new CannotCheck(`This project uses a package from ${target}, which does not exist`);
+        if (!required && path.parse(target).root !== path.parse(dir).root) continue;
+        if (info?.isDirectory()) dirs.push(target);
+        else if (info?.isFile()) files.set(target, null);
+      }
     }
-  }
+  };
+  await follow([...folders], true);
+  // Only the package manager knows which of these are workspaces. The rest can be examples or templates that
+  // name things nobody has built yet. When it is a workspace that does, checkLinks notices or npm fails.
+  if (folders.some(hasWorkspaces)) await follow(await foldersWithManifest(folders.at(-1)), false);
 
   // A scope that nothing here uses is no reason to stop, and neither are packages of the project itself.
   const ownNames = new Set([...manifests].map((dir) => readJson(files.get(path.join(dir, 'package.json')))?.name));
@@ -139,7 +149,7 @@ async function foldersWithManifest(root) {
   async function walk(dir, real, left = []) {
     if ((count += 1) > MAX_FOLDERS) throw new CannotCheck(`This project has more than ${MAX_FOLDERS} folders, too many to look for workspaces in`);
     const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
-    if (entries.some((e) => e.name === 'package.json')) out.push(dir);
+    if (entries.some((e) => e.name === 'package.json' && !e.isDirectory())) out.push(dir);
     for (const e of entries) {
       if (SKIP.has(e.name)) continue;
       const full = path.join(dir, e.name);
@@ -156,9 +166,7 @@ async function foldersWithManifest(root) {
 }
 
 /** The folders and files on this machine that a package.json has as dependencies. */
-function localPackages(text) {
-  const doc = readJson(text);
-  checkWorkspaces(doc?.workspaces?.packages ?? doc?.workspaces);
+function localPackages(doc) {
   return DEPENDENCIES.flatMap((key) => Object.values(doc?.[key] ?? {}))
     .filter((spec) => typeof spec === 'string' && /^(?:(?:file|link):|\.{1,2}(?:[\\/]|$)|[\\/]|[a-z]:[\\/])/i.test(spec))
     .map((spec) => spec.replace(/^(?:file|link):(?:\/\/(?=\/))?/i, ''));
@@ -194,7 +202,6 @@ async function readNpmrc(file, settings, chosen) {
     const scope = /^(?:(@[^:/]+):)?registry$/.exec(key);
     if (scope && !(await addRegistry(scope[1] ?? '', value, settings, chosen))) continue;
     if (key.startsWith('//') && !(await chosen.knowsHost(`https:${key}`))) continue;
-    if (key === 'package-lock' && value === 'false') settings.useLockfile = false;
     lines.push(line);
   }
   return `${lines.join('\n')}\n`;
@@ -264,7 +271,8 @@ function parseUrl(text) {
   }
 }
 
-function registriesIn(settings) {
+/** The registries in the answer to `config list`, by scope, with '' for all other packages. */
+export function registriesIn(settings) {
   const out = new Map();
   const add = (key, value) => {
     const scope = /^(?:(@[^:/]+):)?registry$/.exec(key);

@@ -113,7 +113,7 @@ Works out everything the install would pull in, checks all of it, and only then 
 
 It also stops, and says why, when a package comes from a place the malware lists don't cover:
 
-- **A web address or repository**, even when a normal package asks for it. One that is already installed in the project is named, but does not stop the install.
+- **A web address or repository**, even when a normal package asks for it. One that is already installed in the project, with the same contents, is named but does not stop the install.
 - **A registry that only the project names.** If you trust it, add `--allow-registry <url>` or put it in your own npm settings. Its packages are then checked by name only, and you are told so.
 
 For packages you ask for from a GitHub repository (`github:owner/repo`), the install scripts and agent files are read first. The rest of the package's code is not reviewed.
@@ -154,7 +154,7 @@ Package versions are checked against two sources:
 - **[OSV.dev](https://osv.dev), live.** Every malicious npm and PyPI package reported to the OpenSSF database.
 - **A bundled list** of the packages in [named attacks](docs/ATTACKS.md), which also works offline.
 
-A lockfile entry is judged by the address it downloads from, not by the name it gives itself. What no list can answer for is listed under "Not checked" and not counted, such as Python packages without an exact version or packages from a web address.
+A lockfile entry is judged by the address it downloads from, not by the name it gives itself. What no list can answer for is listed under "Not checked" and not counted, such as Python packages without an exact version, packages from a web address, or an MCP server whose command does not say what it downloads.
 
 ### What leaves your machine
 

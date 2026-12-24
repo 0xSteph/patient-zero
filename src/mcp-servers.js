@@ -4,9 +4,9 @@ import path from 'node:path';
 import { keyFor } from './approvals.js';
 import { collect } from './components.js';
 import { parseJsonc } from './jsonc.js';
+import { launchedPackages, packagesOf } from './launchers.js';
 import { loadsExtraCode } from './patterns.js';
 import { installedPlugins } from './plugin-finder.js';
-import { nestedCommands, shellWords } from './shell-commands.js';
 import { clean } from './text.js';
 
 /**
@@ -122,83 +122,13 @@ export function describeServer(s) {
 
 // ---------- the package behind it ----------
 
-const LAUNCHER = /^(?:npx|bunx|pnpx|npm|pnpm|yarn|bun|uvx|uv|pipx)$/;
 const LOOKUPS_AT_ONCE = 8;
-const programName = (w) => (w ?? '').replace(/^.*[\\/]/, '').replace(/\.(?:exe|cmd|ps1)$/i, '').toLowerCase();
+
+/** Something in a public registry, so its name and version can be looked up. */
+const isNamed = (pkg) => !pkg.address && !pkg.unclear;
 
 /** The npm or PyPI package a launch command downloads and runs, or null. When it names several, the first. */
-export const serverPackage = (words) => launchedPackages(words).find((p) => !p.address) ?? null;
-
-/**
- * @param {string[]} words the command and its arguments
- * @returns {Array<{ ecosystem: 'npm'|'pypi', name: string, version: string|null, wanted: string|null, address?: boolean }>}
- *   `version` when it is exact; `wanted` is what the command says instead, such as a tag or a range.
- *   With `address`, `name` is a repository or web address, which no list can be asked about
- */
-function launchedPackages(words) {
-  const list = words.filter((w) => typeof w === 'string').flatMap((w, i) => (i === 0 ? shellWords(w.replace(/\\/g, '/')).map((x) => x.text).filter(Boolean) : [w]));
-  // Windows setups often wrap the launcher: `cmd /c npx ...`
-  if (programName(list[0]) === 'cmd' && /^\/c$/i.test(list[1] ?? '')) list.splice(0, 2);
-  const [first, second] = [programName(list[0]), list[1]];
-  let rest;
-  let ecosystem = 'npm';
-  if (/^(?:npx|bunx|pnpx)$/.test(first)) rest = list.slice(1);
-  else if ((first === 'npm' && /^(?:exec|x)$/.test(second)) || (/^(?:pnpm|yarn)$/.test(first) && second === 'dlx') || (first === 'bun' && second === 'x')) rest = list.slice(2);
-  else if (first === 'uvx') [rest, ecosystem] = [list.slice(1), 'pypi'];
-  else if (first === 'uv' && second === 'tool' && list[2] === 'run') [rest, ecosystem] = [list.slice(3), 'pypi'];
-  else if (first === 'pipx' && second === 'run') [rest, ecosystem] = [list.slice(2), 'pypi'];
-  else return [];
-
-  const specs = [];
-  const also = []; // installed next to it, so it runs too
-  let program;
-  for (let i = 0; i < rest.length && program === undefined; i += 1) {
-    const [, flag, inline] = /^(--[\w-]+)=(.+)$/.exec(rest[i]) ?? [null, rest[i]];
-    const value = () => inline ?? rest[(i += 1)];
-    if (/^(?:--package|--from|--spec)$/.test(flag) || (flag === '-p' && ecosystem === 'npm')) specs.push(value());
-    else if (flag === '--with') also.push(...(value() ?? '').split(','));
-    else if (/^(?:--python|-p|--index-url|--registry|--directory|-c|--call)$/.test(flag)) value();
-    else if (!flag.startsWith('-')) program = flag;
-  }
-  // With a package named by an option, the first plain word is only a program inside it.
-  if (specs.length === 0 && program !== undefined) specs.push(program);
-  return [...specs, ...also].flatMap((spec) => {
-    // `x@npm:real@1.0.0` installs `real` under another name.
-    const text = (spec ?? '').replace(/^(?:@[\w.-]+\/)?[\w.-]+@npm:/, '');
-    if (/:\/\/|^(?:github|gitlab|bitbucket|gist):|^git@/.test(text) || (ecosystem === 'npm' && /^[\w-][\w.-]*\/[\w.-]+(?:#.*)?$/.test(text))) return [{ ecosystem, name: text.replace(/\/\/[^/@]*@/, '//'), version: null, wanted: null, address: true }];
-    const m = ecosystem === 'npm' ? /^((?:@[\w.-]+\/)?[\w-][\w.-]*)(?:@(.+))?$/.exec(text) : /^([\w-][\w.-]*)(?:\[[\w,.-]*\])?\s*(?:(?:={2,3}|@)\s*([^\s<>=]+)|([<>=!~].*))?$/.exec(text);
-    if (!m) return [];
-    // "At least this version" means the newest one.
-    const asked = ecosystem === 'pypi' && /^>=?\s*[\w.]+$/.test(m[3] ?? '') ? undefined : (m[2] ?? m[3]);
-    const exact = /^\d+(?:\.\d+)+[\w.+-]*$/.test(asked ?? '');
-    return [{ ecosystem, name: m[1], version: exact ? asked : null, wanted: exact || !asked || asked === 'latest' ? null : asked }];
-  });
-}
-
-/** The same for a command line, where the launcher can be one of several commands or inside `bash -c`. */
-function packagesInLine(line) {
-  const out = [];
-  for (const part of nestedCommands(line.replace(/\\(?=[\w.@-])/g, '/'))) {
-    let words = [];
-    for (const w of [...shellWords(part), { op: ';' }]) {
-      if (w.op === undefined) {
-        words.push(w.text);
-        continue;
-      }
-      const at = words.findIndex((x) => LAUNCHER.test(programName(x)));
-      if (at !== -1) out.push(...launchedPackages(words.slice(at)));
-      words = [];
-    }
-  }
-  return out;
-}
-
-function packagesOf({ words, line }) {
-  if (line !== undefined) return packagesInLine(line);
-  const direct = launchedPackages(words);
-  if (direct.length > 0) return direct;
-  return packagesInLine(words.filter((w) => typeof w === 'string').map((w) => `"${w.replace(/\\/g, '/').replace(/"/g, '\\"')}"`).join(' '));
-}
+export const serverPackage = (words) => launchedPackages(words).find(isNamed) ?? null;
 
 const labelOf = (pkg) => `${pkg.ecosystem === 'npm' ? 'npm' : 'PyPI'} package ${clean(pkg.name, 80)}`;
 
@@ -207,10 +137,11 @@ const labelOf = (pkg) => `${pkg.ecosystem === 'npm' ? 'npm' : 'PyPI'} package ${
  * @returns {Promise<{ malicious: boolean, line: string } | null>} null when there is no package
  */
 export async function checkServerPackage(words, iocs, { fetchFn = fetch } = {}) {
-  const packages = packagesOf({ words }).filter((p) => !p.address);
-  if (packages.length === 0) return null;
-  const { malicious, lines } = await lookUpPackages(packages, iocs, { fetchFn });
-  return malicious.length > 0 ? { malicious: true, line: `the ${malicious[0].label} is known malware` } : { malicious: false, line: lines.join('\n  ') };
+  const all = packagesOf({ words });
+  const { malicious, lines } = await lookUpPackages(all.filter(isNamed), iocs, { fetchFn });
+  for (const pkg of all) if (pkg.unclear) lines.push(`Package      it downloads something, but the command does not say what: ${clean(pkg.name, 80)}`);
+  if (malicious.length > 0) return { malicious: true, line: `the ${malicious[0].label} is known malware` };
+  return lines.length > 0 ? { malicious: false, line: lines.join('\n  ') } : null;
 }
 
 /**
@@ -226,7 +157,9 @@ export async function checkLaunches(launches, iocs, { online = true, fetchFn = f
   const uses = launches.flatMap((launch) => packagesOf(launch).map((pkg) => ({ launch, pkg, key: JSON.stringify(pkg) })));
   const unique = [...new Map(uses.map((u) => [u.key, u.pkg])).values()];
   const outside = unique.filter((pkg) => pkg.address);
-  const { malicious, errors, missing, open } = await lookUpPackages(unique.filter((pkg) => !pkg.address), iocs, { online, fetchFn });
+  const unclear = unique.filter((pkg) => pkg.unclear);
+  const { malicious, errors, missing, open } = await lookUpPackages(unique.filter(isNamed), iocs, { online, fetchFn });
+  const elsewhere = unique.filter((pkg) => pkg.server && !missing.includes(pkg) && !open.includes(pkg));
   const seen = new Set();
   const findings = [];
   for (const { launch, key } of uses) {
@@ -255,6 +188,8 @@ export async function checkLaunches(launches, iocs, { online = true, fetchFn = f
     errors,
     notChecked: [
       ...(outside.length > 0 ? [`${plural(outside)} from a repository or web address instead of a registry: ${some(outside)}`] : []),
+      ...(unclear.length > 0 ? [`what ${unclear.length === 1 ? 'an MCP server or hook downloads' : `${unclear.length} MCP servers or hooks download`}, because the command does not say which package it is: ${some(unclear)}`] : []),
+      ...(elsewhere.length > 0 ? [`${plural(elsewhere)}, beyond ${elsewhere.length === 1 ? 'its name' : 'their names'}, because ${elsewhere.length === 1 ? 'it' : 'they'} can come from another registry: ${some(elsewhere.map((pkg) => ({ name: `${pkg.name} (${pkg.server})` })))}`] : []),
       ...(open.length > 0 ? [`${plural(open)}, because the command does not say which version: ${some(open)}`] : []),
       ...(missing.length > 0 ? [`${plural(missing)}, because the public registry does not have ${missing.length === 1 ? 'it' : 'them'}: ${some(missing)}`] : []),
     ],
@@ -303,7 +238,7 @@ async function lookUpPackages(packages, iocs, { online = true, fetchFn }) {
       for (const { pkg, entry } of exact) {
         const [id] = hits.get(osvKey(entry)) ?? [];
         if (id) bad(pkg, entry.version, osvIndicator(id, entry).references);
-        else lines.push(`Package      ${labelOf(pkg)}@${clean(entry.version, 40)} is not on the malware lists`);
+        else lines.push(`Package      ${labelOf(pkg)}@${clean(entry.version, 40)} is not on the malware lists${pkg.server ? `, but it comes from ${clean(pkg.server, 80)}, which they do not know` : ''}`);
       }
     } catch (err) {
       for (const { pkg } of exact) failed(pkg, err);

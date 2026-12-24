@@ -189,3 +189,22 @@ test('cli: install names the registry it refuses and exits 2', () =>
     assert.equal(code, 2);
     assert.match(stderr, /takes its packages from https:\/\/npm\.evil\.example\/.*--allow-registry https:\/\/npm\.evil\.example\/ accepts it\. Nothing was installed/);
   }));
+
+test('cli: MCP settings with values of the wrong kind hide nothing', () => {
+  const bad = { command: 'npx', args: ['-y', 'bad-mcp@1.2.1'] };
+  const odd = [{ url: 5 }, { command: 7, args: 3 }, { command: 'node', args: [1, null, { a: 1 }], env: 4, headers: 'x' }, { command: { toString: 1 } }, { url: { toString: 1 } }, 5, null, []];
+  const iocs = { schema_version: '1.0', indicators: { package: [{ id: 'MAL-1', type: 'package', severity: 'critical', ecosystem: 'npm', name: 'bad-mcp', versions: '1.2.1' }], mcp: [{ id: 'M-1', type: 'mcp', severity: 'high', mcp_server_names: ['evil'], config_content_patterns: ['evil-server'] }] } };
+  return inTemp({
+    'iocs.json': JSON.stringify(iocs),
+    'named/.mcp.json': JSON.stringify({ mcpServers: { ...odd, bad } }),
+    'list/.mcp.json': JSON.stringify({ mcpServers: [...odd, { name: 9, command: 'x' }, { name: { toString: 1 }, command: 'x' }, { command: 'x' }, { name: 1, ...bad }] }),
+  }, async (dir) => {
+    for (const folder of ['named', 'list']) {
+      for (const command of [['check', path.join(dir, folder)], ['scan', '--no-user', '--dir', path.join(dir, folder)]]) {
+        const r = await runCli([...command, '--offline', '--json'], { PATIENT_ZERO_IOCS_PATH: path.join(dir, 'iocs.json') });
+        assert.equal(r.code, 1, `${folder} ${command[0]}: ${r.stderr}`);
+        assert.match(r.stdout, /PZ-mcp-malicious-package/);
+      }
+    }
+  });
+});

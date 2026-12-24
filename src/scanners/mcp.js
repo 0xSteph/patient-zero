@@ -120,15 +120,31 @@ export function extractMcpServers(doc) {
     return entries
       .filter(([, s]) => s && typeof s === 'object')
       .map(([name, s]) => ({
-        name,
-        command: Array.isArray(s.command) ? s.command.join(' ') : s.command,
-        args: Array.isArray(s.args) ? s.args : [],
-        url: s.url ?? s.serverUrl ?? s.httpUrl,
-        env: s.env && typeof s.env === 'object' ? s.env : undefined,
-        headers: s.headers && typeof s.headers === 'object' ? s.headers : undefined,
+        name: text(name),
+        command: Array.isArray(s.command) ? s.command.map(plain).join(' ') : plain(s.command),
+        args: Array.isArray(s.args) ? s.args.map(plain) : [],
+        url: text(s.url ?? s.serverUrl ?? s.httpUrl),
+        env: values(s.env),
+        headers: values(s.headers),
         headersHelper: typeof s.headersHelper === 'string' ? s.headersHelper : undefined,
         type: s.type,
         cwd: typeof s.cwd === 'string' ? s.cwd : undefined,
       }));
   });
 }
+
+/**
+ * Settings can hold anything where a text belongs. Some objects cannot be turned into text at all,
+ * and an error over one odd server would hide what was found in the others.
+ */
+function plain(value) {
+  if (value === null || typeof value !== 'object') return value;
+  try {
+    return JSON.stringify(value);
+  } catch {
+    return '[unreadable]';
+  }
+}
+
+const text = (value) => (value === undefined || value === null ? undefined : String(plain(value)));
+const values = (map) => (map && typeof map === 'object' ? Object.fromEntries(Object.entries(map).map(([k, v]) => [k, plain(v)])) : undefined);

@@ -1,13 +1,13 @@
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import '../safe-start.js'; // cmd.exe looks in the current folder first unless told otherwise
 import { realPath } from '../skill-finder.js';
 import { parsePackageLock, parsePnpmLock } from './lockfile-parsers.js';
-import { CannotCheck, chosenRegistries, copyProject, LOCKFILES, projectFolders, PUBLIC_REGISTRY } from './project-copy.js';
+import { CannotCheck, chosenRegistries, copyProject, LOCKFILES, projectFolders, PUBLIC_REGISTRY, registriesIn } from './project-copy.js';
 
 const run = promisify(execFile);
 
@@ -67,10 +67,18 @@ export async function resolveInstallTree({ pm, pkgs, cwd, allowRegistries = [], 
     const chosen = chosenRegistries({ allowed: allowRegistries, listSettings: () => ownSettings(pm, start, cwd) });
     const project = await copyProject(temp, { pm, cwd, pkgs, chosen });
     const places = project.folders.map((dir) => project.copyOf(dir));
+    if (pm === 'npm') {
+      // npm's own answer, because the setting can be in four files or the environment, under two names.
+      const settings = await projectSettings(start, places[0]);
+      project.registries = registriesIn(settings);
+      // Below, npm is told to read and write the lockfile. The real install would not.
+      if ('package-lock' in settings && !settings['package-lock']) await Promise.all(places.flatMap((dir) => LOCKFILES.npm.map((name) => rm(path.join(dir, name), { force: true }))));
+    }
     const lockfiles = () => Promise.all(places.flatMap((dir) => LOCKFILES[pm].map((name) => path.join(dir, name))).map(async (file) => [file, await readFile(file, 'utf8').catch(() => null)]));
 
     const before = new Map(await lockfiles());
-    if (pm === 'npm') await start(['install', '--package-lock-only', '--ignore-scripts', '--no-audit', '--no-fund', ...pkgs], places[0]);
+    // With `save=false` in the settings npm would write nothing, and the old lockfile would pass for the answer.
+    if (pm === 'npm') await start(['install', '--package-lock-only', '--save', '--lockfile-version=3', '--ignore-scripts', '--no-audit', '--no-fund', ...pkgs], places[0]);
     else await start(['add', '--lockfile-only', '--ignore-scripts', '--reporter=silent', ...pkgs], places[0]);
 
     // The one that was written is the one that counts. Nothing is written when it is all there already.
@@ -83,7 +91,7 @@ export async function resolveInstallTree({ pm, pkgs, cwd, allowRegistries = [], 
       if (pm === 'npm') checkLinks(JSON.parse(text), path.dirname(file));
       entries.push(...(await (pm === 'npm' ? parsePackageLock : parsePnpmLock)(file)));
     }
-    const isInstalled = await installedPackages(project.folders);
+    const isInstalled = await installedPackages(pm, project.folders);
     return await Promise.all(entries.map((entry) => withOrigin(entry, { pm, project, chosen, isInstalled })));
   } finally {
     await rm(temp, { recursive: true, force: true });
@@ -108,13 +116,31 @@ function checkLinks({ packages = {} }, dir) {
 async function withOrigin(entry, { pm, project, chosen, isInstalled }) {
   const refusedScope = [...project.refused.keys()].find((scope) => entry.name.startsWith(`${scope}/`));
   if (refusedScope) return { ...entry, registry: project.refused.get(refusedScope), address: project.refused.get(refusedScope) };
-  if (entry.registry || entry.git || entry.address) {
-    if (entry.registry && (await chosen.serves(entry, project.registries))) return { ...entry, known: 'registry' };
+  if (entry.registry) {
+    if (await chosen.serves(entry, project.registries)) return { ...entry, known: 'registry' };
     return isInstalled(entry) ? { ...entry, known: 'installed' } : entry;
   }
-  // pnpm does not write down which registry a package is from, so work it out from the settings.
-  const from = pm === 'pnpm' ? await chosen.registryFor(entry.name, project.registries) : PUBLIC_REGISTRY;
+  if (entry.git || entry.address) {
+    if (isInstalled(entry)) return { ...entry, known: 'installed' };
+    // Registries such as JSR keep their files at addresses of a form of their own.
+    if (!/^https?:/.test(entry.address ?? '') || chosen.isPublic(entry.address) || !(await chosen.isAllowed(entry.address))) return entry;
+    return { ...entry, ...(namesPackage(entry) ? { registry: hostOf(entry.address) } : {}), known: 'registry' };
+  }
+  // npm asks the registry in the settings for what the lockfile has from the public one, whatever the
+  // scope. pnpm does not write down which registry a package is from. Both follow from the settings.
+  const from = pm === 'npm' && entry.public ? project.registries.get('') ?? PUBLIC_REGISTRY : await chosen.registryFor(entry.name, project.registries);
   return chosen.isPublic(from) ? entry : { ...entry, registry: hostOf(from), address: from, known: 'registry' };
+}
+
+/** Does the address say which package is behind it, in whatever way? */
+function namesPackage({ name, version, address }) {
+  let where;
+  try {
+    where = decodeURIComponent(new URL(address).pathname);
+  } catch {
+    return false;
+  }
+  return where.includes(`/${name}/`) && Boolean(version) && where.split('/').at(-1).includes(version);
 }
 
 const hostOf = (url) => {
@@ -126,21 +152,44 @@ const hostOf = (url) => {
 };
 
 /**
- * Tells whether a package from outside a registry is in node_modules already, at the same address.
+ * Tells whether a package from outside a registry is in node_modules already, with the same contents.
  * Then this install does not bring it in, and refusing would make a project that has one unusable.
  */
-async function installedPackages(folders) {
+async function installedPackages(pm, folders) {
   const found = new Set();
-  const key = (e) => JSON.stringify([e.name, e.version, e.git ?? e.address]);
+  const key = (e) => JSON.stringify([e.name, e.version, e.git ?? e.address, e.integrity]);
+  // npm fetches a package again when anything about it differs, such as the list of its programs. Only the hash of
+  // the contents makes sure that it gets the same thing then. A commit is a hash as well.
+  // pnpm keeps what is at the same address, and older versions write down no hash for it.
+  const isFixed = (e) => pm === 'pnpm' || e.integrity || /[#=][0-9a-f]{40}$/i.test(e.git ?? '');
   for (const dir of folders) {
     const modules = path.join(dir, 'node_modules');
-    for (const [file, parse] of [['.package-lock.json', parsePackageLock], ['.pnpm/lock.yaml', parsePnpmLock]]) {
-      const entries = await parse(path.join(modules, file)).catch(() => []);
-      // The list alone proves nothing: the package manager fetches again what is not there.
-      for (const e of entries) if (existsSync(path.join(modules, e.name, 'package.json'))) found.add(key(e));
-    }
+    const list = pm === 'pnpm' ? await parsePnpmLock(path.join(modules, '.pnpm/lock.yaml')).catch(() => []) : await parsePackageLock(path.join(modules, '.package-lock.json')).catch(() => []);
+    const outside = list.filter((e) => (e.git || e.address) && isFixed(e));
+    const store = pm === 'pnpm' && outside.length > 0 ? await readdir(path.join(modules, '.pnpm')).catch(() => []) : [];
+    // The list alone proves nothing: the package manager fetches again what is not there. npm names the folder
+    // itself, because it can have another name than the package. pnpm keeps all of them in one place.
+    const places = (e) => (pm === 'npm' ? (e.paths ?? []).map((p) => path.join(dir, p)) : [path.join(modules, e.name), ...store.map((name) => path.join(modules, '.pnpm', name, 'node_modules', e.name))]);
+    for (const e of outside) if (places(e).some((place) => existsSync(path.join(place, 'package.json')))) found.add(key(e));
   }
   return (entry) => found.has(key(entry));
+}
+
+/** The settings that apply in a folder, as the package manager itself sees them. */
+async function listSettings(pm, start, dir, env) {
+  const { stdout } = await start(['config', 'list', ...(pm === 'npm' ? ['-l'] : []), '--json'], dir, env);
+  return JSON.parse(stdout);
+}
+
+/** npm refuses to list its settings in a workspace, where those of the folder around it apply. */
+async function projectSettings(start, dir) {
+  try {
+    return await listSettings('npm', start, dir);
+  } catch (err) {
+    const root = (await start(['prefix'], dir)).stdout.trim();
+    if (path.relative(root, dir) === '') throw err;
+    return listSettings('npm', start, root);
+  }
 }
 
 /** The settings of the person, from outside any project. */
@@ -156,8 +205,7 @@ async function ownSettings(pm, start, cwd) {
   }
   const empty = await mkdtemp(path.join(tmpdir(), 'p0-settings-'));
   try {
-    const { stdout } = await start(['config', 'list', ...(pm === 'npm' ? ['-l'] : []), '--json'], empty, env);
-    return JSON.parse(stdout);
+    return await listSettings(pm, start, empty, env);
   } finally {
     await rm(empty, { recursive: true, force: true });
   }
