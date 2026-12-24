@@ -5,6 +5,7 @@ import { keyFor, loadApprovals, updateApprovals } from './approvals.js';
 import { describe } from './capabilities.js';
 import { inspect, installedPlugins, isTrusted, malicious, record, serversOnDisk } from './guard.js';
 import { checkTree, filesUnder, fingerprint } from './repo-check.js';
+import { describeAi } from './reporter.js';
 import { skillDirs, findSkill } from './skill-finder.js';
 import { clean } from './text.js';
 
@@ -17,7 +18,7 @@ export async function lookUp(name, iocs, { home, cwd }) {
   for (const target of await findSkill(name, { home, cwd })) {
     const result = await inspect(target, iocs);
     const key = keyFor(target.kind, target.path);
-    out.push({ label: `${target.kind} ${target.path}`, key, records: { [key]: record(result, target) }, lines: describe(result.capabilities), blocked: malicious(result, clean(name))?.reason ?? null, odd: oddities(result) });
+    out.push({ label: `${target.kind} ${target.path}`, key, records: { [key]: record(result, target) }, lines: describe(result.capabilities), blocked: malicious(result, clean(name))?.reason ?? null, odd: oddities(result), texts: result.texts });
   }
   for (const plugin of (await installedPlugins(home)).filter((p) => p.name === name)) out.push(await pluginEntry(plugin, iocs));
   for (const s of (await serversOnDisk({ home, cwd })).filter((x) => x.name === name && !x.plugin)) out.push(serverEntry(s, { home, cwd }));
@@ -32,7 +33,7 @@ async function pluginEntry(plugin, iocs) {
   const records = { [key]: { ...record({ ...result, relFiles: filesUnder(result.files, result.root) }, target), name: clean(plugin.name) } };
   for (const dir of result.skillDirs) records[keyFor('skill', dir)] = record({ relFiles: filesUnder(result.files, dir), capabilities: result.capabilities }, { path: dir });
   for (const s of result.mcp) Object.assign(records, serverRecord('plugin', `plugin:${plugin.name}:${s.name}`, [s], ''));
-  return { label: `plugin ${plugin.path}`, key, records, lines: describe(result.capabilities), blocked: malicious(result, clean(plugin.name))?.reason ?? null, odd: oddities(result) };
+  return { label: `plugin ${plugin.path}`, key, records, lines: describe(result.capabilities), blocked: malicious(result, clean(plugin.name))?.reason ?? null, odd: oddities(result), texts: result.texts };
 }
 
 /** Things worth a look that are not enough to block. */
@@ -50,7 +51,7 @@ function serverEntry(s, { home, cwd }) {
 }
 
 /** Show what `name` is and record it as approved if the person at the terminal agrees. */
-export async function approve(name, iocs, { home, cwd, print, confirm = askInTerminal }) {
+export async function approve(name, iocs, { home, cwd, print, confirm = askInTerminal, review = async () => null }) {
   const entries = await lookUp(name, iocs, { home, cwd });
   if (entries.length === 0) throw new Error(`nothing called "${name}" was found on this machine`);
   let approved = 0;
@@ -60,6 +61,8 @@ export async function approve(name, iocs, { home, cwd, print, confirm = askInTer
       print(`\n${entry.blocked}\nThis cannot be approved.\n`);
       continue;
     }
+    const ai = entry.texts?.size > 0 ? await review(entry.texts) : null;
+    if (ai) print(`\nAI second opinion\n${[...describeAi(ai), ...ai.findings.map((f) => `- ${f.indicator.severity === 'low' ? 'Possibly: ' : ''}${f.indicator.description} (${clean(f.artifact.file)})`)].map((l) => `  ${l}`).join('\n')}\n`);
     if (!(await confirm('Approve this? [y/N] '))) continue;
     await updateApprovals(home, (doc) => void Object.assign(doc.approved, entry.records));
     approved += 1;

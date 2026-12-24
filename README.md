@@ -40,6 +40,15 @@ What it can do
   Warning: It can read credentials and also reach the internet.
 ```
 
+**Want a second opinion?** Rules only catch what someone thought of. Add `--ai` and Claude Code reads the files as well:
+
+```sh
+npx patient-zero@latest check owner/repo --ai
+npx patient-zero@latest check owner/repo --ai-command "ollama run qwen3"   # your own model instead
+```
+
+It can add a concern but never clear one, and it is off unless you ask for it. It also works with `approve`. [How it is kept in check](docs/SKILLS.md#the-ai-second-opinion).
+
 ## A gatekeeper for Claude Code
 
 ```sh
@@ -121,6 +130,8 @@ Package versions are checked against two sources:
 ### What leaves your machine
 
 Package names and versions from your lockfiles go to `api.osv.dev`. If you have private package names you don't want to send, use `--offline`: only named attacks are checked then. The threat list is downloaded from this repo. When you check something from GitHub, or the guard sees one being installed, GitHub is asked how old the repository and its account are. Nothing else is sent.
+
+With `--ai`, the contents of the files being checked go to Anthropic through your own Claude Code login, and count towards your plan. Files that usually hold secrets, such as `.env` and private keys, are left out. With `--ai-command`, they go to the program you name instead.
 
 ## Exit codes
 

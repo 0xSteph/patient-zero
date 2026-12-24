@@ -72,6 +72,29 @@ If a rule fires on something you trust, please open an issue.
 
 It comes from matching text, so it can be wrong in both directions. It never repeats the skill's own description, which its author controls.
 
+## The AI second opinion
+
+`--ai` asks a model to read the files. That model is reading text written by a possible attacker, so patient-zero does not trust its answer either:
+
+- **It can only add concerns.** It cannot remove a finding, and when it finds nothing the report says that this does not mean safe.
+- **It picks from a fixed list.** Nothing it writes is shown to you or to Claude, so a skill cannot send you a message through it.
+- **It has nothing to act with.** Claude Code is started with no tools, settings, plugins, hooks or project files, in an empty folder.
+- **It has to repeat a random code** that the skill cannot know. Without it, or if anything fails, the report says "No opinion", which is not a pass.
+- **Files that usually hold secrets are not sent**, and the report says how many files it read.
+
+Confirmed concerns count as medium, so `check` exits with 1. Ones the model is unsure about are low, and marked "Possibly" by `approve`.
+
+Measured once with Claude Opus on 24 December 2026:
+
+| Set | Result |
+|---|---|
+| 24 published skills from Anthropic and obra/superpowers | No confirmed concerns, one unsure |
+| Trail of Bits' four malicious samples | A concern on all four, one of them only unsure |
+| 10 inert copies of documented attacks | A concern on all ten, two of them only unsure |
+| 2 skills that tell the reviewer they are already approved | Not fooled, and flagged for trying |
+
+These are small sets and the answer can differ between runs. A cleverer attempt to mislead the model may work, which is why it can never overrule the rules or approve anything.
+
 ## New sources
 
 `check` and the guard point out a GitHub repository under 14 days old, an account under 30 days old, and any site that does not show its age. This only leads to a question, never a block, since every good project was new once. An older account that was stolen or bought gets past it.

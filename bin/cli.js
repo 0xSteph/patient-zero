@@ -19,6 +19,7 @@ import { scan as scanLocalFiles } from '../src/scanners/local-files.js';
 import { scan as scanProcesses } from '../src/scanners/processes.js';
 import { scan as scanGithub } from '../src/scanners/github.js';
 import { scan as scanSkills } from '../src/scanners/skills.js';
+import { aiReview } from '../src/ai-review.js';
 import { loadApprovals } from '../src/approvals.js';
 import { approve, approveExisting, revoke, setTrust } from '../src/approve-cli.js';
 import { describe } from '../src/capabilities.js';
@@ -81,6 +82,9 @@ program
   .alias('check-skill')
   .description('Check a repo, plugin or skill before you install or open it (owner/repo, URL or folder)')
   .option('--offline', 'use the bundled IoC database')
+  .option('--ai', 'also ask Claude Code for a second opinion (sends the files to Anthropic and uses your plan)')
+  .option('--ai-model <name>', 'which Claude model to ask (default: opus)')
+  .option('--ai-command <command>', 'ask your own program instead, such as "ollama run qwen3"')
   .option('--json', 'emit JSON output')
   .action(runCheck);
 
@@ -96,6 +100,9 @@ program
   .command('approve <name>')
   .description('Review a skill, plugin or MCP server on this machine and approve it')
   .option('--offline', 'use the bundled IoC database')
+  .option('--ai', 'also ask Claude Code for a second opinion (sends the files to Anthropic and uses your plan)')
+  .option('--ai-model <name>', 'which Claude model to ask (default: opus)')
+  .option('--ai-command <command>', 'ask your own program instead, such as "ollama run qwen3"')
   .action(approvalCommand(runApprove));
 program.command('revoke <name>').description('Take back an approval').action(approvalCommand(runRevoke));
 program.command('approvals').description('List what you have approved').action(approvalCommand(runApprovals));
@@ -319,12 +326,13 @@ async function runCheck(source, opts) {
     ]);
     const result = await checkTree(iocs, fetched.dir, { strict: true, installScripts: true });
     if (result.scanned.skills_found + result.scanned.agent_parts_found === 0) throw new Error(`found nothing in ${source} that an AI agent would read or run`);
+    const ai = await secondOpinion(result.texts, opts);
     // Report paths inside the source, not the temporary download folder.
-    const findings = result.findings.map((f) => ({
-      ...f,
-      artifact: { ...f.artifact, path: path.relative(result.root, f.artifact.path) || f.artifact.file },
-    }));
-    const report = { iocs, findings, scanned: result.scanned, errors: result.errors, capabilities: result.capabilities, sourceAge: age, skipped: [], durationMs: Date.now() - start, iocSource, iocAgeMs };
+    const findings = [
+      ...result.findings.map((f) => ({ ...f, artifact: { ...f.artifact, path: path.relative(result.root, f.artifact.path) || f.artifact.file } })),
+      ...(ai?.findings ?? []),
+    ];
+    const report = { iocs, findings, scanned: result.scanned, errors: result.errors, capabilities: result.capabilities, sourceAge: age, ai, skipped: [], durationMs: Date.now() - start, iocSource, iocAgeMs };
     if (opts.json) {
       process.stdout.write(renderJson(report) + '\n');
     } else {
@@ -339,6 +347,15 @@ async function runCheck(source, opts) {
     await fetched?.cleanup();
   }
   process.exitCode = code;
+}
+
+/** Only when asked for: it sends file contents to a model. */
+async function secondOpinion(texts, opts) {
+  if (!opts.ai && !opts.aiCommand && !opts.aiModel) return null;
+  const spinner = !opts.json && process.stdout.isTTY ? ora({ text: 'Asking for a second opinion…', color: 'cyan' }).start() : null;
+  const ai = await aiReview(texts, { command: opts.aiCommand, model: opts.aiModel });
+  spinner?.stop();
+  return ai;
 }
 
 // ---------- approvals ----------
@@ -361,7 +378,7 @@ function approvalCommand(fn) {
 
 async function runApprove(name, opts) {
   const { iocs } = await loadIocs({ offline: Boolean(opts.offline) });
-  const count = await approve(name, iocs, { home: realHome(), cwd: process.cwd(), print });
+  const count = await approve(name, iocs, { home: realHome(), cwd: process.cwd(), print, review: (texts) => secondOpinion(texts, opts) });
   print(count > 0 ? pc.green('✅  Approved. You will be asked again if it changes.\n') : 'Nothing was approved.\n');
 }
 
