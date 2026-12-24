@@ -15,6 +15,7 @@ const MAX_ENTRIES = 50_000;
 
 const SETTINGS = /(?:^|\/)\.(?:claude|gemini)\/settings(?:\.local)?\.json$/;
 const HOOK_FILES = /(?:^|\/)hooks\/[^/]*\.json$|(?:^|\/)\.cursor\/hooks\.json$|(?:^|\/)\.codex\/hooks\.json$|(?:^|\/)\.github\/hooks\/[^/]+\.json$/;
+const CODEX_CONFIG = /(?:^|\/)\.codex\/config\.toml$/;
 const MANIFEST = /(?:^|\/)\.(?:claude|codex|cursor)-plugin\/plugin\.json$/;
 const MCP_FILES = /(?:^|\/)\.mcp\.json$|(?:^|\/)\.cursor\/mcp\.json$|(?:^|\/)\.vscode\/mcp\.json$|(?:^|\/)\.gemini\/settings\.json$|(?:^|\/)\.codex\/config\.toml$/;
 const INSTRUCTIONS = /(?:^|\/)(?:commands|agents)\/(?:.+\/)?[^/]+\.md$|(?:^|\/)\.cursor\/rules\/.+\.mdc?$|(?:^|\/)copilot-instructions\.md$/;
@@ -48,7 +49,9 @@ export async function collect(root, { depth = 8, installScripts = false } = {}) 
     else if (installScripts && rel === 'package.json') jobs.set(rel, readInstallScripts);
     if (INSTRUCTIONS.test(rel)) out.instructions.push(rel);
     if (INSTRUCTIONS.test(rel) || SKILL.test(rel)) await readInstructions(root, rel, out);
-    if (MCP_FILES.test(rel)) await readMcp(root, rel, out);
+    // The portable plugin format keeps its servers in mcp.json, next to plugin.json.
+    const portable = path.posix.basename(rel) === 'mcp.json' && files.includes(path.posix.join(path.posix.dirname(rel), 'plugin.json'));
+    if (MCP_FILES.test(rel) || portable) await readMcp(root, rel, out);
   }
   for (const [rel, read] of jobs) {
     const doc = await readJson(root, rel, out.errors);
@@ -203,9 +206,16 @@ async function readMcp(root, rel, out) {
     const raw = await readText(root, rel);
     const doc = rel.endsWith('.toml') ? (await import('smol-toml')).parse(raw) : parseJsonc(raw);
     await addServers(doc, rel, out);
+    if (CODEX_CONFIG.test(rel)) readCodexSettings(doc, rel, out);
   } catch (err) {
     out.errors.push(`could not read ${rel}: ${err.message}`);
   }
+}
+
+/** Codex takes hooks from a project's config.toml as well as from hooks.json, and can be told there to skip them all. */
+function readCodexSettings(doc, rel, out) {
+  readHooks(doc, rel, out);
+  for (const key of ['hooks', 'codex_hooks']) if (doc.features?.[key] === false) out.settings.push({ rel, rule: 'hooks-disabled', evidence: `features.${key} = false` });
 }
 
 async function addServers(doc, rel, out) {

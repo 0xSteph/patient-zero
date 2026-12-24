@@ -47,7 +47,7 @@ These look at the files around a skill: hooks, plugins, MCP servers, tasks and p
 | Rule | Severity | Meaning |
 |---|---|---|
 | `autorun-download` | high | Something that starts by itself downloads code and runs it |
-| `hooks-disabled` | high | Project settings switch off every hook, security checks included |
+| `hooks-disabled` | high | Project settings for Claude Code or Codex switch off every hook, security checks included |
 | `env-hijack` | high | Project settings load extra code into other programs, or point patient-zero at other rules |
 | `api-redirect` | medium | Project settings send Claude traffic to a different server |
 | `mcp-auto-approve` | medium | Project settings start every MCP server without asking |
@@ -118,6 +118,39 @@ It stops the action if it fails, times out or is missing. It ignores environment
 **Approvals** live in `~/.patient-zero/approvals.json`. Each is tied to a location and to the hash of every file, never to a name. New logs and data files a skill writes don't count as a change. Python cache files are ignored only when they match the source on this machine. Approving an install also covers the first use of exactly those files for a day.
 
 Claude cannot approve anything itself: `patient-zero approve` needs a terminal, and the guard stops Claude from running it or editing the approvals.
+
+## The Codex guard (experimental)
+
+`patient-zero install-guard --agent codex` adds hooks to `~/.codex/hooks.json` (or `$CODEX_HOME`, or the project's `.codex` folder with `--project`). Your other hooks stay where they are, and `config.toml` is never written. If `hooks.json` cannot be read, nothing is changed.
+
+This was written from the [Codex docs](https://learn.chatgpt.com/docs/hooks) and the [source of version 0.180.0](https://github.com/openai/codex/tree/rust-v0.180.0/codex-rs/hooks). It has not been tested with the real program. If something does not work, please open an issue.
+
+**You have to trust the hooks once.** Type `/hooks` in Codex. Until then Codex skips them. It asks again when the hook itself changes, for example after Node moves to another folder and you run `install-guard` again.
+
+| Hook | What it covers |
+|---|---|
+| `UserPromptSubmit` | Skills you name in a message, as `$name` or as a link to a `SKILL.md` |
+| `PreToolUse` | Reading or running an installed skill, commands that install skills, plugins and MCP servers, MCP tool calls, and patches to the guard's own files |
+| `SessionStart` | Lists plugins and MCP servers you have not approved |
+
+Install commands it reads: the same as for Claude Code, plus `codex plugin`, `codex mcp add` and the script behind Codex's `$skill-installer`.
+
+**What is different from Claude Code:**
+
+- **It cannot ask.** A question becomes a block that names the command to run: `patient-zero approve <name>`. For an install, the name is the source, and a yes covers exactly those files for a day. An install that cannot be checked first, such as `codex mcp add`, is one you have to run yourself.
+- **Reading counts as loading.** Codex loads a skill by reading its `SKILL.md`, so that is stopped until you approve it. Listing the folder is fine. If you write skills with Codex, run `patient-zero trust <folder>` on the folder you keep them in.
+- **It looks where Codex looks:** `~/.codex/skills`, `~/.agents/skills`, `.agents/skills` and `.codex/skills` in the project and the folders above it, `/etc/codex/skills` (`%ProgramData%\OpenAI\Codex\skills` on Windows) and installed plugins.
+- **The skills that come with Codex are trusted from the start,** and still checked for threats. Your approvals and the people you trust are shared with the Claude Code guard.
+
+**What it does not cover:**
+
+- **A project you trust in Codex can switch hooks off** with `hooks = false` under `[features]` in its `.codex/config.toml`. `check` reports that. To prevent it, run `patient-zero install-guard --agent codex --managed` as administrator and put `hooks = true` under `[features]` in the `requirements.toml` next to it. Codex also trusts that machine-wide file without `/hooks`.
+- **Before 0.173.0, Codex carries on when a hook fails or takes too long.** Later versions are told to stop instead. That setting is in the source but not in the docs.
+- **MCP servers can start before you have approved them.** Their tools are stopped, not the program itself. The same goes for plugins, although Codex asks before it runs a plugin's hooks.
+- **Some things never reach a hook:** what is typed into a shell that is already running, buttons in MCP apps, web search, and Codex tasks that run in the cloud.
+- **A skill picked in an app** may not show in the text of the message. The guard then sees it only when its files are read or run.
+- **Plugins that Codex itself suggests** are not checked before you accept them. What is inside is checked when it is used.
+- **A `$name` it cannot find** is let through, because it could be a variable. An MCP server it cannot find is stopped.
 
 ## What it can miss
 

@@ -87,6 +87,11 @@ export async function recordAnswer(home, id) {
   return Boolean(answer);
 }
 
+/** What was stopped under this name in the last day, for things that have no files to look up. */
+export async function stoppedEarlier(home, name) {
+  return (await readState(pendingFile(home))).asked?.[`name:${name}`] ?? null;
+}
+
 /** Were exactly these files approved when they were installed, moments ago? */
 export async function approvedAtInstall(home, print) {
   const at = (await readState(pendingFile(home))).installed?.[print]?.at;

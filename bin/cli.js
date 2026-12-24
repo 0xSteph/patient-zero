@@ -20,6 +20,8 @@ import { scan as scanProcesses } from '../src/scanners/processes.js';
 import { scan as scanGithub } from '../src/scanners/github.js';
 import { scan as scanSkills } from '../src/scanners/skills.js';
 import { aiReview } from '../src/ai-review.js';
+import { MIN_CODEX } from '../src/agents/codex.js';
+import { installCodexGuard, removeCodexGuard } from '../src/agents/codex-installer.js';
 import { loadApprovals } from '../src/approvals.js';
 import { approve, approveExisting, revoke, setTrust } from '../src/approve-cli.js';
 import { describe } from '../src/capabilities.js';
@@ -90,8 +92,9 @@ program
 
 program
   .command('install-guard')
-  .description('Make Claude Code check skills, plugins and MCP servers before using them')
-  .option('--project', 'add to this project\'s .claude/settings.json instead of your user settings')
+  .description('Make Claude Code, or Codex (experimental), check skills, plugins and MCP servers before using them')
+  .option('--agent <name>', 'which agent to protect: claude, or codex (experimental)', 'claude')
+  .option('--project', 'add to this project\'s settings instead of your user settings')
   .option('--managed', 'add to the machine-wide settings, which a project cannot switch off (needs administrator rights)')
   .option('--remove', 'remove the guard')
   .action(runInstallGuard);
@@ -378,7 +381,7 @@ function approvalCommand(fn) {
 
 async function runApprove(name, opts) {
   const { iocs } = await loadIocs({ offline: Boolean(opts.offline) });
-  const count = await approve(name, iocs, { home: realHome(), cwd: process.cwd(), print, review: (texts) => secondOpinion(texts, opts) });
+  const count = await approve(name, iocs, { home: realHome(), cwd: process.cwd(), codexHome: codexHome(), print, review: (texts) => secondOpinion(texts, opts) });
   print(count > 0 ? pc.green('✅  Approved. You will be asked again if it changes.\n') : 'Nothing was approved.\n');
 }
 
@@ -402,15 +405,22 @@ function runTrust(on) {
 
 // ---------- guard ----------
 
+/** Where Codex keeps its settings, when that is not ~/.codex. */
+function codexHome() {
+  return process.env.CODEX_HOME ? path.resolve(process.env.CODEX_HOME) : undefined;
+}
+
 async function runInstallGuard(opts) {
   const where = { project: opts.project, managed: opts.managed };
   try {
+    if (!['claude', 'codex'].includes(opts.agent)) throw new Error(`unknown agent "${opts.agent}". Use claude or codex.`);
+    if (opts.agent === 'codex') return await runInstallCodexGuard({ ...where, codexHome: codexHome() }, opts);
     if (opts.remove) {
       const { removed, path: file } = await removeGuard(where);
       print(removed ? pc.green(`✅  Guard removed from ${file}\n`) : pc.dim(`No guard found in ${file}\n`));
       return;
     }
-    const version = await claudeVersion();
+    const version = await installedVersion('claude');
     if (version && semver.lt(version, MIN_CLAUDE_CODE)) {
       print(pc.yellow(`⚠️  You have Claude Code ${version}. Some checks need ${MIN_CLAUDE_CODE} or later. Run "claude update".\n`));
     }
@@ -418,10 +428,7 @@ async function runInstallGuard(opts) {
     const { action, path: file } = await installGuard({ ...where, guardPath: path.join(HERE, 'guard.js') });
     print(pc.green(`✅  Guard ${action} in ${file}\n`));
 
-    const { passed, review, failed } = await approveExisting(iocs, { home: realHome(), cwd: process.cwd() });
-    if (passed.length > 0) print(`\nChecked and approved what you already have:\n  ${passed.map((n) => clean(n)).join(', ')}\n`);
-    for (const r of review) print(pc.yellow(`\nLeft for you to decide: ${clean(r.name)}\n  ${r.reason}\n`));
-    for (const f of failed) print(pc.red(`\nNot approved: ${clean(f.name)}\n${f.reason}\n`));
+    printExisting(await approveExisting(iocs, { home: realHome(), cwd: process.cwd() }));
 
     print(pc.dim('\nClaude Code now checks skills, plugins and MCP servers before it uses them. Restart open sessions.\n'));
     if (!opts.managed) print(pc.dim('A project can switch off all hooks in its own settings. To prevent that, run "patient-zero install-guard --managed" as administrator.\n'));
@@ -433,10 +440,39 @@ async function runInstallGuard(opts) {
   }
 }
 
-/** The installed Claude Code version, or null when it cannot be found. */
-async function claudeVersion() {
+async function runInstallCodexGuard(where, opts) {
+  if (opts.remove) {
+    const { removed, moved, path: file } = await removeCodexGuard(where);
+    print(removed ? pc.green(`✅  Guard removed from ${file}\n`) : pc.dim(`No guard found in ${file}\n`));
+    if (moved) print(pc.yellow('Your other hooks changed position, so Codex will skip them until you trust them again. Type /hooks in Codex.\n'));
+    return;
+  }
+  const version = await installedVersion('codex');
+  if (version && semver.lt(version, MIN_CODEX)) print(pc.yellow(`⚠️  You have Codex ${version}. Before ${MIN_CODEX}, Codex carries on when a check fails. Update it.\n`));
+  const { iocs } = await loadIocs();
+  const { action, path: file, notes } = await installCodexGuard({ ...where, guardPath: path.join(HERE, 'guard.js') });
+  print(pc.green(`✅  Guard ${action} in ${file}\n`));
+  for (const note of notes) print(pc.yellow(`\n${note}\n`));
+
+  printExisting(await approveExisting(iocs, { home: realHome(), cwd: process.cwd(), codexHome: where.codexHome, agent: 'codex' }));
+
+  if (!where.managed) print(pc.bold('\nOne more step: open Codex, type /hooks, and trust the patient-zero hooks. Codex skips them until you do.\n'));
+  else print(`\nCodex trusts this file without a review. To stop projects from switching hooks off, also put this in ${path.join(path.dirname(file), 'requirements.toml')}:\n  [features]\n  hooks = true\n`);
+  print(pc.dim('\nCodex support is experimental. It follows the Codex docs and source, but has not been tested with the real program.\n'));
+  if (!where.managed) print(pc.dim('A project you trust in Codex can switch hooks off in its own settings.\n'));
+  print(pc.dim('Before you uninstall patient-zero, run: patient-zero install-guard --agent codex --remove\n'));
+}
+
+function printExisting({ passed, review, failed }) {
+  if (passed.length > 0) print(`\nChecked and approved what you already have:\n  ${passed.map((n) => clean(n)).join(', ')}\n`);
+  for (const r of review) print(pc.yellow(`\nLeft for you to decide: ${clean(r.name)}\n  ${r.reason}\n`));
+  for (const f of failed) print(pc.red(`\nNot approved: ${clean(f.name)}\n${f.reason}\n`));
+}
+
+/** The version of an agent on this machine, or null when it cannot be found. */
+async function installedVersion(program) {
   try {
-    const { stdout } = await promisify(execFile)('claude', ['--version'], { timeout: 10_000 });
+    const { stdout } = await promisify(execFile)(program, ['--version'], { timeout: 10_000 });
     return semver.coerce(stdout)?.version ?? null;
   } catch {
     return null;

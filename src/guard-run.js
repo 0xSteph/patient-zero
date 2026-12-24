@@ -1,8 +1,8 @@
 import { homedir, userInfo } from 'node:os';
 
 /**
- * Entry point for the Claude Code hooks. Everything heavy is loaded only when an event needs it,
- * because this starts before every shell command.
+ * Entry point for the hooks. Claude Code's are handled here and Codex's in agents/codex-hook.js.
+ * Everything heavy is loaded only when an event needs it, because this starts before every shell command.
  */
 
 const DEADLINE_MS = 150_000;
@@ -33,24 +33,35 @@ export function realHome() {
   }
 }
 
+/** Decide before the agent gives up waiting. Its own time limit is a little longer than this one. */
+export const deadline = (giveUp) => setTimeout(giveUp, DEADLINE_MS);
+
+/** The value after an option on the hook's own command line. */
+export const option = (args, name) => (args.includes(name) ? args[args.indexOf(name) + 1] : undefined);
+
+async function readInput() {
+  const chunks = [];
+  for await (const chunk of process.stdin) chunks.push(chunk);
+  return Buffer.concat(chunks).toString('utf8');
+}
+
 /** Claude Code hook contract: exit 2 blocks and shows stderr; JSON on stdout with exit 0 can ask. */
 export async function runGuard(args = []) {
+  if (option(args, '--agent') === 'codex') return (await import('./agents/codex-hook.js')).runCodexHook(await readInput(), args);
   let event;
   try {
-    const chunks = [];
-    for await (const chunk of process.stdin) chunks.push(chunk);
-    event = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    event = JSON.parse(await readInput());
   } catch {
     process.exit(0); // not a hook call
   }
   if (!isRelevant(event)) process.exit(0);
 
   const finish = (code, stream, text) => (text ? stream.write(text, () => process.exit(code)) : process.exit(code));
-  // Decide before Claude Code gives up waiting: older versions let the call through on a timeout.
-  setTimeout(() => finish(2, process.stderr, 'patient-zero ran out of time checking this, so it was stopped. Tell the user.\n'), DEADLINE_MS);
+  // Older versions of Claude Code let the call through on a timeout.
+  deadline(() => finish(2, process.stderr, 'patient-zero ran out of time checking this, so it was stopped. Tell the user.\n'));
 
   // These come from the hook's own command line in the user's settings, for tests.
-  const home = args.includes('--home') ? args[args.indexOf('--home') + 1] : realHome();
+  const home = option(args, '--home') ?? realHome();
   const offline = args.includes('--offline');
   const name = event.hook_event_name ?? 'PreToolUse';
   try {

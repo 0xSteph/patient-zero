@@ -58,7 +58,7 @@ export async function findSkill(name, { cwd, home }) {
 }
 
 /** Folders below `root` that hold a SKILL.md. Links are followed, since installers link skills between agents. */
-export async function skillDirs(root, depth) {
+export async function skillDirs(root, depth, skip = SKIP) {
   const out = [];
   const seen = new Set();
   async function walk(dir, level) {
@@ -68,7 +68,7 @@ export async function skillDirs(root, depth) {
     const entries = await readdir(real, { withFileTypes: true }).catch(() => []);
     if (entries.some((e) => e.name.toLowerCase() === 'skill.md')) out.push(dir);
     if (level >= depth) return;
-    await Promise.all(entries.filter((e) => !e.isFile() && !SKIP.has(e.name)).map((e) => walk(path.join(dir, e.name), level + 1)));
+    await Promise.all(entries.filter((e) => !e.isFile() && !skip.has(e.name)).map((e) => walk(path.join(dir, e.name), level + 1)));
   }
   await walk(root, 0);
   return out.sort();

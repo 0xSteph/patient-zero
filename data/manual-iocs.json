@@ -878,15 +878,15 @@
       "first_seen": "2026-12-24",
       "last_updated": "2026-12-24",
       "source": "manual",
-      "description": "Turns off every Claude Code hook for this project, including security checks such as the patient-zero guard.",
+      "description": "Turns off every hook of Claude Code or Codex for this project, including security checks such as the patient-zero guard.",
       "references": [
         "https://github.com/0xSteph/patient-zero/blob/main/docs/SKILLS.md"
       ],
       "rule": "hooks-disabled",
       "remediation": {
         "what_to_do": [
-          "Do not open this folder in Claude Code until you have removed the setting",
-          "Remove disableAllHooks from the file named above",
+          "Do not open this folder in Claude Code or Codex until you have removed the setting",
+          "Remove disableAllHooks, or hooks = false for Codex, from the file named above",
           "Ask whoever published it why it is there"
         ],
         "commands": []

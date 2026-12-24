@@ -86,6 +86,26 @@ Needs Claude Code 2.1.332 or later. Before you uninstall patient-zero, run `pati
 
 How detection works, and what it can miss: [docs/SKILLS.md](docs/SKILLS.md).
 
+### For Codex (experimental)
+
+```sh
+patient-zero install-guard --agent codex
+```
+
+Then open Codex, type `/hooks`, and trust the patient-zero hooks. **Codex skips them until you do.**
+
+The checks and the approvals are the same as for Claude Code. One thing is different: a Codex hook can stop something but cannot ask you about it. So anything new or changed is stopped, with the summary and the command that allows it:
+
+```text
+patient-zero: the skill "tidy" is new and you have not approved it yet.
+No known threats were found.
+  Runs         1 script (Node)
+It was stopped, because only the user can allow it. Tell them to run this in a terminal, in /home/me/project, and wait for them:
+  patient-zero approve tidy
+```
+
+It is experimental because it was written from the Codex docs and source code, and has not been tested with the real program. It needs Codex 0.173.0 or later. Older versions carry on when a check fails. To take it out, run `patient-zero install-guard --agent codex --remove`. [What it covers and what it does not](docs/SKILLS.md#the-codex-guard-experimental).
+
 ## Install packages safely
 
 ```sh
