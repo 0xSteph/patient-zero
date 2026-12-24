@@ -76,11 +76,20 @@ export async function serverStatus(s, approved) {
   let before = approved[serverKey(s)];
   if (s.plugin) {
     // Each version of a plugin has its own folder. A server that stayed the same is not a new one.
-    const start = keyFor('mcp', `plugin:${serverName(s)}:`);
-    const earlier = Object.keys(approved).filter((k) => k.startsWith(start)).map((k) => approved[k]);
+    const earlier = earlierKeys(s, approved).map((k) => approved[k]);
     before = earlier.find((v) => changedParts(v.files, parts)?.length === 0) ?? before ?? earlier.at(-1);
   }
   return { parts, before, changed: before ? changedParts(before.files, parts) : [] };
+}
+
+/**
+ * Approvals for the same server in other versions of the same plugin. They are next to each other, in
+ * plugins/cache/<marketplace>/<plugin>/<version>. The same name from another marketplace is another plugin.
+ */
+function earlierKeys({ place, ...s }, approved) {
+  if (!/[\\/]plugins[\\/]cache[\\/][^\\/]+[\\/][^\\/]+[\\/][^\\/]+$/.test(place)) return [];
+  const start = serverKey({ ...s, place: path.dirname(place) + path.sep });
+  return Object.keys(approved).filter((k) => k.startsWith(start) && !/[\\/]/.test(k.slice(start.length)));
 }
 
 export const launchLine = (s) => [s.command, ...s.args].filter(Boolean).join(' ');
@@ -154,7 +163,7 @@ export function describeServer(s) {
  * @returns {{ ecosystem: 'npm'|'pypi', name: string, version: string|null } | null}
  */
 export function serverPackage(words) {
-  const list = words.filter((w) => typeof w === 'string').flatMap((w, i) => (i === 0 ? shellWords(w.replace(/\\/g, '/')).map((x) => x.text).filter(Boolean) : [w]));
+  const list = words.filter((w) => typeof w === 'string').flatMap((w, i) => (i === 0 ? shellWords(w.replace(/\\/g, '/')) : [w]));
   const base = (w) => (w ?? '').replace(/^.*[\\/]/, '').replace(/\.(?:exe|cmd|ps1)$/i, '').toLowerCase();
   // Windows setups often wrap the launcher: `cmd /c npx ...`
   if (base(list[0]) === 'cmd' && /^\/c$/i.test(list[1] ?? '')) list.splice(0, 2);

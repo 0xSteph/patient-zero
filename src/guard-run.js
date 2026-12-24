@@ -7,7 +7,12 @@ import path from 'node:path';
  */
 
 const DEADLINE_MS = 150_000;
-const RELEVANT_COMMAND = /skill|plugin|dev-mods|\bmcp\b|claw(?:d)?hub|patient-zero|\bp0\b|\.claude[\\/]+settings|\.claude\.json|managed-settings|disableAllHooks/i;
+const RELEVANT_COMMAND = /skill|plugin|dev-mods|\bmcp\b|claw(?:d)?hub|patient-zero|\bp0\b|managed-settings|disableAllHooks/i;
+/**
+ * Only looked for in the command, since a worktree can lie below .claude. The last part is a pattern such as
+ * `.pat*` that can stand for the folder of the approvals.
+ */
+const RELEVANT_HERE = /\.(?:claude|agents)(?![\w-])|approvals\.json|(?:^|[\s\\/"'=:])\.p?a?t?i?e?n?t?-?z?e?r?[*?[{]/i;
 
 /** Cheap test run on every event, so ordinary commands pay almost nothing. */
 export function isRelevant(event) {
@@ -20,7 +25,7 @@ export function isRelevant(event) {
       return true;
     case 'PreToolUse':
       if (event?.tool_name === 'Skill' || event?.tool_name?.startsWith('mcp__')) return true;
-      return ['Bash', 'PowerShell', 'Monitor'].includes(event?.tool_name) && RELEVANT_COMMAND.test(`${event.tool_input?.command ?? ''}\n${event.cwd ?? ''}`);
+      return ['Bash', 'PowerShell', 'Monitor'].includes(event?.tool_name) && (RELEVANT_COMMAND.test(`${event.tool_input?.command ?? ''}\n${event.cwd ?? ''}`) || RELEVANT_HERE.test(event.tool_input?.command ?? ''));
     default:
       return false;
   }

@@ -1,6 +1,7 @@
 import { open, readdir, readFile, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { listedFolders } from './approvals.js';
+import { trackedFiles } from './git-index.js';
 import { MANAGED } from './guard-installer.js';
 import { parseJsonc } from './jsonc.js';
 import { within } from './mods.js';
@@ -8,9 +9,10 @@ import { githubRepo } from './source-age.js';
 import { frontmatter } from './text.js';
 
 const SKIP = new Set(['node_modules', '.git', '__pycache__', '.venv', 'venv']);
-/** How far to look for skills in the subfolders of a project. */
-const MAX_NESTED_LEVELS = 6;
-const MAX_NESTED_FOLDERS = 3_000;
+/** How far to look for skills in the subfolders of a project. Those that git tracks are found at any depth. */
+const MAX_NESTED_LEVELS = 12;
+const MAX_NESTED_FOLDERS = 5_000;
+const HOLDS_SKILLS = /^\.(?:claude|agents)$/i;
 
 /** Shipped inside Claude Code itself, so there is no file on disk to check. */
 const BUILT_IN = new Set(['artifact-capabilities', 'artifact-design', 'artifact-diagramming', 'batch', 'claude-api', 'claude-approvals', 'code-review', 'dataviz', 'debug', 'eval-builder', 'fewer-permission-prompts', 'init', 'keybindings-help', 'loop', 'plugin-authoring', 'review', 'run', 'schedule', 'security-review', 'ship', 'ship-local', 'simplify', 'steward', 'update-config', 'verify', 'workflow-authoring']);
@@ -20,9 +22,11 @@ export const isBuiltIn = (name) => BUILT_IN.has(name);
  * Find the files behind a skill or command name. Hooks only get the name, and a skill answers to
  * its folder name and to the `name` in its header, so both are tried in every place skills live.
  *
+ * @param {{ cwd: string, home: string, onPartial?: () => void }} where `onPartial` is called when nothing was
+ *   found and the project has folders that were not searched
  * @returns {Promise<Array<{ kind: 'skill'|'command', path: string }>>} real paths; empty if not found
  */
-export async function findSkill(name, { cwd, home }) {
+export async function findSkill(name, { cwd, home, onPartial }) {
   const full = String(name ?? '').replace(/^\//, '');
   const parts = full.split(':');
   const leaf = parts.pop();
@@ -66,11 +70,13 @@ export async function findSkill(name, { cwd, home }) {
 
   // Last, the places that take longer to find. A name that leads nowhere can only be asked about unseen.
   if (hits.size === 0) {
-    for (const base of await otherFolders({ cwd, home })) {
+    const { folders, all } = await otherFolders({ cwd, home });
+    for (const base of folders) {
       // The folder's own name comes first when another skill already has this one: `cli:verify`.
       if (!prefix) await lookIn(base);
       else if (`/${base.split(path.sep).join('/')}`.endsWith(`/${prefix}`)) await lookIn(base, leaf);
     }
+    if (hits.size === 0 && !all) onPartial?.();
   }
   return [...hits].map(([p, kind]) => ({ kind, path: p }));
 }
@@ -89,8 +95,8 @@ async function otherFolders({ cwd, home }) {
   out.push(...(await addedFolders(path.join(home, '.claude/settings.json'), cwd, home)), ...(await listedFolders(home)));
 
   // Skills in a subfolder load once Claude works on files there. Not below the home folder, which is no project.
-  if (!within(await realPath(project), await realPath(home))) out.push(...(await nestedFolders(project)));
-  return new Set(out.filter((dir) => !elsewhere(dir, cwd)));
+  const nested = within(await realPath(project), await realPath(home)) ? { folders: [], all: true } : await nestedFolders(project);
+  return { folders: new Set([...out, ...nested.folders].filter((dir) => !elsewhere(dir, cwd))), all: nested.all };
 }
 
 /**
@@ -110,19 +116,35 @@ async function addedFolders(file, from, home) {
     .map((d) => path.resolve(from, d.replace(/^~(?=[\\/]|$)/, () => home)));
 }
 
-/** Subfolders with skills of their own, the nearest first. */
+/**
+ * Subfolders with skills of their own, the nearest first.
+ * @returns {Promise<{ folders: string[], all: boolean }>} `all` is false when a skill could be in a folder
+ *   that was not reached
+ */
 async function nestedFolders(root) {
   const out = [];
   let level = [root];
   let left = MAX_NESTED_FOLDERS;
-  for (let depth = 0; depth <= MAX_NESTED_LEVELS && level.length > 0 && left > 0; depth += 1) {
+  let depth = 0;
+  for (; depth <= MAX_NESTED_LEVELS && level.length > 0 && left > 0; depth += 1) {
     const now = level.slice(0, left);
+    const beyond = level.slice(left);
     left -= now.length;
     const lists = await Promise.all(now.map((dir) => readdir(dir, { withFileTypes: true }).catch(() => [])));
-    if (depth > 0) out.push(...now.filter((_, i) => lists[i].some((e) => /^\.(?:claude|agents)$/i.test(e.name))));
-    level = now.flatMap((dir, i) => lists[i].filter((e) => e.isDirectory() && !e.name.startsWith('.') && !SKIP.has(e.name)).map((e) => path.join(dir, e.name)));
+    if (depth > 0) out.push(...now.filter((_, i) => lists[i].some((e) => HOLDS_SKILLS.test(e.name))));
+    level = [...beyond, ...now.flatMap((dir, i) => (isPackages(dir, lists[i]) ? [] : lists[i].filter((e) => e.isDirectory() && e.name !== '.git' && !HOLDS_SKILLS.test(e.name)).map((e) => path.join(dir, e.name))))];
   }
-  return out;
+  // What came with a repository is in the list git keeps, however deep and in whatever folder.
+  const tracked = await trackedFiles(root);
+  const bases = new Set((tracked ?? []).map((name) => /^(.+?)\/\.(?:claude|agents)\//i.exec(name)?.[1]).filter(Boolean));
+  const folders = new Set([...out, ...[...bases].map((base) => path.join(root, base))]);
+  return { folders: [...folders], all: level.length === 0 || (tracked !== null && !tracked.includes('.gitmodules')) };
+}
+
+/** Filled by a package manager, with thousands of folders. Somebody can also give their own folder such a name. */
+function isPackages(dir, entries) {
+  const name = path.basename(dir);
+  return SKIP.has(name) && (!/^\.?venv$/.test(name) || entries.some((e) => e.name === 'pyvenv.cfg'));
 }
 
 /** The repository a folder is in, or the folder itself. */
