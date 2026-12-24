@@ -6,7 +6,7 @@ import { homedir, userInfo } from 'node:os';
  */
 
 const DEADLINE_MS = 150_000;
-const RELEVANT_COMMAND = /skill|plugin|\bmcp\b|claw(?:d)?hub|patient-zero|\bp0\b/i;
+const RELEVANT_COMMAND = /skill|plugin|\bmcp\b|claw(?:d)?hub|patient-zero|\bp0\b|\.claude[\\/]+settings|\.claude\.json|managed-settings|disableAllHooks/i;
 
 /** Cheap test run on every event, so ordinary commands pay almost nothing. */
 export function isRelevant(event) {
@@ -62,7 +62,7 @@ export async function runGuard(args = []) {
     }
     const needsRules = name !== 'PostToolUse';
     const { iocs } = needsRules ? await (await import('./ioc-loader.js')).loadIocs({ offline, ignoreEnv: true }) : { iocs: null };
-    const { decision, reason } = await guard.evaluate(event, iocs, { home, deadline });
+    const { decision, reason } = await guard.evaluate(event, iocs, { home, deadline, online: !offline });
     // A typed command is answered to the person, and this form shows them the reason without the hook's file path.
     if (decision === 'block' && name === 'UserPromptExpansion') return finish(0, process.stdout, JSON.stringify({ decision: 'block', reason }));
     if (decision === 'block') return finish(2, process.stderr, `${reason}\n`);

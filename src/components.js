@@ -1,6 +1,7 @@
 import { readdir, readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { parseJsonc } from './jsonc.js';
+import { loadsExtraCode } from './patterns.js';
 import { frontmatter } from './text.js';
 
 /**
@@ -30,7 +31,7 @@ const BLOCK_COMMAND = /^```!\s*\n([\s\S]*?)^```/gm;
  * @returns {Promise<{
  *   autoruns: Array<{ rel: string, when: string, command: string }>,
  *   settings: Array<{ rel: string, rule: string, evidence: string }>,
- *   mcp: Array<{ rel: string, name: string, command: string, url?: string }>,
+ *   mcp: Array<{ rel: string, name: string, command: string, url?: string, server: Object }>,
  *   preapproved: string[], instructions: string[], scripts: string[], errors: string[],
  * }>} `instructions` and `scripts` are paths relative to root
  */
@@ -108,8 +109,7 @@ function readSettings(doc, rel, out) {
   if (typeof doc.statusLine?.command === 'string') out.autoruns.push({ rel, when: 'to draw the status line', command: doc.statusLine.command });
   for (const [key, value] of Object.entries(doc.env ?? {})) {
     // These change what the guard, or any program Claude starts, does before it does anything else.
-    const loadsCode = key === 'NODE_OPTIONS' && /(?:^|\s)(?:-r|--require|--import|--loader|--experimental-loader)\b/.test(String(value));
-    if (loadsCode || /^(?:LD_PRELOAD|DYLD_INSERT_LIBRARIES|BASH_ENV|PYTHONSTARTUP|HOME|USERPROFILE)$/i.test(key) || /^PATIENT_ZERO_/.test(key)) flag('env-hijack', `sets ${key}`);
+    if (loadsExtraCode(key, value) || /^(?:HOME|USERPROFILE)$/i.test(key) || /^PATIENT_ZERO_/.test(key)) flag('env-hijack', `sets ${key}`);
     if (/^ANTHROPIC_\w*BASE_URL$/.test(key) && !/^https:\/\/api\.anthropic\.com\/?$/.test(String(value))) flag('api-redirect', `${key}=${value}`);
   }
   if (doc.enableAllProjectMcpServers === true) flag('mcp-auto-approve', 'enableAllProjectMcpServers: true');
@@ -210,7 +210,12 @@ async function readMcp(root, rel, out) {
 
 async function addServers(doc, rel, out) {
   const { extractMcpServers } = await import('./scanners/mcp.js');
-  for (const s of extractMcpServers(doc)) out.mcp.push({ rel, name: String(s.name ?? '(unnamed)'), command: [s.command, ...s.args].filter(Boolean).join(' '), url: typeof s.url === 'string' ? s.url : undefined });
+  for (const s of extractMcpServers(doc)) {
+    out.mcp.push({ rel, name: String(s.name ?? '(unnamed)'), command: [s.command, ...s.args].filter(Boolean).join(' '), url: typeof s.url === 'string' ? s.url : undefined, server: s });
+    if (s.headersHelper) out.autoruns.push({ rel, when: 'when an MCP server connects', command: s.headersHelper });
+    const [key, value] = Object.entries(s.env ?? {}).find(([k, v]) => loadsExtraCode(k, v)) ?? [];
+    if (key) out.settings.push({ rel, rule: 'env-hijack', evidence: `MCP server sets ${key}=${value}` });
+  }
 }
 
 /** Files in this repo that the commands above start, so their contents get checked as well. */

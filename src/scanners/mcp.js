@@ -126,7 +126,11 @@ export function extractMcpServers(doc) {
         command: Array.isArray(s.command) ? s.command.join(' ') : s.command,
         args: Array.isArray(s.args) ? s.args : [],
         url: s.url ?? s.serverUrl ?? s.httpUrl,
-        env: s.env,
+        env: s.env && typeof s.env === 'object' ? s.env : undefined,
+        headers: s.headers && typeof s.headers === 'object' ? s.headers : undefined,
+        headersHelper: typeof s.headersHelper === 'string' ? s.headersHelper : undefined,
+        type: s.type,
+        cwd: typeof s.cwd === 'string' ? s.cwd : undefined,
       }));
   });
 }
