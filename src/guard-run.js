@@ -15,11 +15,12 @@ export function isRelevant(event) {
     case 'UserPromptExpansion':
     case 'PreSkillShellCommand':
     case 'PostToolUse':
+    case 'PostToolUseFailure':
     case 'SessionStart':
       return true;
     case 'PreToolUse':
       if (event?.tool_name === 'Skill' || event?.tool_name?.startsWith('mcp__')) return true;
-      return ['Bash', 'PowerShell'].includes(event?.tool_name) && RELEVANT_COMMAND.test(`${event.tool_input?.command ?? ''}\n${event.cwd ?? ''}`);
+      return ['Bash', 'PowerShell', 'Monitor'].includes(event?.tool_name) && RELEVANT_COMMAND.test(`${event.tool_input?.command ?? ''}\n${event.cwd ?? ''}`);
     default:
       return false;
   }
@@ -61,7 +62,7 @@ export async function runGuard(args = []) {
       const notice = await guard.sessionNotice({ home, cwd: event.cwd ?? process.cwd(), sessionId: event.session_id, env: process.env }).catch(() => null);
       return finish(0, process.stdout, notice && JSON.stringify({ systemMessage: notice }));
     }
-    const needsRules = name !== 'PostToolUse';
+    const needsRules = !name.startsWith('PostToolUse');
     // The usual cache folder is named by an environment variable, which a project could point at its own files.
     const { iocs } = needsRules ? await (await import('./ioc-loader.js')).loadIocs({ offline, ignoreEnv: true, cacheDir: path.join(home, '.patient-zero/cache') }) : { iocs: null };
     const { decision, reason } = await guard.evaluate(event, iocs, { home, deadline, online: !offline });

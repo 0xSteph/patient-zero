@@ -9,7 +9,8 @@ const DENY_EDITS = 'Edit(~/.patient-zero/**)';
 /** PreSkillShellCommand is the newest event used here. */
 export const MIN_CLAUDE_CODE = '2.1.332';
 
-const MANAGED = {
+/** Where the machine's settings are, and skills an organisation installs for everybody. */
+export const MANAGED = {
   win32: 'C:\\Program Files\\ClaudeCode',
   darwin: '/Library/Application Support/ClaudeCode',
   linux: '/etc/claude-code',
@@ -31,12 +32,17 @@ export function cleanStart(words, plat = process.platform, systemRoot = process.
 
 /** `program` is a command with a list of arguments, so no shell has to understand the quoting. */
 function hooksFor(program) {
+  // Monitor runs a shell command as well.
+  const matcher = 'Bash|PowerShell|Monitor|Skill|mcp__.*';
+  // Only records an answer you already gave, so it never makes Claude wait.
+  const recorder = { matcher, hooks: [{ type: 'command', ...program, timeout: 60, async: true }] };
   return {
-    PreToolUse: { matcher: 'Bash|PowerShell|Skill|mcp__.*', hooks: [checked(program)] },
+    PreToolUse: { matcher, hooks: [checked(program)] },
     UserPromptExpansion: { hooks: [checked(program)] },
     PreSkillShellCommand: { hooks: [checked(program)] },
-    // Only records an answer you already gave, so it never makes Claude wait.
-    PostToolUse: { matcher: 'Bash|PowerShell|Skill|mcp__.*', hooks: [{ type: 'command', ...program, timeout: 60, async: true }] },
+    PostToolUse: recorder,
+    // What you said yes to can fail, and that is no reason to ask again.
+    PostToolUseFailure: recorder,
     SessionStart: { hooks: [{ type: 'command', ...program, timeout: 30 }] },
   };
 }

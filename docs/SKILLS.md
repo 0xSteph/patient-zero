@@ -150,27 +150,43 @@ There is no such switch in your own settings. `disableAllHooks` stops mods, but 
 
 | Hook | What it covers |
 |---|---|
-| `PreToolUse` | Skills Claude loads, commands that install or run them, and MCP tool calls |
+| `PreToolUse` | Skills Claude loads, commands that install or run them (also in the Monitor tool), and MCP tool calls |
 | `UserPromptExpansion` | Skills and commands you type yourself |
 | `PreSkillShellCommand` | Commands inside a skill that run while it loads |
-| `PostToolUse` | Records what you said yes to |
+| `PostToolUse`, `PostToolUseFailure` | Record what you said yes to, also when it then failed |
 | `SessionStart` | Lists plugins, mods and MCP servers you have not approved |
+
+After you update patient-zero, run `install-guard` again. That adds events a newer version needs.
 
 Install commands it reads: `skills`, `openskills`, `add-skill`, `gh skill`, `clawhub`, `claude plugin`, `claude mcp add` and `git clone` into a skills folder, including inside `bash -c "..."`. Copying, moving or linking a folder into a skills folder is checked for mods.
 
+**For a plugin, it checks what the marketplace names:** the branch, commit or folder, hooks and MCP servers that are written only in the marketplace, and the other plugins that come along. A plugin from an npm package, an archive or a command cannot be read before it is installed, and the question says so. Trusting a GitHub account does not cover an exact commit that somebody else's marketplace names, because GitHub also hands out commits of forks under that account's address.
+
+**Running a skill's files is noticed however the path is written:** after `cd`, with `$HOME`, `$PWD` or `$env:USERPROFILE`, as `/c/Users/...` in Git Bash, or as a pattern such as `skills/*/run.sh`, which stands for every skill it matches. A command that only looks at files is let through without a question, unless what it looks at is malicious.
+
 It stops the action if it fails, times out or is missing. It ignores `NODE_OPTIONS`, and the variables that name its rules and its cache folder, because a project's settings can set those. On Linux, a project that sets `LD_PRELOAD` might still get its own code into it. `check` reports that setting.
 
-**Approvals** live in `~/.patient-zero/approvals.json`. Each is tied to a location and to the hash of every file, never to a name. New logs and data files a skill writes don't count as a change. Python cache files are ignored only when they match the source on this machine. Approving an install also covers the first use of exactly those files for a day.
+**Approvals** live in `~/.patient-zero/approvals.json`. Each is tied to a location and to the hash of every file, never to a name. New logs, tables and JSON files don't count as a change, because skills write those themselves. Neither does any change to a log, database or temporary file. A table that came with the skill does count, since a skill can keep its instructions there. The rules do not look inside tables, and the question names them. Python cache files are ignored only when they match the source on this machine. Approving an install also covers the first use of exactly those files for a day.
 
-Some skills have no files on your machine, such as those served by an MCP server. Their content can't be seen and may change at any time, so a yes to one lasts 24 hours.
+Some skills have no files on your machine, such as those served by an MCP server. Their content can't be seen and may change at any time, so a yes to one counts for that session and project only, and for 24 hours at most.
 
-For MCP servers, the approval covers the launch command, address, headers, environment settings and the local script it starts. Keys and passwords are left out, so changing one doesn't ask again. Files that the script loads are not followed. An unpinned package, such as `npx some-server`, can change without anything on your machine changing, so the question says when that is the case.
+**Where it looks for a skill:** your home folder, the project and its subfolders, the main checkout of a git worktree, installed plugins, the machine-wide folder, and `additionalDirectories` in settings. Claude Code does not tell hooks about folders added with `--add-dir`, so add those yourself as `folders` in `~/.patient-zero/config.json`:
+
+```json
+{ "folders": ["/home/me/shared-tools"] }
+```
+
+Without that, a skill in such a folder counts as one whose files can't be found. If it has the name of a skill that is built into Claude Code, such as `verify`, it is taken for that one and let through.
+
+**Working on a skill yourself?** Every edit is a change, so you would be asked again and again. `patient-zero trust ./folder` stops that. In a folder you trust, a skill that is too large to read in full is not blocked, and a `node_modules` that git ignores is not read. Malicious files are still blocked.
+
+For MCP servers, the approval belongs to the place the server is configured in, so two with the same name don't mix. It covers the launch command, address, headers, environment settings and the local script it starts. Keys and passwords are left out, so changing one doesn't ask again. Files that the script loads are not followed. An unpinned package, such as `npx some-server`, can change without anything on your machine changing, so the question says when that is the case.
 
 The guard also asks before a command changes Claude Code's own settings files.
 
-`revoke` also forgets everything you allowed in the last day, so nothing brings the approval back. An MCP server whose settings can't be found is only remembered for a day.
+`revoke` also forgets everything you allowed in the last day, so nothing brings the approval back. An MCP server whose settings can't be found is remembered like a skill without files.
 
-Claude cannot approve anything itself: `patient-zero approve`, `trust` and `install-guard --remove` need a terminal, and the guard stops Claude from running them, running `install-guard` or editing the approvals.
+Claude cannot approve anything itself: `patient-zero approve`, `trust` and `install-guard --remove` need a terminal, and the guard stops Claude from running them, running `install-guard` or editing the approvals with a command. It cannot stop a script that Claude writes and runs from changing that file.
 
 ### The second opinion in the guard
 
@@ -191,8 +207,8 @@ In `claude -p` scripts nobody sees the question, but the model is still asked.
 - **Rules can be evaded.** Someone who studies them can write around them. Trail of Bits [bypassed several skill scanners](https://blog.trailofbits.com/2026/06/03/the-sorry-state-of-skill-distribution/) in 2026, and this one is no exception in principle.
 - **Commands can be spelled in ways these rules do not follow**: put together from variables or quoted pieces, unpacked from an archive, renamed before they run, downloaded by the script's own code, encoded twice, or described in plain words.
 - **Instructions hidden in other formats**, such as a `.docx` or an image, are not read. The summary lists them as "Not read".
-- **What you check may not be what you install.** A site can change its files between the two. For repositories, `check-skill` prints the commit it checked.
-- **The guard sees commands, not effects.** A script that downloads a skill on its own is not noticed until the skill is used.
+- **What you check may not be what you install.** A site can change its files between the two, and Claude Code refreshes a marketplace before it installs from it. For repositories, `check-skill` prints the commit it checked.
+- **The guard sees commands, not effects.** A script that downloads a skill on its own is not noticed until the skill is used. A command that goes over a whole project, such as `find . -name "*.sh" -exec sh {} \;`, is not traced to the skills in it.
 - **Plugins, mods and MCP servers you add yourself** can start before the guard gets a say.
 - **A mod that is already running** can overrule the guard and hide its warnings. See [Mods](#mods).
 - **A plugin named with `--plugin-dir`** is not listed at the start of a session, because hooks are not told about it.

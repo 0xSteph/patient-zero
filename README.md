@@ -66,6 +66,7 @@ Before Claude Code loads a skill, runs one, installs one or calls an MCP server'
 | **New to you** | You are asked, with a summary of what it can do |
 | **Changed since you approved it** | You are asked again, and shown what is new |
 | **Approved and unchanged** | Nothing happens |
+| **Has no files to check**, such as a skill from an MCP server | You are asked once per session |
 
 For an MCP server, "changed" covers how it starts, its environment settings, and the script it runs. If it comes from npm or PyPI, that package is looked up in the malware lists too.
 

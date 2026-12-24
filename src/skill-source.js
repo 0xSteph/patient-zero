@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { execProgram } from './programs.js';
@@ -32,13 +32,16 @@ export function parseSource(source) {
 
 /**
  * Download a skill source into a temporary folder without running anything from it.
- * @returns {Promise<{ dir: string, revision: string|null, cleanup: () => Promise<void> }>}
+ * @param {string|{ type: string, url?: string, ref?: string, sha?: string, path?: string }} source as text, or
+ *   already parsed. `sha` is an exact commit and goes before `ref`; `path` is a folder in the repository.
+ * @returns {Promise<{ dir: string, revision: string|null, missing?: string[], cleanup: () => Promise<void> }>}
+ *   `missing` names folders that git takes from other repositories, which are not downloaded
  */
 export async function fetchSource(source, { cwd = process.cwd(), execFn = execProgram, fetchFn = fetch } = {}) {
-  const parsed = parseSource(source);
+  const parsed = typeof source === 'string' ? parseSource(source) : source;
   if (parsed.type === 'local') {
     const dir = path.resolve(cwd, parsed.path.replace(/^~(?=[\\/]|$)/, process.env.HOME ?? process.env.USERPROFILE ?? '~'));
-    if (!(await stat(dir)).isDirectory()) throw new Error(`${source} is not a folder`);
+    if (!(await stat(dir)).isDirectory()) throw new Error(`${parsed.path} is not a folder`);
     return { dir, revision: null, cleanup: async () => {} };
   }
 
@@ -47,19 +50,43 @@ export async function fetchSource(source, { cwd = process.cwd(), execFn = execPr
   try {
     const dir = path.join(tmp, 'src');
     const revision = parsed.type === 'git' ? await clone(parsed, dir, execFn) : await download(parsed.url, dir, fetchFn);
-    return { dir, revision, cleanup };
+    const missing = parsed.type === 'git' ? await submodules(dir, parsed.path ?? '') : [];
+    return { dir: parsed.type === 'git' && parsed.path ? await folderIn(dir, parsed.path) : dir, revision, missing, cleanup };
   } catch (err) {
     await cleanup();
     throw err;
   }
 }
 
-async function clone({ url, ref }, dir, execFn) {
+async function folderIn(dir, sub) {
+  const [root, target] = await Promise.all([realpath(dir), realpath(path.join(dir, sub)).catch(() => null)]);
+  if (!target || !`${target}${path.sep}`.startsWith(root + path.sep) || !(await stat(target)).isDirectory()) throw new Error(`there is no folder ${sub} in that repository`);
+  return target;
+}
+
+/** Submodules inside the part that is looked at. */
+async function submodules(dir, sub) {
+  const text = await readFile(path.join(dir, '.gitmodules'), 'utf8').catch(() => '');
+  const inside = path.posix.join(sub, '/').replace(/^\.?\//, '');
+  return [...text.matchAll(/^[ \t]*path[ \t]*=[ \t]*(\S.*)$/gm)].map((m) => m[1].trim()).filter((p) => `${p}/`.startsWith(inside));
+}
+
+async function clone({ url, ref, sha }, dir, execFn) {
   const env = { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_LFS_SKIP_SMUDGE: '1' };
   const opts = { env, timeout: CLONE_TIMEOUT_MS, maxBuffer: 16 * 1024 * 1024 };
   // No hooks, no submodules, no symlinks out of the checkout.
   const safe = ['-c', 'core.hooksPath=/dev/null', '-c', 'core.symlinks=false', '-c', 'protocol.ext.allow=never', '-c', 'core.longpaths=true'];
-  await execFn('git', [...safe, 'clone', '--quiet', '--depth', '1', '--no-recurse-submodules', ...(ref ? ['--branch', ref] : []), '--', url, dir], opts);
+  if (sha) {
+    // `clone` takes a branch or a tag, not a commit.
+    const git = (...args) => execFn('git', [...safe, '-C', dir, ...args], opts);
+    await execFn('git', [...safe, 'init', '--quiet', '--template=', '--', dir], opts);
+    await git('fetch', '--quiet', '--depth', '1', '--no-recurse-submodules', '--', url, sha)
+      // Some servers only hand out branches and tags, with all commits on them.
+      .catch(() => git('fetch', '--quiet', '--no-recurse-submodules', '--', url, ref ?? 'HEAD'));
+    await git('checkout', '--quiet', '--detach', sha);
+  } else {
+    await execFn('git', [...safe, 'clone', '--quiet', '--depth', '1', '--no-recurse-submodules', ...(ref ? ['--branch', ref] : []), '--', url, dir], opts);
+  }
   const { stdout } = await execFn('git', ['-C', dir, 'rev-parse', 'HEAD'], opts);
   return stdout.trim();
 }

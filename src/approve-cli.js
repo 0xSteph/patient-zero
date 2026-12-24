@@ -5,9 +5,10 @@ import { opinionLines } from './ai-lines.js';
 import { forgetRecent, keyFor, loadApprovals, updateApprovals } from './approvals.js';
 import { collect } from './components.js';
 import { facts, inspect, isTrusted, malicious, modWarning, record } from './guard.js';
-import { checkServerPackage, describeServer, pluginServers, serverKey, serverParts, serversOnDisk } from './mcp-servers.js';
+import { checkServerPackage, describeServer, pluginServers, serverKey, serverName, serverParts, serversOnDisk } from './mcp-servers.js';
 import { within } from './mods.js';
 import { installedPlugins } from './plugin-finder.js';
+import { addedByMarketplace, asLoaded, ENTRY } from './plugin-source.js';
 import { checkTree, filesUnder } from './repo-check.js';
 import { skillDirs, findSkill } from './skill-finder.js';
 import { clean } from './text.js';
@@ -28,30 +29,44 @@ export async function lookUp(name, iocs, { home, cwd, online = false }) {
     const key = keyFor(target.kind, target.path);
     out.push({ label: `${target.kind} ${target.path}`, key, records: { [key]: record(result, target) }, lines: facts(result), blocked: malicious(result, clean(name))?.reason ?? null, odd: oddities(result), texts: result.texts, mods: result.mods ?? [] });
   }
-  for (const plugin of plugins.filter((p) => p.name === name || also.has(p.path))) out.push(await pluginEntry(plugin, iocs));
-  for (const s of (await serversOnDisk({ home, cwd, plugins })).filter((x) => x.name === name && !x.plugin)) out.push(await serverEntry(s, iocs, { cwd, online }));
+  // `plugin:tools:search` is what the guard calls a server that the plugin "tools" brings.
+  for (const plugin of plugins.filter((p) => p.name === name || name.startsWith(`plugin:${p.name}:`) || also.has(p.path))) out.push(await pluginEntry(plugin, iocs, home));
+  for (const s of (await serversOnDisk({ home, cwd, plugins })).filter((x) => x.name === name && !x.plugin)) out.push(await serverEntry(s, iocs, { online }));
   return out;
 }
 
 /** A plugin, together with the skills and MCP servers inside it. */
-async function pluginEntry(plugin, iocs) {
+async function pluginEntry(plugin, iocs, home) {
   const result = await checkTree(iocs, plugin.path);
+  const added = await addedByMarketplace(plugin.path, home);
+  const seen = added ? await withAdditions(plugin, added, iocs) : result;
   const target = { kind: 'plugin', path: plugin.path };
   const key = keyFor('plugin', plugin.path);
   const records = { [key]: { ...record({ ...result, relFiles: filesUnder(result.files, result.root) }, target), name: clean(plugin.name) } };
+  if (added) records[key].files[ENTRY] = added.print;
   for (const dir of result.skillDirs) records[keyFor('skill', dir)] = record({ relFiles: filesUnder(result.files, dir), capabilities: result.capabilities }, { path: dir });
-  for (const s of await pluginServers(plugin)) Object.assign(records, await serverRecord('plugin', `plugin:${plugin.name}:${s.name}`, s));
-  return { label: `plugin ${plugin.path}`, key, records, lines: facts(result), blocked: malicious(result, clean(plugin.name))?.reason ?? null, odd: oddities(result), texts: result.texts, mods: result.mods };
+  for (const s of await pluginServers(plugin)) Object.assign(records, await serverRecord(s));
+  return { label: `plugin ${plugin.path}`, key, records, lines: facts(seen), blocked: malicious(seen, clean(plugin.name))?.reason ?? null, odd: oddities(seen), texts: seen.texts, mods: seen.mods };
+}
+
+/** The plugin as Claude Code loads it, with the hooks and servers its marketplace adds. */
+async function withAdditions(plugin, { hits }, iocs) {
+  let loaded = { dir: plugin.path, cleanup: async () => {} };
+  try {
+    for (const hit of hits) loaded = await asLoaded({ ...loaded, revision: null }, { ...hit, root: loaded.dir });
+    return await checkTree(iocs, loaded.dir);
+  } finally {
+    await loaded.cleanup();
+  }
 }
 
 /** Things worth a look that are not enough to block. */
 const oddities = ({ findings }) => findings.filter((f) => f.indicator.severity === 'medium').map((f) => `${f.indicator.description} (${clean(f.artifact.file)})`);
 
-const serverRecord = async (source, name, server) => ({ [serverKey(source, name, [server])]: { name: clean(name), files: await serverParts([server]), at: new Date().toISOString() } });
+const serverRecord = async (s) => ({ [serverKey(s)]: { name: clean(serverName(s)), files: await serverParts(s), at: new Date().toISOString() } });
 
 async function serverEntry(s, iocs, { online }) {
-  const inProject = path.basename(s.file) === '.mcp.json';
-  const records = inProject ? await serverRecord('project', s.name, s) : { ...(await serverRecord('user', s.name, s)), ...(await serverRecord('local', s.name, s)) };
+  const records = await serverRecord(s);
   const pkg = online ? await checkServerPackage([s.command, ...s.args], iocs) : null;
   return { label: `MCP server in ${s.file}`, key: Object.keys(records)[0], records, lines: [...describeServer(s), ...(pkg && !pkg.malicious ? [pkg.line] : [])], blocked: pkg?.malicious ? `patient-zero blocked this: ${pkg.line}.` : null };
 }
@@ -139,7 +154,7 @@ export async function approveExisting(iocs, { home, cwd, online = false }) {
   const plugins = await installedPlugins(home, { cwd: home });
   for (const plugin of plugins) {
     if ((await isTrusted(plugin.path, trusted, home)) && (await collect(plugin.path)).mods.length === 0) continue;
-    add(await pluginEntry(plugin, iocs), plugin.name);
+    add(await pluginEntry(plugin, iocs, home), plugin.name);
   }
   // A skill inside one of those was looked at with it. Approving it here would skip that answer.
   const inPlugin = (p) => plugins.some((x) => within(x.path, p));
@@ -154,7 +169,7 @@ export async function approveExisting(iocs, { home, cwd, online = false }) {
       add({ key, records: { [key]: record(result, target) }, blocked: malicious(result, clean(path.basename(dir)))?.reason ?? null, odd: oddities(result) }, path.basename(dir));
     }
   }
-  for (const s of await serversOnDisk({ home, cwd: home, plugins })) if (!s.plugin) add(await serverEntry(s, iocs, { cwd, online }), `${s.name} (MCP server)`);
+  for (const s of await serversOnDisk({ home, cwd: home, plugins })) if (!s.plugin) add(await serverEntry(s, iocs, { online }), `${s.name} (MCP server)`);
   await updateApprovals(home, (doc) => void Object.assign(doc.approved, ...passed.map((p) => p.records)));
   return { passed: passed.map((p) => p.name), review, failed };
 }
