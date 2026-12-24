@@ -81,10 +81,11 @@ patient-zero trust ./my-skills      # stop asking about a folder where you write
 
 Skills from your own claude.ai account and from Anthropic are trusted from the start. Trusted things are still checked for threats.
 
-**Three limits to know about:**
+**Four limits to know about:**
 
 - **A plugin or MCP server you install yourself can start before patient-zero sees it**, because Claude Code has no event for that. Run `check` first. You are told about unapproved ones when a session starts.
 - **A project can switch off all hooks in its own settings**, this guard included. `check` reports that setting. To prevent that, run `patient-zero install-guard --managed` as administrator.
+- **A plugin can contain a "mod"**, code that runs inside Claude Code and can overrule this guard. A skill you install can bring one. This version does not point them out yet, so look for `modules` in `hooks/hooks.json` yourself. The next version will.
 - **Without anyone to ask**, such as in `claude -p` scripts, anything you have not approved is refused.
 
 Needs Claude Code 2.1.332 or later. Before you uninstall patient-zero, run `patient-zero install-guard --remove`, or Claude Code will block actions because the check is missing.
