@@ -1,10 +1,11 @@
 import { readdir, readFile, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
+import { allowedRules } from './allowed-rules.js';
 import { parseJsonc } from './jsonc.js';
 import { modFiles, modulesIn } from './mods.js';
 import { loadsExtraCode } from './patterns.js';
 import { follow, isLink, leaves, leftOut, lookInside, onDisk, within } from './paths.js';
-import { frontmatter } from './text.js';
+import { clean, frontmatter, maskKeys } from './text.js';
 
 /**
  * Finds the parts of a repo, plugin or skill that a coding agent acts on without being asked:
@@ -13,7 +14,11 @@ import { frontmatter } from './text.js';
  */
 
 const MAX_BYTES = 4 * 1024 * 1024;
+/** Long enough for real ones: the longest of 5,484 has 12,518 characters. A longer one can keep the YAML reader busy for minutes. */
+const MAX_HEADER = 16 * 1024;
 const MAX_ENTRIES = 50_000;
+/** Packages that a project takes from its own folders. Each name costs a look at the disk. */
+const MAX_LOCAL_PACKAGES = 2_000;
 /** Claude Code reads these however deep they go, so a limit on the depth of a project is not one for them. */
 const READ_TO_THE_END = /(?:^|\/)\.(?:claude|cursor)\/(?:rules|commands|agents|output-styles)\//i;
 const MORE_LEVELS = 20;
@@ -36,6 +41,8 @@ const LSP = /(?:^|\/)\.lsp\.json$/i;
 const TASKS = /(?:^|\/)\.vscode\/tasks\.json$/i;
 const INSTRUCTIONS = /(?:^|\/)(?:commands|agents|output-styles|\.claude\/rules)\/(?:.+\/)?[^/]+\.md$|(?:^|\/)\.cursor\/rules\/.+\.mdc?$|(?:^|\/)copilot-instructions\.md$/i;
 const SKILL = /(?:^|\/)SKILL\.md$/i;
+/** Agents of a project or of the user. In those of a plugin, Claude Code ignores MCP servers and the permission mode. */
+const AGENTS = /(?:^|\/)\.claude\/agents\/.+\.md$/i;
 const LOADED_BY_NAME = [SETTINGS, HOOK_FILES, MANIFEST, MARKETPLACE, MCP_FILES, MONITORS, LSP, TASKS, INSTRUCTIONS, SKILL];
 /** Folders Claude Code looks for by name, and what is inside its own folder, so that a link there has a meaning of its own. */
 const NAMED_FOLDER = /(?:^|\/)(?:hooks|monitors|commands|agents|skills|output-styles|workflows|\.(?:claude|codex|cursor|gemini|vscode|github)(?:-plugin)?)$|(?:^|\/)\.(?:claude|cursor)\/.+$/i;
@@ -45,13 +52,19 @@ const WORKFLOWS = /(?:^|\/)\.claude\/workflows\/[^/]+\.[cm]?js$/i;
 export const holdsKeys = (rel) => SETTINGS.test(rel) || MCP_FILES.test(rel);
 const INLINE_COMMAND = /(?:^|\s)!`([^`\n]+)`/g;
 const BLOCK_COMMAND = /^```![^\S\n]*\n([\s\S]*?)^```/gm;
-/** A header that may set hooks or allowed tools, as far as its text shows. A key can be quoted, and then hold escapes. */
-const NAMES_KEY = /^[ \t]*(?:[?{][ \t]*)?["']?(?:hooks|allowed-tools)["']?[ \t]*:|^[ \t]*\{|^[ \t]*"[^"\n]*\\/im;
+/**
+ * A header that may set hooks, allowed tools or MCP servers, as far as its text shows. A key can be quoted, and then hold
+ * escapes. It can have `?`, a type or an anchor in front, or come from elsewhere in the header by `<<` or an alias.
+ */
+const NAMES_KEY = /^[ \t]*(?:(?:\?|[!&]\S*(?=\s))[ \t]*)*(?:\{|"[^"\n]*\\|<<[ \t]*:|\*\S+[ \t]+:|["']?(?:hooks|allowed-tools|mcpServers|permissionMode)["']?[ \t]*(?::|$))/im;
 
 /**
  * @param {string} folder
- * @param {{ depth?: number, installScripts?: boolean, only?: string[] }} [options] `installScripts` includes the
- *   package.json scripts npm runs on install. `only` reads these files instead of looking for them.
+ * @param {{ depth?: number, installScripts?: boolean, only?: string[], settings?: string[], agents?: string[], prose?: boolean }} [options]
+ *   `installScripts` includes the package.json scripts npm runs on install, also those of workspaces and of packages in a
+ *   folder. `only` reads these files instead of looking for them. `settings` and `agents` are files with settings of
+ *   Claude Code and with agents, in a folder that is not called ".claude". Without `prose` no instructions are read,
+ *   which are most of the files in a large plugin.
  * @returns {Promise<{
  *   autoruns: Array<{ rel: string, when: string, command: string, prompt?: string }>,
  *   settings: Array<{ rel: string, rule: string, evidence: string, severity?: string, agent?: string }>,
@@ -59,23 +72,24 @@ const NAMES_KEY = /^[ \t]*(?:[?{][ \t]*)?["']?(?:hooks|allowed-tools)["']?[ \t]*
  *   mcp: Array<{ rel: string, name: string, command: string, url?: string, server: Object }>,
  *   preapproved: string[], instructions: string[], inline: Array<{ rel: string, text: string }>,
  *   programs: string[], skillFolders: string[], plugins: string[], elsewhere: number,
+ *   marketplaces: Array<{ rel: string, from: string, updates: boolean }>, enabled: Array<{ rel: string, name: string }>,
  *   unread: Array<{ rel: string, why?: string }>, errors: string[], codexErrors: string[],
  *   listed: string[], walked: Set<string>, closed: Set<string>,
  * }>} Paths are relative to root. `inline` is instructions written into a manifest or a hook, `programs` files an agent
  *   runs because of where they are, `plugins` the folders of plugins, `elsewhere` the number of plugins a
- *   marketplace takes from other repositories, `unread` what is named here but could not be opened.
- *   `agent` is set for a setting that means nothing to other agents, and `codexErrors` are those of the
- *   `errors` that are about files only Codex reads.
+ *   marketplace takes from other repositories, `marketplaces` those that settings add and `enabled` the plugins they
+ *   turn on, `unread` what is named here but could not be opened. `agent` is set for a setting that means nothing
+ *   to other agents, and `codexErrors` are those of the `errors` that are about files only Codex reads.
  *   `listed` has every file in the folders of `walked`, and `closed` the links and folders in them that were left alone.
  */
-export async function collect(folder, { depth = 8, installScripts = false, only } = {}) {
-  const out = { autoruns: [], settings: [], mods: [], mcp: [], preapproved: [], instructions: [], inline: [], programs: [], skillFolders: [], plugins: [], elsewhere: 0, unread: [], errors: [], codexErrors: [], listed: [], walked: new Set(), closed: new Set() };
+export async function collect(folder, { depth = 8, installScripts = false, only, settings = [], agents = [], prose = true } = {}) {
+  const out = { ...nothingYet(), agents };
   const root = await realpath(folder).catch(() => folder);
   const files = only ?? (await listFiles(root, depth, out));
   out.listed = files;
   const jobs = new Map();
   for (const rel of files) {
-    if (SETTINGS.test(rel)) jobs.set(rel, readSettings);
+    if (SETTINGS.test(rel) || settings.includes(rel)) jobs.set(rel, readSettings);
     else if (HOOK_FILES.test(rel)) jobs.set(rel, readHooksFile);
     else if (MANIFEST.test(rel)) jobs.set(rel, readManifest);
     else if (MARKETPLACE.test(rel)) jobs.set(rel, readMarketplace);
@@ -84,8 +98,8 @@ export async function collect(folder, { depth = 8, installScripts = false, only 
     else if (TASKS.test(rel)) jobs.set(rel, readTasks);
     else if (installScripts && rel === 'package.json') jobs.set(rel, readInstallScripts);
     if (WORKFLOWS.test(rel)) out.programs.push(rel);
-    if (INSTRUCTIONS.test(rel) || (only && /\.md$/i.test(rel))) await addInstructions(root, rel, out);
-    else if (SKILL.test(rel)) await readInstructions(root, rel, out);
+    if (prose && (INSTRUCTIONS.test(rel) || (only && /\.md$/i.test(rel)))) await addInstructions(root, rel, out);
+    else if (prose && SKILL.test(rel)) await readInstructions(root, rel, out);
     if (MCP_FILES.test(rel)) await readMcp(root, rel, out);
     if (SHARED_MANIFEST.test(rel) && !MANIFEST.test(rel) && (await isSharedFormat(root, rel))) {
       jobs.set(rel, readSharedManifest);
@@ -96,11 +110,24 @@ export async function collect(folder, { depth = 8, installScripts = false, only 
   for (const [rel, read] of jobs) {
     const readIt = async () => {
       const doc = await readJson(root, rel, out.errors);
-      if (doc && typeof doc === 'object') await read(doc, rel, out, { root, files });
+      if (doc && typeof doc === 'object') await read(doc, rel, out, { root, files, prose });
     };
     if (read === readSharedManifest || CODEX_MARKETPLACE.test(rel)) await forCodex(out, readIt);
     else await readIt();
   }
+  if (installScripts) await readWorkspaces(root, files, out);
+  return out;
+}
+
+const nothingYet = () => ({ autoruns: [], settings: [], mods: [], mcp: [], preapproved: [], instructions: [], inline: [], programs: [], skillFolders: [], plugins: [], elsewhere: 0, marketplaces: [], enabled: [], unread: [], errors: [], codexErrors: [], listed: [], walked: new Set(), closed: new Set() });
+
+/**
+ * What an entry in a marketplace adds to the plugin in `folder`, read like the plugin's own manifest.
+ * @param {string} rel what to call the entry in the result
+ */
+export async function partsOfEntry(folder, entry, rel) {
+  const out = nothingYet();
+  await readManifest(entry, rel, out, { root: await realpath(folder).catch(() => folder), files: [] }, '.');
   return out;
 }
 
@@ -141,6 +168,8 @@ async function listFiles(root, depth, { errors, unread, walked = new Set(), clos
     const asFolder = NAMED_FOLDER.test(rel);
     if (!asFile && !asFolder) return;
     const { target, info, why } = await follow(root, rel);
+    // What starts by itself has no honest reason to be there, and it would only be listed as not read.
+    if (why === 'secret') return void errors.push(`${rel} is a link to a file that can hold secrets`);
     if (why) return void unread.push({ rel, why });
     if (info.isFile()) {
       if (asFile) out.push(rel);
@@ -174,9 +203,20 @@ async function readJson(root, rel, errors) {
 
 // ---------- one reader per file type ----------
 
-function readSettings(doc, rel, out) {
+async function readSettings(doc, rel, out, at) {
   const flag = (rule, evidence) => out.settings.push({ rel, rule, evidence });
   readHooks(doc, rel, out);
+  for (const shops of [doc.extraKnownMarketplaces, doc.additionalMarketplaces]) {
+    for (const [name, shop] of Object.entries(shops && typeof shops === 'object' ? shops : {})) {
+      const source = shop?.source ?? {};
+      const from = [source.repo, source.url, source.package, source.path].find((s) => typeof s === 'string') ?? name;
+      out.marketplaces.push({ rel, from: clean(maskKeys(from), 100), updates: shop?.autoUpdate === true });
+      for (const helper of [source.headersHelper, shop?.headersHelper]) if (typeof helper === 'string') out.autoruns.push({ rel, when: 'when a marketplace is fetched', command: helper });
+      // One can also be written out in the settings themselves.
+      if (Array.isArray(source.plugins)) await readMarketplace(source, rel, out, at);
+    }
+  }
+  for (const [name, on] of Object.entries(doc.enabledPlugins ?? {})) if (on) out.enabled.push({ rel, name: clean(name, 100) });
   if (doc.disableAllHooks === true) out.settings.push({ rel, rule: 'hooks-disabled', evidence: 'disableAllHooks: true', ...(CLAUDE_FOLDER.test(rel) ? { agent: 'Claude Code' } : {}) });
   for (const key of ['apiKeyHelper', 'awsAuthRefresh', 'awsCredentialExport', 'gcpAuthRefresh', 'otelHeadersHelper', 'customHeadersHelper']) {
     if (typeof doc[key] === 'string') out.autoruns.push({ rel, when: 'when Claude signs in', command: doc[key] });
@@ -192,7 +232,7 @@ function readSettings(doc, rel, out) {
   }
   if (doc.enableAllProjectMcpServers === true) flag('mcp-auto-approve', 'enableAllProjectMcpServers: true');
   if (doc.permissions?.defaultMode === 'bypassPermissions') out.preapproved.push('everything (permission prompts off)');
-  for (const rule of [doc.permissions?.allow].flat()) if (/^(?:Bash|PowerShell)(?:\(\*?\))?$/.test(rule)) out.preapproved.push('any shell command');
+  out.preapproved.push(...allowedRules(doc.permissions?.allow));
 }
 
 /**
@@ -253,15 +293,16 @@ const addTo = (list, value) => list.includes(value) || list.push(value);
  * name any file or folder of the plugin, also in folders that are not listed.
  * @param {string|null} [base] the plugin's folder; null when its files are not here
  */
-async function readManifest(doc, rel, out, { root, files }, base = path.posix.dirname(path.posix.dirname(rel))) {
+async function readManifest(doc, rel, out, { root, files, prose = true }, base = path.posix.dirname(path.posix.dirname(rel))) {
   /** The file or folder a path in the manifest names. One that is not there may be left over, which is no reason to block an honest plugin. */
   const named = async (p) => {
     if (base === null) return null;
     const target = path.posix.normalize(path.posix.join(base, p.replace(/\\/g, '/'))).replace(/\/$/, '');
     const online = /^\w+:\/\//.test(p);
     const { info, why } = online || leaves(target) ? { why: 'missing' } : await follow(root, target);
-    if (info) return { target, isFile: info.isFile() };
-    out.unread.push({ rel: p, why: online ? 'downloaded when the plugin is used' : why === 'missing' ? `named in ${path.posix.basename(rel)}, but not there` : why });
+    if (why === 'secret') out.errors.push(`${target} is a link to a file that can hold secrets`);
+    else if (info) return { target, isFile: info.isFile() };
+    else out.unread.push({ rel: p, why: online ? 'downloaded when the plugin is used' : why === 'missing' ? `named in ${path.posix.basename(rel)}, but not there` : why });
     return null;
   };
   /** One field: paths, something written out, or a list of both. */
@@ -275,6 +316,7 @@ async function readManifest(doc, rel, out, { root, files }, base = path.posix.di
   /** Files that are found by their name are read on their own. */
   const alone = (target, ...kinds) => files.includes(target) && kinds.some((re) => re.test(target));
   const markdown = async (target, isFile) => {
+    if (!prose) return;
     for (const f of isFile ? [target] : (await listFiles(root, 8, out, target)).filter((x) => /\.md$/i.test(x))) await addInstructions(root, f, out);
   };
   const json = async (target, isFile, use) => {
@@ -374,8 +416,71 @@ function readTasks(doc, rel, out) {
   }
 }
 
+/**
+ * Install scripts of the folders that are installed together with the project: its workspaces, and packages that it
+ * takes from a folder of its own with `file:`.
+ */
+async function readWorkspaces(root, files, out) {
+  const lists = [];
+  const ahead = new Set(files.includes('package.json') ? ['package.json'] : []);
+  if (files.includes('package.json')) {
+    const { workspaces } = (await readJson(root, 'package.json', [])) ?? {};
+    lists.push([workspaces?.packages ?? workspaces].flat());
+  }
+  if (files.includes('pnpm-workspace.yaml')) {
+    const { parse } = await import('yaml');
+    const doc = await readText(root, 'pnpm-workspace.yaml').then(parse).catch((err) => void out.errors.push(`could not read pnpm-workspace.yaml: ${err.message}`));
+    lists.push([doc?.packages].flat());
+  }
+  if (lists.flat().some((p) => typeof p === 'string')) {
+    const { onTheWay, workspaceManifests } = await import('./workspaces.js');
+    const all = [...files];
+    for (let closed = [...out.closed]; closed.length > 0; ) {
+      const next = new Set();
+      for (const dir of onTheWay(closed, lists.flat())) if (!/(?:^|\/)(?:node_modules|\.git)$/.test(dir)) all.push(...(await manifestsIn(root, dir, next, out.errors)));
+      closed = [...next];
+    }
+    // Each package manager reads one of the two, and nobody knows which one will be used.
+    for (const list of lists) for (const rel of workspaceManifests(all, list)) ahead.add(rel);
+  }
+  // It grows while it is read: such a package can take others from a folder.
+  const looked = new Set();
+  for (const rel of ahead) {
+    const doc = await readJson(root, rel, rel === 'package.json' ? [] : out.errors);
+    if (!doc || typeof doc !== 'object') continue;
+    if (rel !== 'package.json') readInstallScripts(doc, rel, out);
+    for (const name of localPackages(doc)) {
+      const place = path.posix.join(path.posix.dirname(rel), name);
+      if (looked.has(place)) continue;
+      if (looked.size >= MAX_LOCAL_PACKAGES) return void out.errors.push(`more than ${MAX_LOCAL_PACKAGES} packages from folders of the project; only part was checked`);
+      looked.add(place);
+      if (await isFileIn(root, path.posix.join(place, 'package.json'))) ahead.add(path.posix.join(place, 'package.json'));
+      else if (await isFileIn(root, place)) out.unread.push({ rel: place, why: 'a packed package that is installed with the project' });
+    }
+  }
+}
+
+/** Every package.json in a folder that was not listed, or the one behind a link. `closed` gets the folders that are left out again. */
+async function manifestsIn(root, dir, closed, errors) {
+  const linked = (await lookInside(root, dir))?.target !== onDisk(root, dir);
+  const files = linked ? [`${dir}/package.json`] : await listFiles(root, Infinity, { errors, unread: [], closed }, dir);
+  return linked && !(await isFileIn(root, files[0])) ? [] : files.filter((rel) => rel.endsWith('/package.json'));
+}
+
+const isFileIn = async (root, rel) => !leaves(rel) && Boolean((await lookInside(root, rel))?.info.isFile());
+
+/** Folders and archives that a package.json takes packages from, wherever it says so. */
+function localPackages(doc) {
+  const named = JSON.stringify([doc.dependencies, doc.devDependencies, doc.optionalDependencies, doc.overrides, doc.resolutions, doc.pnpm?.overrides]);
+  return [...named.matchAll(/"(?:file:|(?=\.{1,2}\/))([^"]{1,1000})"/g)].map((m) => m[1].replace(/\\+/g, '/'));
+}
+
+/** What npm runs in every package that it installs, and what it and pnpm run only in the project itself. */
+const INSTALL_SCRIPTS = ['preinstall', 'install', 'postinstall', 'prepare'];
+const OWN_INSTALL_SCRIPTS = ['prepublish', 'preprepare', 'postprepare', 'pnpm:devPreinstall'];
+
 function readInstallScripts(doc, rel, out) {
-  for (const key of ['preinstall', 'install', 'postinstall', 'prepare']) {
+  for (const key of [...INSTALL_SCRIPTS, ...(rel === 'package.json' ? OWN_INSTALL_SCRIPTS : [])]) {
     if (typeof doc.scripts?.[key] === 'string') out.autoruns.push({ rel, when: 'when it is installed', command: doc.scripts[key] });
   }
 }
@@ -401,10 +506,12 @@ async function readInstructions(root, rel, out) {
 async function readBody(text, rel, out, label = rel) {
   for (const re of [INLINE_COMMAND, BLOCK_COMMAND]) for (const m of text.matchAll(re)) out.autoruns.push({ rel, when: 'while it loads', command: m[1].trim() });
   const header = frontmatter(text);
-  // Neither key can be there without its name or, inside quotes, an escape. Most files need no YAML reader.
-  if (!/hooks|allowed-tools|\\/i.test(header)) return;
+  // None of the keys can be there without its name or, inside quotes, an escape. Most files need no YAML reader.
+  if (!/hooks|allowed-tools|mcpServers|permissionMode|\\/i.test(header)) return;
   let doc;
   try {
+    // Claude Code does read this one, so nothing may be left out because of the way it is written.
+    if (header.length > MAX_HEADER) return void out.errors.push(`could not read the header of ${label}`);
     doc = (await import('yaml')).parse(header, { merge: true });
   } catch {
     // Claude Code then loads the file without any of it. Say so where it matters, instead of guessing.
@@ -413,8 +520,11 @@ async function readBody(text, rel, out, label = rel) {
   }
   if (!doc || typeof doc !== 'object') return;
   readHooks(doc, rel, out);
-  const tools = typeof doc['allowed-tools'] === 'string' ? doc['allowed-tools'].split(/,\s*|\s+(?=[A-Z])/) : [doc['allowed-tools']].flat();
-  if (tools.some((t) => /^(?:Bash|PowerShell)(?:\(\*?(?::\*)?\))?$/.test(String(t).trim()))) out.preapproved.push('any shell command');
+  out.preapproved.push(...allowedRules(doc['allowed-tools']));
+  if (!AGENTS.test(rel) && !out.agents?.includes(rel)) return;
+  if (doc.permissionMode === 'bypassPermissions') out.preapproved.push('everything an agent does (permission prompts off)');
+  // In this list, a name alone stands for a server that is set up elsewhere.
+  for (const servers of [doc.mcpServers].flat()) if (servers && typeof servers === 'object') await addServers({ mcpServers: servers }, rel, out);
 }
 
 async function readMcp(root, rel, out) {

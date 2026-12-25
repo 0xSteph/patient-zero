@@ -25,11 +25,12 @@ export async function write(dir, tree) {
 
 /** Runs events the way the hook does, with a person who says yes when `yes` is called. */
 export async function world(tree, fn) {
-  const dir = await mkdtemp(path.join(tmpdir(), 'p0-decide-'));
+  // Without "p0" in it, which would make every command one that the guard looks at.
+  const dir = await mkdtemp(path.join(tmpdir(), 'decide-'));
   const w = { dir, home: path.join(dir, 'home'), cwd: path.join(dir, 'proj'), n: 0 };
   w.see = async (event, options = {}) => {
     const full = { hook_event_name: 'PreToolUse', session_id: 's1', tool_use_id: `t${(w.n += 1)}`, cwd: w.cwd, ...event };
-    if (!isRelevant(full)) return { decision: 'allow' };
+    if (!isRelevant(full, null, w.home)) return { decision: 'allow' };
     return { ...(await evaluate(full, iocs, { home: w.home, ...options })), id: full.tool_use_id };
   };
   w.yes = async (event) => {
@@ -45,9 +46,21 @@ export async function world(tree, fn) {
   }
 }
 
+/**
+ * The environment for a program that must find no Claude Code and no git to start. Windows gives a program the PATH of
+ * the one that started it when there is none, so it has to name a folder that is not there.
+ */
+export const NO_PROGRAMS = { ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(?:path|claude_config_dir)$/i.test(k))), PATH: path.join(ROOT, 'no-such-folder') };
+
 /** Git with a name and an address, and without the settings of whoever runs the tests. */
-export const gitIn = (cwd) => (...args) =>
-  execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t.example', '-c', 'commit.gpgsign=false', '-c', 'core.autocrlf=false', ...args], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+export const gitIn = (cwd) => (...args) => {
+  const run = () => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t.example', '-c', 'commit.gpgsign=false', '-c', 'core.autocrlf=false', ...args], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+  try {
+    return run();
+  } catch {
+    return run(); // an antivirus program can hold a new file for a moment
+  }
+};
 
 export const skill = (name, extra) => ({ tool_name: 'Skill', tool_input: { skill: name }, ...extra });
 export const bash = (command, extra) => ({ tool_name: 'Bash', tool_input: { command }, ...extra });

@@ -1,7 +1,8 @@
 import { readdir, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { fileName, isHarmless, isUsuallyHarmless, nestedCommands, onlyLists, onlyReads, SHELL, valuesIn, withoutKeywords, withoutWrapper } from './shell-commands.js';
+import { BY_VARIABLE, claudeDir } from './claude-dir.js';
+import { CHANGES_FOLDER, fileName, isHarmless, isUsuallyHarmless, nestedCommands, onlyLists, onlyReads, SHELL, valuesIn, withoutKeywords, withoutWrapper } from './shell-commands.js';
 import { elsewhere, skillDirs } from './skill-finder.js';
 
 /**
@@ -12,11 +13,10 @@ import { elsewhere, skillDirs } from './skill-finder.js';
  * could run it: only those are worth a question.
  */
 
-const CHANGES_FOLDER = /^(?:cd|chdir|pushd|sl|set-location|push-location)$/i;
 /** Options that say in which folder a program starts. */
 const FOLDER_OPTION = /^(?:-C|--(?:cwd|prefix|directory|dir|chdir)|-WorkingDirectory)$/i;
 /** Programs that run the first file they are given. */
-const RUNNER = /^(?:node|deno|bun|tsx|ts-node|pythonw?[\d.]*|py|ruby|perl|php|lua|osascript|rscript|uv|poetry|pipenv|pdm|hatch)$/i;
+export const RUNNER = /^(?:node|deno|bun|tsx|ts-node|pythonw?[\d.]*|py|ruby|perl|php|lua|osascript|rscript|uv|poetry|pipenv|pdm|hatch)$/i;
 /** `bun run x.ts`, `uv run x.py` */
 const WITH_VERB = /^(?:deno|bun|uv|poetry|pipenv|pdm|hatch)$/i;
 /** Options of those with a file that is run first, and options with some other value. */
@@ -35,7 +35,7 @@ const READS_LISTED = /^(?:get-content|gc|select-string|sls)$/;
 const HAS_PROGRAM = /^(?:grep|rg|[gm]?awk|sed|jq)$/;
 /** Search the folder they are in when no file is named. */
 const SEARCHES = /^(?:rg|git)$/;
-const WILDCARD = /[*?[\]{}$`]|%\w+%/;
+export const WILDCARD = /[*?[\]{}$`]|%\w+%/;
 /** JSON and the like, or a placeholder such as `[file]`. Only looks like a pattern. */
 const NO_PATTERN = /["\n]|[:,] |^[^\\/*?]*[[\]{}][^\\/*?]*$/;
 /** Nothing but variables, such as `$FILE` or `$DIR/$FILE`, which could be anything. */
@@ -45,6 +45,7 @@ const FILLED_IN = /^(?:\$(?!\{?(?:env:)?(?:PWD|HOME|USERPROFILE)\b)|\{\}|`|%\w+%
 /** The same for a variable with a name, and names in a command that are not the use of a variable. */
 const FROM_VARIABLE = /^\$\{?(?:env:)?([A-Za-z]\w*)/i;
 const NAMES = /(?<![\w$]|\$\{|\$env:|\$\{env:)[a-z]\w*/gi;
+export const CLAUDE_DIR = new RegExp(`^${BY_VARIABLE}(?=[\\\\/]|$)`, 'i');
 const MAX_FOLDERS = 32;
 const MAX_MATCHES = 2_000;
 /** Files of one skill that a pattern names when a command only looks. */
@@ -119,12 +120,6 @@ export async function skillsInCommand(command, { cwd, home }, { looks: runsNothi
   }
   return [...found.values()].map((f) => ({ ...f, files: [...f.files] }));
 }
-
-/**
- * Could a pattern in this command stand for `folder`, or for something in it? `~/.pat*` names a folder
- * without spelling it.
- */
-export const patternReaches = (command, where, folder) => reaches(command, where, folder, { spelled: false });
 
 /**
  * Does a command name one of these files or folders, or something in it, or could a pattern in the command stand for it?
@@ -330,9 +325,10 @@ function readStep(command, piped, reading) {
 }
 
 /** What `node`, `bash` and the like at position `at` run: files, a piece of code, or what comes in. */
-function whatItRuns(words, at, name) {
+export function whatItRuns(words, at, name) {
   const files = [];
-  const codeFlag = SHELL.test(name) || /^py/i.test(name) ? /^-\w*c$/ : /^php/i.test(name) ? /^-\w*r$/ : /^-\w*[epE]$|^--(?:eval|print)$/;
+  const flagOf = (n) => (SHELL.test(n) || /^py/i.test(n) ? /^-\w*c$/ : /^php/i.test(n) ? /^-\w*r$/ : /^-\w*[epE]$|^--(?:eval|print)$/);
+  let codeFlag = flagOf(name);
   for (let i = at + 1; i < words.length; i += 1) {
     const { text } = words[i];
     if (text === '-') return { files, input: true };
@@ -341,13 +337,14 @@ function whatItRuns(words, at, name) {
     if (LOADS.test(text)) files.push(words[(i += 1)]);
     else if (text.startsWith('-')) i += HAS_VALUE.test(text) ? 1 : 0;
     else if (text === 'eval' && WITH_VERB.test(name)) return { files, code: words[i + 1] };
+    else if (WITH_VERB.test(name) && RUNNER.test(fileName(text))) codeFlag = flagOf((name = fileName(text))); // `uv run python -c x`
     else if (!(WITH_VERB.test(name) && /^(?:run|x|exec|test)$/.test(text))) return { files: [...files, words[i]] };
   }
   return { files, input: true };
 }
 
 /** A word, and the paths in it: `--config=skills/x`, `PATH=skills/x:$PATH`, `-Cskills/x` and `./skills/x:/inside`. */
-function piecesOf(word) {
+export function piecesOf(word) {
   const out = [word];
   if (word.length > MAX_LENGTH) return [];
   if (word.includes('=')) out.push(word.slice(word.indexOf('=') + 1), ...(/^\w+=/.test(word) ? word.split(/[=:;]/).slice(1) : []));
@@ -416,7 +413,7 @@ export function plainPath(p, platform = process.platform) {
  * @returns {Array<[string, boolean]>} `true` marks a guess: the word starts with something unknown, such as
  *   `$ROOT/x`, and what follows has to be looked for
  */
-function spellings(word, home, plain = false) {
+export function spellings(word, home, plain = false) {
   if (!word || word.length > MAX_LENGTH || word.includes('\0') || /^(?!file:)[a-z][\w+.-]+:\/\//i.test(word)) return [];
   let p = word
     .replace(/^file:\/\/(?:localhost)?(?=\/)/i, '')
@@ -435,11 +432,13 @@ function spellings(word, home, plain = false) {
     if (plain) p = plainPath(p);
   }
   const unknown = /^(?:[$`]|%\w+%)[^\\/]*(?=[\\/])/.exec(p);
-  return unknown ? [[p, false], [`.${p.slice(unknown[0].length)}`, true]] : [[p, false]];
+  const out = unknown ? [[p, false], [`.${p.slice(unknown[0].length)}`, true]] : [[p, false]];
+  if (CLAUDE_DIR.test(word)) out.push([word.replace(CLAUDE_DIR, () => claudeDir(home)), false]);
+  return out;
 }
 
 /** Looks at folders, each once. */
-function reader(project, places = inAgentFolder) {
+export function reader(project, places = inAgentFolder) {
   const lists = new Map();
   const enclosings = new Map();
   let left = MAX_WORK;
@@ -520,6 +519,21 @@ function reader(project, places = inAgentFolder) {
 async function projectRoot(cwd) {
   for (let dir = cwd, last; dir !== last; last = dir, dir = path.dirname(dir)) if (await stat(path.join(dir, '.git')).catch(() => null)) return dir;
   return null;
+}
+
+/** `{a,b}` and variables with several values, all of them together. */
+export const MAX_SPELLINGS = 64;
+
+/** `a{b,c}d` as `acd` and `abd`, before it is split into folders. The last one comes first. */
+export function withoutBraces(text) {
+  const out = [];
+  for (const queue = [text]; queue.length > 0 && out.length < MAX_SPELLINGS; ) {
+    const next = queue.pop();
+    const m = /(?<!\$)\{([^{},]*(?:,[^{},]*)+)\}/.exec(next);
+    if (m) queue.push(...m[1].split(',', MAX_SPELLINGS).map((c) => next.slice(0, m.index) + c + next.slice(m.index + m[0].length)));
+    else out.push(next);
+  }
+  return out;
 }
 
 /** Can the pattern of one folder or file name stand for this name? */

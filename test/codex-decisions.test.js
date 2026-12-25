@@ -54,7 +54,7 @@ const namesIn = (reason) => [...reason.matchAll(/^ {2}patient-zero approve (.+)$
 const patch = (body) => ({ tool_name: 'apply_patch', tool_input: { command: `*** Begin Patch\n${body}\n*** End Patch` } });
 const mcp = (name) => ({ tool_name: `mcp__${name}__q`, tool_input: {} });
 /** In the words of the answers. */
-const kindOf = ({ decision, reason }) => (decision === 'allow' ? 'allow' : /only the user can (?:change|approve)/.test(reason) ? 'hands off' : /Codex's own settings/.test(reason) ? 'settings' : /changes Claude Code's settings/.test(reason) ? 'settings of Claude Code' : /only Codex itself puts skills/.test(reason) ? 'not there' : /is new and you have not approved it/.test(reason) ? 'new skill' : reason);
+const kindOf = ({ decision, reason }) => (decision === 'allow' ? 'allow' : /only the user can (?:change|approve)/.test(reason) ? 'hands off' : /Codex's own settings/.test(reason) ? 'settings' : /changes Claude Code's own settings/.test(reason) ? 'settings of Claude Code' : /only Codex itself puts skills/.test(reason) ? 'not there' : /is new and you have not approved it/.test(reason) ? 'new skill' : reason);
 
 // ---------- which commands count as using a skill ----------
 

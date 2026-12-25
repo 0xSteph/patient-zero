@@ -5,10 +5,10 @@ import { addCommand, addFile, DOWNLOAD_AND_RUN, emptyCapabilities } from './capa
 import { collect, holdsKeys } from './components.js';
 import { followImports, IN_PACKAGES, placesOf, pluginOf, startedFiles } from './follow.js';
 import { writtenByClaude } from './mods.js';
-import { ownerOf } from './owner.js';
-import { CODE_NAME, describeAll, holdsSecrets, relativeTo, submodulesOf, within } from './paths.js';
+import { copiesIn, fromHome, ownerOf, pluginAround } from './owner.js';
+import { CODE_NAME, describeAll, relativeTo, submodulesOf, within } from './paths.js';
 import { checkContents, compile, scan, scanFiles } from './scanners/skills.js';
-import { clean, maskKeys } from './text.js';
+import { clean, frontmatter, maskKeys } from './text.js';
 
 /** Instruction files that can pull in others with `@path`. In the first kind, a path only counts from the file itself. */
 const MEMORY = /(?:^|\/)(?:CLAUDE(?:\.local)?|AGENTS(?:\.override)?|GEMINI)\.md$|(?:^|\/)\.claude\/rules\/.+\.md$/i;
@@ -16,8 +16,8 @@ const TASKS = /(?:^|\/)SKILL\.md$|(?:^|\/)(?:commands|agents)\/.+\.md$/i;
 /** Files an agent reads as instructions, which can tell it to run something. */
 const PROSE = /\.(?:mdx?|mdc|txt)$|(?:^|\/)\.(?:cursor|windsurf|cline)rules$/i;
 /** How a start command says that a file is its own. In a skill, whatever else it names is in the project. */
-const OWN_FOLDER = /["']?\$\{?(?:CLAUDE_SKILL_DIR|(?:CLAUDE_)?PLUGIN_ROOT)\}?["']?[\\/][^\s"'`;|&<>()]*/g;
-const OWN_SKILL = /["']?\$\{?CLAUDE_SKILL_DIR\}?["']?[\\/][^\s"'`;|&<>()]*/g;
+const OWN_PLUGIN = /["']?\$\{?(?:CLAUDE_)?PLUGIN_ROOT\}?["']?[\\/][^\s"'`;|&<>()]*/g;
+const OWN_SKILL = /(["']?)\$\{?CLAUDE_SKILL_DIR\}?(["']?)[\\/]([^\s"'`;|&<>()]*)/g;
 
 /**
  * Check everything in a folder that a coding agent would read or run: skills, commands, agents, rules,
@@ -25,19 +25,21 @@ const OWN_SKILL = /["']?\$\{?CLAUDE_SKILL_DIR\}?["']?[\\/][^\s"'`;|&<>()]*/g;
  *
  * @param {Object} iocs
  * @param {string} folder
- * @param {{ depth?: number, strict?: boolean, installScripts?: boolean, own?: RegExp }} [options]
+ * @param {{ depth?: number, strict?: boolean, shipped?: boolean, installScripts?: boolean, own?: RegExp }} [options]
  *   `own` matches files that are the user's own settings and instructions, not those of a project. The scan of
  *   the home folder judges them, more mildly.
- *   `strict` is for something that is not installed yet, so that nothing in it was put there by npm.
+ *   `strict` is for something that is not installed yet, so that nothing in it was put there by npm. `shipped` is
+ *   the part of that which follows code in its node_modules, without a word about it being there.
  * @returns {Promise<{ findings: Array, errors: string[], scanned: Object, capabilities: Object,
- *   root: string, files: Map<string, string>, skillDirs: string[], mcp: Array, autoruns: Array, mods: string[], unread: Array }>}
+ *   root: string, files: Map<string, string>, skillDirs: string[], mcp: Array, autoruns: Array, derived: Array, launches: Array, mods: string[], unread: Array }>}
  *   `files` maps each file's full path to its SHA-256, `texts` its relative path to its contents. All paths are real ones, below the returned `root`.
  *   For a link, that is the path of the link. When `folder` is an installed skill, scripts elsewhere in its project
  *   that it starts are in `files` as well, below a folder "(project)" that does not exist. `mods` lists the modules that would run inside Claude Code, relative to `root`.
- *   `unread` has links that were not followed and files that are named but could not be opened. A finding with an `agent`
- *   means nothing to other agents, and `codexErrors` are those of the `errors` that only matter to Codex.
+ *   `unread` has links that were not followed and files that are named but could not be opened. `derived` has the commands
+ *   behind `npm run` and the like, and `launches` lines of shell scripts. The packages that all these commands download are not looked up here, see judge.js.
+ *   A finding with an `agent` means nothing to other agents, and `codexErrors` are those of the `errors` that only matter to Codex.
  */
-export async function checkTree(iocs, folder, { depth = 12, strict = false, installScripts = false, own } = {}) {
+export async function checkTree(iocs, folder, { depth = 12, strict = false, shipped = strict, installScripts = false, own } = {}) {
   // The scanner reports real paths. Compare against anything else and every file seems to be outside.
   const root = await realpath(folder);
   const capabilities = emptyCapabilities();
@@ -46,17 +48,17 @@ export async function checkTree(iocs, folder, { depth = 12, strict = false, inst
   const asCode = new Set();
   let linked = 0;
   const parts = await collect(root, { depth, installScripts });
-  if (own) for (const kind of ['settings', 'autoruns', 'instructions', 'inline']) parts[kind] = parts[kind].filter((p) => !own.test(p.rel ?? p));
+  if (own) for (const kind of ['settings', 'autoruns', 'instructions', 'inline', 'marketplaces', 'enabled']) parts[kind] = parts[kind].filter((p) => !own.test(p.rel ?? p));
   const inMods = new Set(parts.mods.flatMap((m) => m.files));
   const generated = [];
-  const visit = ({ full, sha256, text, code, again, link }) => {
+  const visit = ({ full, sha256, text, code, again, link, secret }) => {
     if (files.has(full) && !again) return;
     const rel = relativeTo(root, full);
     if (writtenByClaude(rel) && !inMods.has(rel)) return void generated.push([full, sha256]);
     files.set(full, sha256);
     if (link) return void (linked += 1);
     if (code) asCode.add(full);
-    if (text !== null) texts.set(rel, holdsSecrets(rel) ? '' : text);
+    if (text !== null) texts.set(rel, secret ? '' : text);
     addFile(capabilities, { rel, text, code });
   };
   const at = (rel) => path.join(root, rel);
@@ -74,7 +76,7 @@ export async function checkTree(iocs, folder, { depth = 12, strict = false, inst
   // Everything in a skill is judged, with what it loads, so being told to run it adds nothing.
   const judged = (rel) => asCode.has(at(rel)) || skills.dirs.some((dir) => within(dir, at(rel)));
   const orders = new Map([...texts].filter(([rel]) => PROSE.test(rel) && !IN_PACKAGES.test(rel)));
-  const started = await startedFiles(root, parts, { shipped: strict, texts: orders, judged });
+  const started = await startedFiles(root, parts, { shipped, texts: orders, judged });
   others.push(await judgeStarted(iocs, root, started, { strict, visit, was: (rel) => (asCode.has(at(rel)) ? 'code' : files.has(at(rel)) ? 'text' : null) }));
 
   // A skill or plugin that is looked at by itself, where it is installed, can start files that are not in it.
@@ -102,10 +104,18 @@ export async function checkTree(iocs, folder, { depth = 12, strict = false, inst
   const submodules = submodulesOf(root).map((rel) => ({ rel, why: 'a submodule, which is in another repository' }));
   const unread = [...skills.unread.map(({ path: full, why }) => ({ rel: relativeTo(root, full), why })), ...parts.unread, ...submodules, ...lost, ...started.unread, ...imported, ...(outside?.unread ?? [])];
   for (const label of describeAll(unread)) if (!capabilities.not_read.includes(label)) capabilities.not_read.push(label);
-  capabilities.not_opened.push(...notOpened(parts, started, (rel) => files.has(at(rel))));
+  capabilities.marketplaces.push(...new Set(parts.marketplaces.map((m) => `${m.from}${m.updates ? ' (updates itself)' : ''}`)));
+  capabilities.turns_on.push(...new Set(parts.enabled.map((p) => p.name)));
+  capabilities.not_opened.push(...new Set(parts.marketplaces.map((m) => `the marketplace ${m.from}`)), ...notOpened(parts, started, (rel) => files.has(at(rel))));
   // A model gets the commands of such a file and not the file, which can hold the user's keys.
   for (const rel of texts.keys()) if (holdsKeys(rel)) texts.set(rel, 'What this file starts, as listed by the scanner: nothing.');
-  for (const [rel, text] of commandList(parts)) if (!texts.has(rel) || holdsKeys(rel) || parts.mcp.some((m) => m.rel === rel)) texts.set(rel, text);
+  for (const [rel, text] of commandList(parts)) {
+    const told = texts.get(rel);
+    const hasServers = parts.mcp.some((m) => m.rel === rel);
+    // In an agent file, the instructions matter as much as its servers.
+    if (told && hasServers && /\.md$/i.test(rel)) texts.set(rel, `${text}\n\n${await withoutServers(told)}`);
+    else if (told === undefined || holdsKeys(rel) || hasServers) texts.set(rel, text);
+  }
 
   return {
     findings,
@@ -114,7 +124,7 @@ export async function checkTree(iocs, folder, { depth = 12, strict = false, inst
     scanned: {
       ...skills.scanned,
       skill_files_checked: files.size - linked,
-      agent_parts_found: skills.scanned.agent_files_found + parts.instructions.length + parts.inline.length + parts.autoruns.filter((a) => !a.prompt).length + parts.mcp.length + parts.mods.length + parts.settings.length,
+      agent_parts_found: skills.scanned.agent_files_found + parts.instructions.length + parts.inline.length + parts.autoruns.filter((a) => !a.prompt).length + parts.mcp.length + parts.mods.length + parts.settings.length + parts.marketplaces.length + parts.enabled.length,
     },
     capabilities,
     root,
@@ -123,10 +133,25 @@ export async function checkTree(iocs, folder, { depth = 12, strict = false, inst
     skillDirs: skills.dirs,
     mcp: parts.mcp,
     autoruns: parts.autoruns,
+    derived: [...started.derived, ...(outside?.derived ?? [])],
+    // Without `when` it does not start by itself: Claude is told to run it.
+    launches: [...started.launches.filter((l) => l.when), ...(outside?.launches ?? [])],
     mods,
     submodules: submodules.map(({ rel }) => rel),
     unread: unread.map((u) => ({ ...u, path: at(u.rel) })),
   };
+}
+
+/** An agent file without the servers in its header, whose settings can hold the user's keys. Its description stays, as Claude always reads that. */
+async function withoutServers(text) {
+  const header = frontmatter(text);
+  const { parse, stringify } = await import('yaml');
+  try {
+    const { mcpServers, ...rest } = parse(header, { merge: true });
+    return text.replace(header, () => stringify(rest).trimEnd());
+  } catch {
+    return text.replace(header, '');
+  }
 }
 
 /**
@@ -148,22 +173,52 @@ export async function judgeStarted(iocs, root, { files, run }, { strict, visit, 
  * The scripts it starts become part of its approval. Files it pulls in with `@path` are only judged: those are
  * often what the user is working on, and a question after every edit would teach people to say yes.
  */
-async function readOutside(iocs, root, { parts, texts, files, capabilities }) {
+async function readOutside(iocs, root, { parts, texts, ...given }) {
   const main = [...texts].filter(([rel, text]) => /^SKILL\.md$/i.test(rel) && text.includes('@'));
   if (parts.autoruns.length + parts.mcp.length + main.length === 0) return null;
   const owner = await ownerOf(root, 'skill');
   if (!owner) return null;
+  const found = await readFrom(owner, iocs, root, { ...given, parts, texts, main });
+  const plugin = await pluginAround(root);
+  if (!plugin || plugin.root === owner.root) return found;
+  // A plugin in a folder that CLAUDE_CONFIG_DIR names is not below the home folder.
+  const names = within(owner.root, plugin.root) ? /PLUGIN_ROOT/ : /PLUGIN_ROOT|CLAUDE_SKILL_DIR\}?["']?[\\/]\.\./;
+  const [autoruns, mcp] = [parts.autoruns, parts.mcp].map((list) => list.filter(({ command }) => names.test(command ?? '')));
+  if (autoruns.length + mcp.length === 0) return found;
+  const more = await readFrom(plugin, iocs, root, { ...given, parts: { autoruns, mcp }, texts, main: [] });
+  const joined = Object.fromEntries(['findings', 'errors', 'unread', 'derived', 'launches'].map((key) => [key, [...found[key], ...more[key]]]));
+  return { ...joined, met: new Set([...found.met, ...more.met]), personal: found.personal };
+}
+
+async function readFrom(owner, iocs, root, { parts, texts, files, capabilities, main }) {
   const label = owner.personal ? '~' : owner.plugin ? '(plugin)' : '(project)';
   const inner = (rel) => within(root, path.join(owner.root, rel));
-  const own = (command) => command.replace(owner.plugin ? OWN_SKILL : OWN_FOLDER, ' ');
-  const commands = { autoruns: parts.autoruns.map((a) => ({ ...a, command: own(a.command) })), mcp: parts.mcp.map((m) => ({ ...m, command: own(m.command) })) };
-  const started = await startedFiles(owner.root, commands, { personal: owner.personal, places: owner.places });
-  const visit = ({ rel, sha256, text, code }) => {
+  // `${CLAUDE_SKILL_DIR}/../../x.sh` is not in the skill, so say it from the folder of the owner.
+  const leaving = new Map();
+  const own = (command) => {
+    const text = command.replace(OWN_SKILL, (_, quote, closed, rest) => {
+      const full = path.join(root, rest.replace(/\\/g, '/'));
+      if (within(root, full) || !within(owner.root, full)) return ' ';
+      const rel = relativeTo(owner.root, full);
+      leaving.set(rest.replace(/\\/g, '/'), owner.personal ? `~/${rel}` : rel);
+      return `${closed ? '' : quote}${owner.personal ? '~' : '${CLAUDE_PROJECT_DIR}'}/${rel}`;
+    });
+    return owner.plugin ? text : text.replace(OWN_PLUGIN, ' ');
+  };
+  const [autoruns, mcp] = await Promise.all([parts.autoruns, parts.mcp].map((list) => {
+    const named = list.map((c) => ({ ...c, command: own(c.command) }));
+    return owner.personal ? fromHome(named, owner.root) : named;
+  }));
+  const started = await startedFiles(owner.root, { autoruns, mcp }, { personal: owner.personal, places: owner.places });
+  for (const [name, rel] of leaving) if (started.met.has(rel)) started.met.add(name);
+  const isCopy = copiesIn(owner.places);
+  const visit = ({ rel, sha256, text, code, secret }) => {
+    if (isCopy(rel, sha256)) return;
     let full = path.join(root, label, rel);
     // A real file can have that name too, and both have to count.
     while (files.has(full)) full += "'";
     files.set(full, sha256);
-    if (text !== null) texts.set(relativeTo(root, full), holdsSecrets(rel) ? '' : text);
+    if (text !== null) texts.set(relativeTo(root, full), secret ? '' : text);
     addFile(capabilities, { rel: `${label}/${rel}`, text, code });
   };
   const results = [await judgeStarted(iocs, owner.root, { ...started, files: started.files.filter((rel) => !inner(rel)) }, { visit })];
@@ -181,6 +236,7 @@ async function readOutside(iocs, root, { parts, texts, files, capabilities }) {
     errors: results.flatMap((r) => r.errors),
     unread: [...started.unread.map((u) => ({ ...u, rel: `${label}/${u.rel}` })), ...imported],
     derived: started.derived.map((d) => ({ ...d, rel: `${label}/${d.rel}` })),
+    launches: started.launches.map((l) => ({ ...l, rel: `${label}/${l.rel}` })),
     met: started.met,
     personal: owner.personal,
   };
@@ -258,6 +314,13 @@ export function filesUnder(files, dir) {
   const out = Object.create(null);
   for (const [full, sha] of files) if (full !== dir && within(dir, full)) out[relativeTo(dir, full)] = sha;
   return out;
+}
+
+/** What starts by itself, named like a file wherever one is expected. The settings it is in are read for that only, and not listed. */
+export const STARTS = 'what it starts by itself';
+export function startsPrint({ autoruns, mcp }) {
+  const lines = [...autoruns.map(({ when, command, prompt }) => [when, command, prompt]), ...mcp.map(({ name, command, url }) => [name, command, url])].map((l) => JSON.stringify(l));
+  return createHash('sha256').update(lines.sort().join('\n')).digest('hex');
 }
 
 /** One hash for a set of files, whatever folder they are in. */

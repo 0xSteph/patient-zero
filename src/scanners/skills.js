@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { lstat, readdir, readFile, realpath, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
+import { claudeDir, otherClaudeDir } from '../claude-dir.js';
 import { namesRun, plainPaths, wordsIn } from '../follow.js';
 import { follow, holdsSecrets, isLink, leftOut, markLink, onDisk, relativeTo, within } from '../paths.js';
 import { archiveOrProgram, describeMatch, RULES, TEXT_NAME } from '../skill-rules.js';
@@ -111,7 +112,8 @@ export async function scanOne(iocs, dir, { strict } = {}) {
  */
 async function userSkillRoots(home) {
   // The marketplaces folder is a catalogue of plugins that are available, not installed.
-  const roots = (await listDirs(path.join(home, '.claude/plugins'))).filter((d) => d !== 'marketplaces').map((d) => path.join(home, '.claude/plugins', d));
+  const roots = otherClaudeDir(home) ? [path.join(claudeDir(home), 'skills')] : [];
+  for (const plugins of new Set([path.join(home, '.claude'), claudeDir(home)].map((dir) => path.join(dir, 'plugins')))) roots.push(...(await listDirs(plugins)).filter((d) => d !== 'marketplaces').map((d) => path.join(plugins, d)));
   for (const entry of await listDirs(home)) {
     if (!entry.startsWith('.') || entry === '.git') continue;
     roots.push(path.join(home, entry, 'skills'));
@@ -364,9 +366,11 @@ async function scanFile(full, rel, matcher, { name, once = new Set(), read = ful
   const { texts, code, judged, matches, unreadable } = checkContents(raw, rel, matcher, forceText, forceCode, again);
   const text = texts && withoutZeros(texts[0]);
   // Before an install nothing ran here yet, so a cache was made by somebody else, however well it matches.
-  if (visit && (!ownCache || strict)) visit({ full, rel, sha256, text, code, again });
+  // Also when a link gives it another name.
+  const secret = holdsSecrets(rel) || holdsSecrets((await realpath(read).catch(() => read)).split(path.sep).join('/'));
+  if (visit && (!ownCache || strict)) visit({ full, rel, sha256, text, code, again, secret });
   // What a private file says must not end up in a report.
-  for (const { indicator, ...where } of matches) add(indicator, holdsSecrets(rel) ? { ...where, evidence: '(not shown, as this file can hold secrets)' } : where);
+  for (const { indicator, ...where } of matches) add(indicator, secret ? { ...where, evidence: '(not shown, as this file can hold secrets)' } : where);
   // Saying nothing here would let a file through because nobody could read it.
   return { findings, code, text: (judged && text) || '', errors: unreadable ? [`${full} should be text but could not be read as text`] : [] };
 }

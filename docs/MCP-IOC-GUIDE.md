@@ -6,7 +6,7 @@ patient-zero reads your MCP config files and compares them with a public indicat
 
 ## What patient-zero scans
 
-`src/scanners/mcp.js` reads the user-level configs of Claude Desktop, Claude Code (including per-project servers in `~/.claude.json`), Cursor, VS Code, Cline, Windsurf, Codex and Gemini, plus `.mcp.json`, `.cursor/mcp.json`, `.vscode/mcp.json` and `.codex/config.toml` in the scanned project.
+`src/scanners/mcp.js` reads the user-level configs of Claude Desktop, Claude Code (including per-project servers in `~/.claude.json`), Cursor, VS Code, Cline, Windsurf, Codex and Gemini, plus `.mcp.json`, `.cursor/mcp.json`, `.vscode/mcp.json` and `.codex/config.toml` in the scanned project. `src/components.js` finds the servers in plugins and in the headers of Claude Code agent files (`.claude/agents`).
 
 For each, it extracts the configured MCP server entries (name, command, args, url) and matches against IoC indicators of `type: "mcp"`. See [`docs/IOC-SCHEMA.md`](IOC-SCHEMA.md) for the per-field contract.
 
@@ -39,7 +39,7 @@ If an MCP server's config includes `env: { GITHUB_TOKEN, NPM_TOKEN, OPENAI_API_K
 
 ### 4. MCP server installed from an unusual registry
 
-Configs that point at `"command": "npx -y <pkg>"` where `<pkg>` comes from a registry override (`.npmrc` pointing at a non-default registry) are higher risk. We don't have a high-confidence pattern for this yet — contributions welcome.
+Configs that point at `"command": "npx -y <pkg>"` where `<pkg>` comes from a registry override (`.npmrc` pointing at a non-default registry) are higher risk. That is not an indicator, because many companies have a registry of their own. `check` and `scan` list such a package under "Not checked", and the guard names the registry in its question.
 
 ### 5. MCP server using a deprecated / pre-release version of an official server
 

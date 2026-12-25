@@ -177,3 +177,20 @@ test('end-to-end: build.js --no-write succeeds', async () => {
   assert.match(stdout, /aggregator complete/);
   assert.match(stdout, /attack_families: \d+/);
 });
+
+test('validate refuses network indicators, because no scanner reads them yet', () => {
+  const network = { id: 'PZ-test-net', type: 'network', attack_family: 'test', severity: 'medium', first_seen: '2026-01-01', source: 'manual', description: 'test', domains: ['evil.example'] };
+  const doc = {
+    schema_version: '1.0',
+    generated_at: new Date().toISOString(),
+    coverage_window: { start: '2026-01-01', end: 'present' },
+    sources: [],
+    attack_families: { test: { display_name: 'test', first_observed: '2026-01-01', primary_external_source: { name: 'x', url: 'https://x.example' } } },
+    indicators: { package: [], file: [], process: [], github: [], network: [network], mcp: [], skill: [] },
+    indexes: { packages_by_ecosystem_name: {} },
+  };
+  const r = validate(doc);
+  assert.equal(r.ok, false);
+  assert.ok(r.errors.some((e) => /PZ-test-net.*not used yet/.test(e)), r.errors.join('; '));
+  assert.ok(r.errors.some((e) => /\[test\] has no indicators/.test(e)), r.errors.join('; '));
+});

@@ -450,9 +450,9 @@ test('codex installer: the Claude Code installer is not affected', () =>
   }));
 
 test('codex installer: quoting survives spaces and quotes, and gives up on what it cannot quote', () => {
-  assert.equal(commandLine(['C:\\Program Files\\nodejs\\node.exe', 'C:\\Users\\A B\\guard.js'], undefined, 'win32'), 'C:\\"Program Files"\\nodejs\\node.exe "C:\\Users\\A B\\guard.js" --agent codex --patient-zero');
-  assert.equal(commandLine(['/usr/bin/node', "/home/o'neil/guard.js"], '/x y', 'linux'), "'/usr/bin/node' '/home/o'\\''neil/guard.js' --agent codex --codex-home '/x y' --patient-zero");
-  assert.throws(() => commandLine(['C:\\node.exe', 'C:\\%TEMP%\\guard.js'], undefined, 'win32'), /characters in that path/);
+  assert.equal(commandLine(['C:\\Program Files\\nodejs\\node.exe', 'C:\\Users\\A B\\guard.js'], {}, 'win32'), 'C:\\"Program Files"\\nodejs\\node.exe "C:\\Users\\A B\\guard.js" --agent codex --patient-zero');
+  assert.equal(commandLine(['/usr/bin/node', "/home/o'neil/guard.js"], { '--codex-home': '/x y', '--claude-dir': undefined }, 'linux'), "'/usr/bin/node' '/home/o'\\''neil/guard.js' --agent codex --codex-home '/x y' --patient-zero");
+  assert.throws(() => commandLine(['C:\\node.exe', 'C:\\%TEMP%\\guard.js'], {}, 'win32'), /characters in that path/);
 });
 
 // ---------- the hook process ----------
@@ -505,7 +505,7 @@ test('codex hook: the installed command line works in the shells Codex uses', ()
   withTree(HOME, async (d) => {
     const guard = path.join(d.dir, 'a folder (x86)', 'guard.js');
     await write(d.dir, { 'a folder (x86)/guard.js': `import ${JSON.stringify(new URL(`file:///${slash(GUARD).replace(/^\//, '')}`).href)};`, 'a folder (x86)/package.json': '{"type":"module"}' });
-    const line = `${commandLine([process.execPath, guard], undefined, process.platform)} --offline --home "${slash(d.home)}"`;
+    const line = `${commandLine([process.execPath, guard], {}, process.platform)} --offline --home "${slash(d.home)}"`;
     const shells =
       process.platform === 'win32'
         ? [['powershell.exe', ['-NoProfile', '-Command', `${line}\nif ($?) { exit 0 }\nif ($LASTEXITCODE) { exit $LASTEXITCODE }\nexit 1`]], ['cmd.exe', ['/C', `"${line}"`]]]

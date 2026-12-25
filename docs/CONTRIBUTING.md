@@ -1,10 +1,10 @@
 # Contributing to patient-zero
 
-The most valuable thing you can contribute is **new IoCs**. The code is ~1,500 lines and rewriteable in a weekend; the IoC database is what makes this project useful, and it grows one PR at a time.
+The most valuable thing you can contribute is **new IoCs**. The IoC database is what makes this project useful, and it grows one PR at a time.
 
 ## Adding a new IoC
 
-You don't need to add malicious packages: they are looked up live on OSV.dev, and packages in named campaigns are imported with `aggregator/import-campaigns.js`. Add an entry by hand if the IoC is something only published in a blog post — daemon names, file paths, MCP servers, GitHub repo patterns, network indicators.
+You don't need to add malicious packages: they are looked up live on OSV.dev, and packages in named campaigns are imported with `aggregator/import-campaigns.js`. Add an entry by hand if the IoC is something only published in a blog post — daemon names, file paths, MCP servers, GitHub repo patterns. Domains and IP addresses cannot be added yet, because no scanner looks for them. An address of an MCP server can: use `mcp_server_urls`.
 
 ### 1. Find your attack family
 

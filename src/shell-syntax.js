@@ -30,8 +30,13 @@ const SUM = /\$\(\([\w\s+\-*/%$<>=!&|^~?:,()]{0,200}?\)\)/y;
 const VARIABLE = /\$\{(?:[^{}'"`\\\n$]|\$(?![({'"]))*\}/y;
 /** `$'a\nb'` */
 const ESCAPED = /\$'((?:[^'\\]|\\[\s\S])*)'/y;
-const ESCAPE = /\\(?:x([0-9a-f]{1,2})|([0-7]{1,3})|([\s\S]))/gi;
+const ESCAPE = /\\(?:x([0-9a-fA-F]{1,2})|u([0-9a-fA-F]{1,4})|U([0-9a-fA-F]{1,8})|([0-7]{1,3})|([\s\S]))/g;
 const NAMED = { n: '\n', r: '\r', t: '\t' };
+const letter = (_, x, u, U, octal, c) => {
+  if (c !== undefined) return NAMED[c] ?? c;
+  const code = octal ? Number.parseInt(octal, 8) : Number.parseInt(x ?? u ?? U, 16);
+  return code > 0x10ffff ? '' : String.fromCodePoint(code);
+};
 
 /** @returns {Script} */
 export const parse = (text) => reader(text, 0).script(false);
@@ -118,7 +123,8 @@ function reader(src, depth) {
           now.input.push(text);
           waiting.push({ text, name: w.text, live: !w.quotes, tabs: redirect === '<<-' });
         } else if (/&$/.test(redirect) && /^\d*-?$/.test(w.text)) continue; // 2>&1
-        else (redirect.startsWith('<') ? now.input : now.output).push(w);
+        // `<>` opens a file for both.
+        else (redirect.startsWith('<') && redirect !== '<>' ? now.input : now.output).push(w);
       }
     }
   }
@@ -187,7 +193,7 @@ function reader(src, depth) {
         if (!m) {
           w.odd = true;
           i += 1;
-        } else add(w, m[1].replace(ESCAPE, (_, x, o, ch) => (ch === undefined ? String.fromCharCode(Number.parseInt(x ?? o, x ? 16 : 8)) : (NAMED[ch] ?? ch))));
+        } else add(w, m[1].replace(ESCAPE, letter));
         w.quotes = true;
       } else if (c === '$' || c === '`') dollar(w);
       else if ((c === '<' || c === '>') && src[i + 1] === '(') command(w, i + 2);
@@ -280,6 +286,12 @@ const PS_FOREACH = /foreach\s*\(\s*\$(\w+)\s+in\s/iy;
 /** Only read, and are called without a command. */
 const PS_READS = /\[(?:System\.)?IO\.(?:File|Directory)\]::(?:Exists|ReadAllText|ReadAllLines|ReadAllBytes|ReadLines|GetFiles)\(/iy;
 const PS_TEXT = /@(['"])[ \t]*\n/y;
+/** `Join-Path a b`, when its parts are plain. A word in quotes takes its place. */
+const PS_PART = String.raw`(?:-\w*Path\s+)?(?:"[\w.$:/~ -]*"|'[\w.:/~ -]*'|[\w.$:/~][\w.$:/~-]*)`;
+const PS_JOIN = String.raw`Join-Path((?:\s+${PS_PART}){1,6})(?:\s+-Resolve)?`;
+const PS_JOINED = new RegExp(String.raw`\(\s*${PS_JOIN}\s*\)(?=[\s;)|,]|$)`, 'iy');
+const PS_JOINS = new RegExp(String.raw`${PS_JOIN}(?=[ \t]*(?:[;\n]|$))`, 'iy');
+const joined = (parts) => `"${[...parts.matchAll(/"([^"]*)"|'([^']*)'|(?<!\S)(?!-)(\S+)/g)].map((m) => m[1] ?? m[2] ?? m[3]).join('/')}"`;
 const PS_AFTER_BRACKET = /\)(?:\.\w+)*(?![\w(])(?:[ \t]*(?=-\w))?/y;
 
 /**
@@ -367,6 +379,7 @@ export function fromPowerShell(raw) {
       put(' ; ');
       start = true;
     } else if (c === ',') put(' ');
+    else if (c === '(' && (m = take(PS_JOINED))) out += (first ? ': ' : '') + joined(m[1]);
     else if (c === '(') {
       top.open += 1;
       put(c);
@@ -388,11 +401,17 @@ export function fromPowerShell(raw) {
     } else if (c === '&' && /^&\s*\(/.test(src.slice(i, i + 20))) {
       // `& (Get-Item x.ps1)` runs whatever comes out of the brackets.
       put(' ; .run ');
+      // The file itself, when its name is there.
+      const at = i;
+      i += /^\s*/.exec(src.slice(i))[0].length;
+      if ((m = take(PS_JOINED))) out = `${out.slice(0, -5)}${joined(m[1])}`;
+      else i = at;
     } else if (first && (m = take(PS_ASSIGN))) {
       start = !/["'$@\d]/.test(src[i] ?? '');
       // Windows does not care about the letter case of these.
       const name = m[1]?.toLowerCase() === 'env:' ? m[2].toUpperCase() : m[2];
-      out += start ? `${name}=_ ; ` : `${name}=`;
+      if ((m = take(PS_JOINS))) [out, start] = [`${out}${name}=${joined(m[1])}`, false];
+      else out += start ? `${name}=_ ; ` : `${name}=`;
     } else if (first && (m = take(PS_VALUE))) out += `: ${m[0]}`;
     else if (first && /^[%?]\s*\{/.test(src.slice(i, i + 20))) put('ForEach-Object');
     else if (first && take(PS_READS)) {
@@ -402,7 +421,8 @@ export function fromPowerShell(raw) {
       out += `for ${m[1]} in _ ; ( `;
       top.open += 1;
       start = true;
-    } else if (take(/\.\w+(?=\()/y)) out += ' ; .method'; // Calling a method can do anything.
+    } else if (take(/\.(?:Delete|MoveTo)(?=\()/iy)) out += ' ; .delete';
+    else if (take(/\.\w+(?=\()/y)) out += ' ; .method'; // Calling a method can do anything.
     else out += take(/[^\s"'`$@<#{},();|&.]+|[\s\S]/y)[0];
   }
   return out;

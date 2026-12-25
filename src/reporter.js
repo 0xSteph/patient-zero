@@ -26,7 +26,8 @@ const SEVERITY_STYLES = {
  *   iocAgeMs: number,
  *   mods?: Array<{ name: string|null, path: string }>,
  *   notChecked?: string[],
- * }} args
+ *   source?: string,
+ * }} args `source` is the folder or address that was checked
  * @returns {string} the rendered text (write to stdout via the caller)
  */
 export function renderTerminal(args) {
@@ -35,12 +36,14 @@ export function renderTerminal(args) {
   const header = pc.bold(`patient-zero v${packageVersion()}`);
   lines.push('');
   lines.push(header);
+  if (args.source) lines.push(`Checked      ${printable(args.source)}`);
   lines.push('');
 
   // 1. Destructive-failsafe banner FIRST if any finding is in a destructive-failsafe family.
   const failsafeFindings = findings.filter((f) => {
     const fam = iocs.attack_families?.[f.indicator.attack_family];
-    return fam?.destructive_failsafe === true;
+    // Low is for an example in a test, which nobody installed.
+    return fam?.destructive_failsafe === true && f.indicator.severity !== 'low';
   });
   if (failsafeFindings.length > 0) {
     const families = new Set(failsafeFindings.map((f) => iocs.attack_families[f.indicator.attack_family].display_name));
@@ -265,6 +268,7 @@ export function renderJson(args) {
         attack_family_count: args.iocs.attack_family_count,
         indicator_count: args.iocs.indicator_count,
       },
+      ...(args.source ? { source: args.source } : {}),
       scanned: args.scanned,
       skipped: args.skipped,
       errors: args.errors,

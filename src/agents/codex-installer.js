@@ -1,6 +1,7 @@
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
+import { otherClaudeDir } from '../claude-dir.js';
 import { assertPermanent, lastingNode } from '../guard-installer.js';
 import { systemFolder } from './codex.js';
 
@@ -21,6 +22,8 @@ function hooksFor(command) {
   const checked = { type: 'command', command, timeout: 180, onFailure: 'block' };
   return {
     PreToolUse: { matcher: '^(Bash|apply_patch|mcp__.+|.+_mcp_resource.*|skills.*)$', hooks: [checked] },
+    // Looks things up once a call is over, and never makes Codex wait.
+    PostToolUse: { matcher: '^(Bash|mcp__.+|.+_mcp_resource.*)$', hooks: [{ type: 'command', command, timeout: 60, async: true }] },
     UserPromptSubmit: { hooks: [checked] },
     SessionStart: { matcher: 'startup|resume', hooks: [{ type: 'command', command, timeout: 30 }] },
   };
@@ -31,14 +34,15 @@ function hooksFor(command) {
  * @returns {Promise<{ path: string, action: 'created'|'updated', notes: string[] }>}
  */
 export async function installCodexGuard(options) {
-  const { guardPath, nodePath = process.execPath, platform = process.platform, codexHome } = options;
+  const { guardPath, nodePath = process.execPath, platform = process.platform, codexHome, home = homedir() } = options;
   // Claude Code has a settings file for one project that is not shared. Codex only has the one that is.
   if (options.project) throw new Error("--project does not work for Codex. Its only hooks file for a project, .codex/hooks.json, is shared with everybody who works on it, and the guard would write paths of this machine into it: on another one the hook fails, and then everything is blocked. Leave out --project to add the guard for your account. That covers this project too.");
   assertPermanent(guardPath, 'patient-zero install-guard --agent codex');
   const file = hooksFile(options);
   const doc = await load(file);
-  // A machine-wide hook runs for every user, so it cannot carry one user's CODEX_HOME.
-  const command = commandLine([await lastingNode(nodePath), guardPath], options.managed ? undefined : codexHome, platform);
+  // A machine-wide hook runs for every user, so it cannot carry one user's CODEX_HOME or CLAUDE_CONFIG_DIR.
+  const folders = options.managed ? {} : { '--codex-home': codexHome, '--claude-dir': otherClaudeDir(home) };
+  const command = commandLine([await lastingNode(nodePath), guardPath], folders, platform);
   doc.hooks ??= {};
   let existed = false;
   for (const [event, group] of Object.entries(hooksFor(command))) {
@@ -107,19 +111,20 @@ async function load(file) {
 /**
  * One line that starts the guard. On Windows it has to work in both PowerShell and cmd, because Codex
  * uses either. PowerShell does not run a command that begins with a quote, so only the parts of the
- * program's path that need quotes get them.
+ * program's path that need quotes get them. `folders` are options that each name a folder.
  *
  * NODE_OPTIONS is not taken out here, as it is for Claude Code. There a project's settings can set it.
  * Codex gives hooks the environment it was started with, and a project's config.toml cannot add to that
  * (codex-rs/hooks/src/registry.rs).
  */
-export function commandLine([node, guard], codexHome, platform) {
-  const paths = [node, guard, ...(codexHome ? [codexHome] : [])];
+export function commandLine([node, guard], folders, platform) {
+  const given = Object.entries(folders).filter(([, folder]) => folder);
+  const paths = [node, guard, ...given.map(([, folder]) => folder)];
   const odd = paths.find((p) => (platform === 'win32' ? /["\u201c-\u201e$%`\r\n]/ : /[\0\r\n]/).test(p));
   if (odd) throw new Error(`cannot start a hook from ${odd}, because of the characters in that path`);
   const quote = platform === 'win32' ? (p) => `"${p}"` : (p) => `'${p.replaceAll("'", "'\\''")}'`;
   const program = platform === 'win32' ? node.split('\\').map((part) => (/^[\w.:~-]*$/.test(part) ? part : quote(part))).join('\\') : quote(node);
-  return [program, quote(guard), '--agent codex', ...(codexHome ? ['--codex-home', quote(codexHome)] : []), TAG].join(' ');
+  return [program, quote(guard), '--agent codex', ...given.flatMap(([name, folder]) => [name, quote(folder)]), TAG].join(' ');
 }
 
 /** Things in config.toml that change what the hooks do. It is only read, never written. */

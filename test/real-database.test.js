@@ -218,7 +218,7 @@ for (const [label, fetchFn, exitCode] of [
 }
 
 test('GitHub Action: every YAML file parses', async () => {
-  const files = ['action.yml', ...['aggregator', 'ci', 'dogfood', 'publish', 'render-demo'].map((f) => `.github/workflows/${f}.yml`)];
+  const files = ['action.yml', ...['aggregator', 'ci', 'dogfood', 'publish', 'render-demo', 'try-package'].map((f) => `.github/workflows/${f}.yml`)];
   for (const f of files) {
     const doc = parseYaml(await readFile(path.join(ROOT, f), 'utf8'));
     assert.ok(doc.runs || doc.jobs, f);

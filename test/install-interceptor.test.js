@@ -4,7 +4,7 @@ import { readFile, mkdtemp, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { detectPackageManager } from '../src/scanners/install-tree.js';
+import { detectPackageManager, packageManagerCommand } from '../src/scanners/install-tree.js';
 import { matchTreeAgainstIocs, runInterceptor } from '../src/install-interceptor.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -52,6 +52,16 @@ test('detectPackageManager: explicit override wins over lockfile detection', asy
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+// ---------- the command line on Windows ----------
+
+test('packageManagerCommand: every argument stays one argument', () => {
+  const line = (...args) => packageManagerCommand('npm', args, 'win32').file;
+  assert.equal(line('install', 'pkg@>=1 <2', '^1 || *', 'a&b'), 'npm "install" "pkg@>=1 <2" "^1 || *" "a&b"');
+  // A program reads \" as a quote that belongs to the text, so the next argument would be drawn into this one.
+  assert.equal(line('.\\lib\\', 'x', 'y\\\\'), 'npm ".\\lib\\\\" "x" "y\\\\\\\\"');
+  for (const bad of ['a"b', '%PATH%', 'a\nb', 'a\rb']) assert.throws(() => line(bad), /unsupported character/);
 });
 
 // ---------- matchTreeAgainstIocs ----------
@@ -163,6 +173,21 @@ test('runInterceptor: resolve failure returns exit code 2 without passing throug
   assert.equal(result.passedThrough, false);
   assert.equal(passedThroughCalled, false);
   assert.match(result.error, /dry-run failed/);
+});
+
+test('runInterceptor: does not hand over to npm in a network folder', { skip: process.platform !== 'win32' && 'only cmd.exe goes to another folder' }, async () => {
+  let passedThroughCalled = false;
+  const result = await runInterceptor({
+    pkgs: ['some-pkg'],
+    iocs: await loadFixtureIocs(),
+    pm: 'npm',
+    cwd: '\\\\server\\share\\project',
+    resolveFn: async () => [],
+    passThroughFn: async () => { passedThroughCalled = true; return { code: 0 }; },
+  });
+  assert.equal(passedThroughCalled, false);
+  assert.equal(result.exitCode, 2);
+  assert.match(result.error, /network folder/);
 });
 
 test('runInterceptor: onProgress callback receives expected events in order', async () => {

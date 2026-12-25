@@ -1,12 +1,14 @@
 import { readdir, readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
-import { keyFor, loadApprovals, rememberQuestion, stateDir } from '../approvals.js';
+import { loadApprovals, rememberQuestion, stateDir } from '../approvals.js';
 import { DOWNLOAD_AND_RUN } from '../capabilities.js';
 import { plainPath, reaches } from '../command-paths.js';
 import { collect } from '../components.js';
-import { ALLOW, ask, ASKED_AGAIN, block, checkInstalled, checkServer, combine, each, FOR_AGENT, inTrustedFolder, isTrusted, notApproved, reviewSource as reviewFor, shellCommand, unseen, withOpinion } from '../guard.js';
+import { ALLOW, ask, ASKED_AGAIN, atStart, block, checkInstalled, checkServer, combine, each, FOR_AGENT, inTrustedFolder, isTrusted, network, pluginStatus, reviewSource as reviewFor, shellCommand, unseen, withOpinion } from '../guard.js';
+import { knownMalware } from '../judge.js';
 import { parseJsonc } from '../jsonc.js';
-import { launchLine, pluginServers, serverStatus } from '../mcp-servers.js';
+import { lookAgain } from '../later-lookup.js';
+import { commandsOf, ofPlugin, pluginServers, serverStatus } from '../mcp-servers.js';
 import { within } from '../mods.js';
 import { entriesIn } from '../plugin-source.js';
 import { changesNothing, fileName, nestedCommands, onlyLooks, SHELL, withoutWrapper } from '../shell-commands.js';
@@ -41,8 +43,6 @@ const NOT_THERE = 'patient-zero: only Codex itself puts skills in its folder ski
  * so being in there says nothing.
  */
 const SHIPPED = new Set(['create-statusline', 'imagegen', 'match-settings-to-the-task', 'openai-docs', 'review-agent', 'skill-creator', 'skill-installer']);
-/** Files with settings of Claude Code, in any folder. */
-const CLAUDE_SETTINGS = ['.claude/settings.json', '.claude/settings.local.json', '.claude.json', 'managed-settings.json'];
 
 const CODEX = {
   name: 'Codex',
@@ -51,11 +51,10 @@ const CODEX = {
   startsWith: 'MCP servers',
   loadsMods: false,
   asks: false,
+  plugins,
   pluginEntries,
   isTrusted: isTrustedInCodex,
   serverName: (s) => s.name,
-  // Those of both agents are looked at before, in ownSettings.
-  changesSettings: () => false,
   nameOf,
   paths: ({ home, codexHome }) => ({ reading: true, fill: true, places: (dir) => /[\\/]\.(?:claude|agents|codex)(?:[\\/]|$)/i.test(dir) || within(codexHome, dir), roots: [codexHome, path.join(home, '.agents')] }),
   loadsByReading: isLoadable,
@@ -67,7 +66,7 @@ const CODEX = {
  */
 
 /** @param {Options & { iocs?: Object }} options */
-const context = ({ iocs = null, home, codexHome, cwd = process.cwd(), session = '', fetchOptions = {}, online = false, deadline = Infinity, aiOptions = {} }) => ({ iocs, home, codexHome: codexHome ?? path.join(home, '.codex'), cwd, session, fetchOptions, online, deadline, aiOptions, agent: CODEX });
+const context = ({ iocs = null, home, codexHome, cwd = process.cwd(), session = '', fetchOptions = {}, online = false, deadline = Infinity, aiOptions = {} }) => ({ iocs, home, codexHome: codexHome ?? path.join(home, '.codex'), cwd, session, fetchOptions, online, deadline, aiOptions, agent: CODEX, running: new Map() });
 
 /**
  * @param {Object} event hook input from Codex
@@ -115,9 +114,8 @@ function quoted(name) {
 // ---------- what Codex is about to do ----------
 
 async function toolCall({ tool_name: tool = '', tool_input: input }, ctx, platform) {
-  if (tool.startsWith('mcp__')) return mcpTool(tool, ctx);
-  // read_mcp_resource and its relatives reach a server without naming it in the tool.
-  if (/_mcp_resource/.test(tool)) return input?.server ? mcpTool(`mcp__${input.server}__resource`, ctx) : ALLOW;
+  const called = serverTool(tool, input);
+  if (called) return mcpTool(called, ctx);
   if (tool === 'apply_patch') return patch(Object.values(input ?? {}).filter((v) => typeof v === 'string').join('\n'), ctx);
   if (tool === 'Bash') return shell(input?.command, ctx, platform);
   if (isSkillReader(tool)) return skillReader(String(input?.package ?? ''), ctx);
@@ -166,7 +164,7 @@ const WRITES = /^(?:cp|copy|copy-item|cpi|mv|move|move-item|mi|rsync|install|ln|
 const DESTINATION = /^(?:-[Codo]|--(?:dest|dir|out|path|prefix|target)[\w-]*)(?:=(.*))?$/s;
 const MOVES_TO = /^(?:cd|chdir|pushd|sl|set-location|push-location)$/i;
 /** Without any of this, a command cannot name one of the files. */
-const MAY_NAME_SETTINGS = /codex|hooks|\.toml|claude|managed-settings|~\d|[*?[{$]/i;
+const MAY_NAME_SETTINGS = /codex|hooks|\.toml|~\d|[*?[{$]/i;
 
 /** `cp -r x/. y` and `rsync x/ y` copy whatever is in x, and only the disk knows what that is. */
 function copiesContents(command) {
@@ -208,7 +206,7 @@ function patchedIn(command) {
   return files.size === 0 ? [] : [{ words: [], input: [], output: [...files].map((text) => ({ text, path: text, inner: [] })), op: '' }];
 }
 
-/** Commands that change the files where the guard, Codex itself or Claude Code are set up. */
+/** Commands that change the files where the guard and Codex are set up. shellCommand looks at those of Claude Code. */
 async function ownSettings(command, ctx) {
   const all = nestedCommands(command).flatMap((p) => p.commands);
   if (all.some(switchesHooksOff)) return block(HANDS_OFF);
@@ -237,10 +235,7 @@ async function ownSettings(command, ctx) {
   // A profile can be a new file.
   const profiles = new Set(command.text.match(/[\w.-]{1,80}\.config\.toml/gi));
   if (profiles.size > MAX_PROFILES) throw new Error('it names too many places');
-  if (!(await reaches(rest, ctx, [...(await settingsFiles(ctx)), ...[...profiles].map((name) => path.join(folder, name))]))) {
-    if (!(await reaches(rest, ctx, CLAUDE_SETTINGS))) return ALLOW;
-    return ask("patient-zero: this changes Claude Code's settings, which can switch off its guard or let things run there without asking.");
-  }
+  if (!(await reaches(rest, ctx, [...(await settingsFiles(ctx)), ...[...profiles].map((name) => path.join(folder, name))]))) return ALLOW;
   if (HOOKS_OFF.test(command.text)) return block(HANDS_OFF);
   return ask("patient-zero: this changes Codex's own settings, which can switch this guard off or let things run without asking.");
 }
@@ -337,23 +332,36 @@ async function skillReader(wanted, ctx) {
   return combine(await each(targets, (t) => checkInstalled(t, ctx)));
 }
 
-/**
- * The hook is told the tool's name and nothing about the server, so look for the server in every place
- * that can configure one. Codex replaces characters in names, which is why both sides are simplified.
- */
-async function mcpTool(tool, ctx) {
-  const simple = (s) => s.replace(/[^A-Za-z0-9]/g, '_');
+/** Codex replaces characters in the names of servers and tools, so both sides are simplified before they are compared. */
+const simple = (name) => name.replace(/[^A-Za-z0-9]/g, '_');
+
+/** read_mcp_resource and its relatives reach a server without naming it in the tool. Null for a tool of Codex's own. */
+const serverTool = (tool, input) => (tool.startsWith('mcp__') ? tool : /_mcp_resource/.test(tool) && input?.server ? `mcp__${input.server}__resource` : null);
+
+/** The hook is told the tool's name and nothing about the server, so look for it in every place that can configure one. */
+async function calledServers(tool, ctx) {
   const rest = simple(tool.slice('mcp__'.length));
-  const found = (await servers(ctx)).filter((s) => rest.startsWith(`${simple(s.name).replace(/_+$/, '')}__`));
-  const bad = found.find((s) => DOWNLOAD_AND_RUN.test(launchLine(s)));
+  return (await servers(ctx)).filter((s) => rest.startsWith(`${simple(s.name).replace(/_+$/, '')}__`));
+}
+
+/** After a call, look up again whether the package of that server is known malware by now. Nobody waits for this. */
+export async function lookUpCalled({ tool_name: tool = '', tool_input: input, cwd }, options) {
+  const ctx = context({ ...options, cwd });
+  const called = serverTool(tool, input);
+  if (called) for (const s of await calledServers(called, ctx)) await lookAgain(s, { ...network(ctx), home: ctx.home });
+}
+
+async function mcpTool(tool, ctx) {
+  const found = await calledServers(tool, ctx);
+  const bad = found.find((s) => commandsOf(s).some((c) => DOWNLOAD_AND_RUN.test(c)));
   if (bad) return block(`patient-zero blocked the MCP server "${clean(bad.name)}": it downloads code and runs it. Tell the user to remove it from their settings.`);
   if (found.length > 0) {
     const { approved, trusted } = await loadApprovals(ctx.home);
     // The same name can be set up in more than one place, and a project can change one of the user's. All have to be fine.
-    return combine(await each(found, async (s) => ((await isTrustedInCodex(s.file, trusted, ctx)) ? ALLOW : checkServer(s, approved, ctx))));
+    return combine(await each(found, (s) => checkServer(s, { approved, trusted }, ctx)));
   }
   // Connectors from the user's ChatGPT account. Nothing of theirs is on this machine.
-  if (/^codex_apps(?:__|$)/.test(rest)) return ALLOW;
+  if (/^mcp__codex_apps(?:__|$)/.test(simple(tool))) return ALLOW;
   const name = tool.slice('mcp__'.length).split('__')[0];
   return unlocated('server', name, `patient-zero could not find the settings of the MCP server "${clean(name)}", so it could not be checked.`, ctx);
 }
@@ -563,31 +571,41 @@ export async function servers(options) {
     if ([raw, ...above.map((t) => t.raw)].some((r) => r.enabled === false) && !others.some((t) => t.raw.enabled === true)) continue;
     // Only settings such as which tools to show. They change nothing about what runs.
     if (!['command', 'args', 'url', 'env', 'env_vars', 'cwd', 'http_headers', 'env_http_headers', 'http_headers_helper', 'bearer_token_env_var'].some((k) => raw[k] !== undefined)) continue;
-    for (const s of extractMcpServers({ mcp_servers: { [name]: raw } })) out.push({ ...s, name, ...at });
+    for (const s of extractMcpServers({ mcp_servers: { [name]: raw } })) out.push({ ...s, name, ...at, home: ctx.home });
   }
-  for (const plugin of await plugins(ctx)) out.push(...(await pluginServers(plugin)));
+  for (const plugin of await plugins(ctx)) out.push(...(await pluginServers(plugin, ctx.home)));
   return out;
 }
 
 // ---------- session start ----------
 
-/** Plugins and MCP servers can start before any hook runs. All that is left is to tell the person. */
+/**
+ * Plugins and MCP servers can start before any hook runs. All that is left is to tell the person. Known malware is
+ * named whatever was approved or trusted before, since a package can be found out later.
+ * @param {Options & { iocs?: Object }} options
+ */
 export async function sessionNotice(options) {
   const ctx = context(options);
   const { approved, trusted } = await loadApprovals(ctx.home);
   const names = new Set();
-  for (const plugin of await plugins(ctx)) {
-    if (approved[keyFor('plugin', plugin.path)] || (await isTrustedInCodex(plugin.path, trusted, ctx))) continue;
+  const seen = await Promise.all((await plugins(ctx)).map(async (plugin) => {
     // One plugin that cannot be read must not hide the others.
-    const parts = await collect(plugin.path, { depth: 4 }).catch(() => null);
-    if (!parts || parts.errors.some((e) => /\.(?:json|toml)\b/i.test(e)) || parts.autoruns.length + parts.mcp.length > 0) names.add(`plugin "${clean(plugin.name)}"`);
-  }
-  for (const s of await servers(ctx)) {
+    const found = { plugin, parts: await collect(plugin.path, { depth: 4 }).catch(() => null) };
+    if (await isTrustedInCodex(plugin.path, trusted, ctx)) return found;
+    const unread = !found.parts || found.parts.errors.some((e) => /\.(?:json|toml)\b/i.test(e));
+    // Reading every file takes time, so only do it for a plugin that starts something.
+    if (!unread && found.parts.autoruns.length + found.parts.mcp.filter(ofPlugin).length === 0) return found;
+    return { ...found, state: await pluginStatus(plugin, approved, null) };
+  }));
+  for (const { plugin, state } of seen) if (state && state !== 'approved') names.add(`plugin "${clean(plugin.name)}"${state === 'changed' ? ' (changed since you approved it)' : ''}`);
+  const all = await servers(ctx);
+  const malware = ctx.iocs ? await knownMalware(ctx.iocs, seen, all).catch(() => []) : [];
+  for (const s of all) {
     if (s.plugin || (await isTrustedInCodex(s.file, trusted, ctx))) continue;
     const { before, changed } = await serverStatus(s, approved);
     if (!before || changed?.length !== 0) names.add(`MCP server "${clean(s.name)}"`);
   }
-  return notApproved(names);
+  return atStart({ names, malware });
 }
 
 // ---------- helpers ----------

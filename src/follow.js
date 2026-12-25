@@ -20,13 +20,14 @@ const MAX_LOOKS = 10_000;
 /** Instructions of a whole repository, where a name is nearly always found or ruled out without the disk. */
 const MAX_TOLD_WORDS = 400_000;
 const MAX_SCRIPTS = 100;
+const MAX_LAUNCHES = 1000;
 
 /** Text a script may hand to the agent. */
 const PROSE_NAME = /\.(?:mdx?|mdc|txt)$/i;
 /** Written in the language of a command line, where a line can start with the file to run. */
 const SHELL_NAME = /\.(?:sh|bash|zsh|ps1|psm1|bat|cmd)$/i;
 /** Data that a command may name. Nobody starts it, unless the command does so in so many words. */
-const DATA_NAME = /\.(?:json[5c]?|ya?ml|toml|lock|xml|html?|css|csv|tsv|log|png|jpe?g|gif|svg|ico|webp|pdf)$/i;
+export const DATA_NAME = /\.(?:json[5c]?|ya?ml|toml|lock|xml|html?|css|csv|tsv|log|png|jpe?g|gif|svg|ico|webp|pdf)$/i;
 /** What a package manager put there. Only followed in something that is not installed yet. */
 export const IN_PACKAGES = /(?:^|\/)(?:node_modules|\.venv|venv)\//;
 
@@ -66,7 +67,7 @@ const MAKEFILES = { make: ['GNUmakefile', 'makefile', 'Makefile'], gmake: ['GNUm
 const PACKAGE_MANAGER = /\b(npm|pnpm|yarn|bun)(?:\.cmd)?((?:[ \t]+[^\s;|&"'`]{1,200}){1,12})/g;
 const NODE_RUN = /\bnode[ \t]+--run[ \t=]+["']?([\w:.-]{1,100})/g;
 /** The script can be one of any package in the repository. */
-const WORKSPACES = /[ \t](?:-w|-ws|-F|-r|--workspaces?|--filter|--recursive|workspaces?)(?=[ \t=]|$)/;
+export const WORKSPACES = /[ \t](?:-w|-ws|-F|-r|--workspaces?|--filter|--recursive|workspaces?)(?=[ \t=]|$)/;
 const PYTHON_IMPORT = /^[ \t]*(?:from[ \t]+(\.{0,3}[\w.]{0,200})[ \t]+import[ \t]+([\w, \t]{1,300})|import[ \t]+([\w., \t]{1,300}))/gm;
 const PACKAGE_IMPORT = /\b(?:from|import|require)\s{0,3}\(?\s{0,3}(["'])((?:@[\w.-]{1,100}\/)?[\w-][\w.-]{0,100})(\/[\w.@/-]{1,200})?\1/g;
 const FOLDER_CHANGE = /(?:\b(?:cd|pushd|Set-Location)|[ \t](?:--prefix|--cwd|--directory|--dir|-C))[ \t=]+["']?([^\s"';|&<>()]{1,300})/g;
@@ -74,6 +75,8 @@ const FOLDER_CHANGE = /(?:\b(?:cd|pushd|Set-Location)|[ \t](?:--prefix|--cwd|--d
 /** `node -e "..."`: a program, in which nothing is the name of a file. */
 const CODE_ARGUMENT = /\b(?:node|nodejs|bun|deno|python[\d.]{0,5}|perl|ruby|php)[^"'\n]{0,80}?[ \t]-{1,2}(?:[ecpr]|eval|print)[ \t]+(["'])(?:(?!\1)[\s\S]){0,5000}\1/;
 const CODE_ARGUMENTS = new RegExp(CODE_ARGUMENT, 'g');
+/** A line of a shell script that may download a package and start it. src/launchers.js finds out. */
+const MAY_LAUNCH = /\b(?:p?npx|bunx|uvx|pipx|npm|pnpm|yarn|bun|deno|uv)\b/i;
 const COMMENT = /^[ \t]*(?:#(?!!)|\/\/|\/?\*|REM\b)[^\n]*/gim;
 
 /** Without the punctuation of the sentence it stood in. A loop, because a pattern would take minutes on a million dots. */
@@ -106,12 +109,8 @@ export const wordsIn = (plain) => new Set(plain.split(BREAKS).filter((w) => w.le
  *   Null is for other code, where only `./x` looks like it.
  */
 export function namesRun(text, kind = null) {
-  const names = new Set();
-  const add = (word) => {
-    const name = tidy(word);
-    if (/\w/.test(name)) names.add(name);
-  };
-  for (const m of text.matchAll(STARTS)) filesOf(text, m.index + m[0].length, m[1].replace(/\.exe$/, ''), add, names);
+  const names = givenToRun(text);
+  const add = adder(names);
   if (kind === 'text') {
     for (const m of text.matchAll(PATH_IN_TEXT)) {
       const word = tidy(m[1] ?? m[2]);
@@ -149,6 +148,19 @@ export function namesRun(text, kind = null) {
   }
   return names;
 }
+
+/** Files that a shell or interpreter in the text is given to run. The first part of `namesRun`. */
+export function givenToRun(text) {
+  const names = new Set();
+  const add = adder(names);
+  for (const m of text.matchAll(STARTS)) filesOf(text, m.index + m[0].length, m[1].replace(/\.exe$/, ''), add, names);
+  return names;
+}
+
+const adder = (names) => (word) => {
+  const name = tidy(word);
+  if (/\w/.test(name)) names.add(name);
+};
 
 /** What a shell or interpreter is given to run, reading from right behind its name. */
 function filesOf(text, from, program, add, names) {
@@ -191,7 +203,7 @@ function filesOf(text, from, program, add, names) {
 }
 
 /** The package.json scripts a command line starts. */
-function scriptsOf(plain) {
+export function scriptsOf(plain) {
   const text = plain.replace(/(["'])([\w:.@/-]{1,100})\1/g, '$2');
   const out = [...text.matchAll(NODE_RUN)].map((m) => tidy(m[1]));
   for (const [, tool, rest] of text.matchAll(PACKAGE_MANAGER)) {
@@ -214,7 +226,7 @@ function scriptsOf(plain) {
 }
 
 /** Modules of a Python file, as paths from its folder. */
-function pythonImports(text) {
+export function pythonImports(text) {
   const out = new Set();
   for (const [, from, what, plain] of text.matchAll(PYTHON_IMPORT)) {
     if (plain) for (const name of plain.split(',')) out.add(name.trim().split(/\s/)[0].replaceAll('.', '/'));
@@ -255,20 +267,24 @@ function finder(root, { listed = [], walked = new Set(), closed = new Set() }) {
   const barred = new Set();
   const out = { unread: [], cut: false, looks: 0, behind: 0 };
   const starts = (rel) => rel.split('/').map((_, i, all) => all.slice(0, i + 1).join('/'));
-  /** The file at `rel` as it is really called, or null. `behind` counts the names that a link kept from being read. */
-  out.find = async (rel) => {
+  /**
+   * The file at `rel` as it is really called, or null. `behind` counts the names that a link kept from being read.
+   * One that `runs` is judged also when the link leads to a file that can hold secrets, since any program can be called that.
+   */
+  out.find = async (rel, runs = false) => {
     if (known.has(rel)) return rel;
     if (missing.has(rel) || rel === '.' || leaves(rel)) return null;
     const twin = spelled.get(lower(rel));
     if (twin || out.isListed(rel)) return twin ?? null;
-    if (starts(rel).some((start) => barred.has(start))) return (out.behind += 1), null;
+    if (!runs && starts(rel).some((start) => barred.has(start))) return (out.behind += 1), null;
     if ((out.looks += 1) > MAX_LOOKS) return (out.cut = true), null;
     const { info, why } = await follow(root, rel);
-    if (info?.isFile()) return known.add(rel), rel;
+    if (info?.isFile() && (!why || runs || CODE_NAME.test(rel))) return known.add(rel), rel;
     if (why && why !== 'missing') {
       for (const start of starts(rel)) {
         const link = start === rel ? { why } : await follow(root, start);
         if (!link.why || link.why === 'missing') continue;
+        if (barred.has(start)) break;
         barred.add(start);
         out.unread.push({ rel: start, why: link.why });
         break;
@@ -286,12 +302,12 @@ function finder(root, { listed = [], walked = new Set(), closed = new Set() }) {
     return folders.has(above === '.' ? '' : above) && !shut.has(at);
   };
   /** The same as `find`, also with the endings Node would try. */
-  out.findLoose = async (rel) => {
-    const exact = await out.find(rel);
+  out.findLoose = async (rel, runs) => {
+    const exact = await out.find(rel, runs);
     if (exact || leaves(rel)) return exact;
     if (out.isListed(rel)) return short.get(lower(rel)) ?? short.get(lower(rel).replace(/\.[cm]?[jt]sx?$/, '')) ?? null;
     for (const name of candidates(rel).slice(1)) {
-      const there = await out.find(name);
+      const there = await out.find(name, runs);
       if (there) return there;
     }
     return null;
@@ -305,6 +321,8 @@ function finder(root, { listed = [], walked = new Set(), closed = new Set() }) {
 
 /** Looks like a file, for a name that led nowhere. Programs of the system are not worth a word. */
 const likeAFile = (word) => (word.includes('/') || CODE_NAME.test(word)) && !/["'`()=;,|&<>$*?{}%\s]|^-|:\/\/|^@/.test(word) && !/^(?:[A-Za-z]:)?\/(?:(?:usr\/)?(?:local\/)?s?bin|opt\/homebrew\/bin|dev|proc|Windows|Program)(?:\/|$)/i.test(word);
+/** A path in quotes can have spaces in it. */
+const FULL_PATH = /^(?:[A-Za-z]:)?\/[^"'`;|&<>$*?{}%]+$/;
 
 /**
  * The files behind everything that starts by itself, in the order they were found, and then the ones that
@@ -320,11 +338,12 @@ const likeAFile = (word) => (word.includes('/') || CODE_NAME.test(word)) && !/["
  *   from the home folder counts, and not a file that happens to have that name. `places` are the folders commands
  *   are started from, when that is known; a file counts in each of them.
  * @returns {Promise<{ files: string[], run: Set<string>, lost: string[], met: Set<string>, packages: boolean,
- *   derived: Array<{ rel: string, when: string, command: string }>, cut: boolean, unread: Array }>}
+ *   derived: Array<{ rel: string, when: string, command: string }>, launches: Array<{ rel: string, when: string, command: string }>,
+ *   cut: boolean, unread: Array }>}
  *   `run` are the files that are run and not only opened. `lost` are names that a command starts and that are not
  *   here, and `met` those that are. `packages` means that something in node_modules is run, and what it loads was
- *   not followed. `derived` is what `npm run` and the like start in turn. `cut` means there were more files than
- *   are followed.
+ *   not followed. `derived` is what `npm run` and the like start in turn, and `launches` has the lines of shell scripts
+ *   that may download a package. `cut` means there were more files than are followed.
  */
 export async function startedFiles(root, parts, { shipped = false, texts = new Map(), judged = () => false, stopAt, personal = false, places: given } = {}) {
   const { autoruns, mcp, programs = [], plugins = [], listed = [] } = parts;
@@ -337,6 +356,7 @@ export async function startedFiles(root, parts, { shipped = false, texts = new M
     else byName.set(name, [rel]);
   }
   const derived = [];
+  const launches = [];
   const files = new Set();
   const run = new Set();
   const lost = new Set();
@@ -358,6 +378,14 @@ export async function startedFiles(root, parts, { shipped = false, texts = new M
     if (runs) run.add(rel);
     files.add(rel);
     queue.push([rel, plugin, when]);
+  };
+  const addLaunches = (script, rel, when) => {
+    // The mark at the end of a line that goes on is another one in PowerShell and in cmd. A "@" in front keeps a line quiet.
+    const lines = script.replace(/[\\`^]\r?\n/g, ' ').split('\n').filter((l) => MAY_LAUNCH.test(l)).map((l) => l.replace(/^[ \t]*@/, ''));
+    for (const command of new Set(lines)) {
+      if (launches.length >= MAX_LAUNCHES) return void (cut = true);
+      launches.push({ rel, when, command });
+    }
   };
   const join = (...at) => path.posix.normalize(path.posix.join(...at)).replace(/(?<=.)\/$/, '');
   const readPackage = async (pkg) => ((await disk.find(pkg)) ? await readFile(onDisk(root, pkg), 'utf8').then(parseJsonc).catch(() => null) : null);
@@ -387,7 +415,7 @@ export async function startedFiles(root, parts, { shipped = false, texts = new M
     const { behind } = disk;
     for (const place of from) {
       const rel = join(place, name);
-      const there = await (loose ? disk.findLoose(rel) : disk.find(rel));
+      const there = await (loose ? disk.findLoose(rel, runs) : disk.find(rel, runs));
       if (there) open(there, how), (found = true);
       // `node .` and `python app` start what the folder says.
       else if (runs && !CODE_NAME.test(name) && !DATA_NAME.test(name) && disk.mayBeFolder(rel)) found = (await openFolder(rel, how)) || found;
@@ -406,7 +434,7 @@ export async function startedFiles(root, parts, { shipped = false, texts = new M
   const openFolder = async (dir, how) => {
     const doc = await readPackage(join(dir, 'package.json'));
     for (const entry of [doc?.main, doc?.module, 'index.js', 'index.mjs', 'index.cjs', 'index.ts', '__main__.py']) {
-      const there = typeof entry === 'string' ? await disk.findLoose(join(dir, entry)) : null;
+      const there = typeof entry === 'string' ? await disk.findLoose(join(dir, entry), true) : null;
       if (there) return open(there, how), true;
     }
     return false;
@@ -426,7 +454,7 @@ export async function startedFiles(root, parts, { shipped = false, texts = new M
       if (!runs.has(word) && DATA_NAME.test(word)) continue;
       const found = await openWord(word, at, { plugin, when, runs: runs.has(word), loose: runs.has(word) || word.includes('/') });
       if (found) met.add(word.replace(AT_HOME, '~/'));
-      else if (started.has(word) && likeAFile(word)) lost.add(word.replace(AT_HOME, '~/'));
+      else if ((started.has(word) && likeAFile(word)) || (quoted.includes(word) && FULL_PATH.test(word) && CODE_NAME.test(word))) lost.add(word.replace(AT_HOME, '~/'));
     }
     await runScripts(plain, at, plugin, when, depth);
   };
@@ -475,6 +503,7 @@ export async function startedFiles(root, parts, { shipped = false, texts = new M
         for (const word of namesRun(plain, shell ? 'script' : null)) await openWord(word, near, { plugin, when, runs: true, loose: true });
         if (shell) await runScripts(plain, near, plugin, when, 1);
       }
+      if (shell && run.has(rel)) addLaunches(live, rel, when);
       for (const dir of dirs) {
         if (/\.py$/i.test(rel)) await openModules(text, dir, plugin, when);
         if (shipped) for (const [, , name, inner = ''] of text.matchAll(PACKAGE_IMPORT)) await openPackage(name, inner, dir, { plugin, when });
@@ -545,7 +574,7 @@ export async function startedFiles(root, parts, { shipped = false, texts = new M
   await drain();
   for (const [rel] of prose) if (files.size < mostFiles) files.add(rel);
 
-  return { files: [...files], run, lost: [...lost], met, packages, derived, cut: cut || disk.cut, unread: disk.unread };
+  return { files: [...files], run, lost: [...lost], met, packages, derived, launches, cut: cut || disk.cut, unread: disk.unread };
 }
 
 const strings = (value, depth = 0) => (typeof value === 'string' ? [value] : value && typeof value === 'object' && depth < 4 ? Object.values(value).slice(0, 20).flatMap((v) => strings(v, depth + 1)) : []);
@@ -634,7 +663,7 @@ async function importedFile(root, word, from, disk) {
     if (info?.isFile()) return holdsSecrets(relativeTo(root, target)) ? { why: 'which can hold secrets' } : { rel: relativeTo(root, target) };
     if (why === 'network') return { why: 'which is on another computer' };
     if (why === 'secret') return { why: 'which can hold secrets' };
-    if (why === 'outside' && (await stat(target).then((s) => s.isFile(), () => false))) return { why: 'which is outside this folder' };
+    if (why === 'outside' && (!target || (await stat(target).then((s) => s.isFile(), () => false)))) return { why: 'which is outside this folder' };
   }
   return null;
 }

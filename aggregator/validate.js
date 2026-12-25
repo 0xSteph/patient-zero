@@ -9,6 +9,8 @@ const REQUIRED_TOP_LEVEL = [
   'sources',
 ];
 const INDICATOR_TYPES = ['package', 'file', 'process', 'github', 'network', 'mcp', 'skill'];
+/** Types that no scanner reads yet. Listing one would tell users they are safe when nobody looked. */
+const NOT_USED = ['network'];
 const MATCHERS = {
   package: ['name'],
   file: ['path_patterns', 'project_files'],
@@ -51,12 +53,13 @@ export function validate(doc) {
     for (const type of INDICATOR_TYPES) {
       for (const ind of doc.indicators[type] ?? []) {
         errors.push(...validateIndicator(ind, type, doc.attack_families ?? {}));
+        if (NOT_USED.includes(type)) errors.push(`[${ind?.id ?? '(missing id)'}] type ${type} is not used yet: no scanner reads it, so it would never be found`);
       }
     }
   }
 
   if (doc.attack_families && typeof doc.attack_families === 'object') {
-    const covered = new Set(INDICATOR_TYPES.flatMap((t) => (doc.indicators?.[t] ?? []).map((i) => i.attack_family)));
+    const covered = new Set(INDICATOR_TYPES.filter((t) => !NOT_USED.includes(t)).flatMap((t) => (doc.indicators?.[t] ?? []).map((i) => i.attack_family)));
     for (const [key, fam] of Object.entries(doc.attack_families)) {
       // Listing an attack we cannot detect tells users they are safe when nobody looked.
       if (!covered.has(key)) errors.push(`attack_family[${key}] has no indicators, so it can never be detected`);
