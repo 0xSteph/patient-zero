@@ -106,15 +106,17 @@ A script of your own that opens a login and uses the internet is often honest, s
 
 ## How well the rules do
 
-Measured for 0.4.0:
+Measured for 0.5.0:
 
 | Set | Result |
 |---|---|
-| 2,920 published skills in nine repositories | None blocked. Two medium findings: one real install from a web address, and one false alarm, a test file that lists bad commands |
+| 2,920 published skills in nine repositories | None blocked. Three medium findings: one real install from a web address, and two false alarms in test files. One lists bad commands, the other starts `git` with a filtered copy of the environment |
+| The 95 plugins in those repositories, with everything they start | None blocked |
+| The 6,994 shell commands in their documentation, given to the guard as if Claude ran them | 14 asked about and 2 stopped. Every one installs something, adds an MCP server or changes Claude Code's settings. Another 23 are installs that the guard would download and check first |
 | Trail of Bits' [four malicious samples](https://github.com/trailofbits/overtly-malicious-skills) | All four flagged, one of them blocked |
 | Cisco's [16 malicious test skills](https://github.com/cisco-ai-defense/skill-scanner/tree/main/evals/skills) | 4 flagged. Most of the rest are unsafe code, such as SQL injection, which these rules do not look for |
 
-The published skills were measured again on 24 December 2026, after `check` started to read more files. One by one, as the guard sees them, the result is the same: nothing blocked, and the same two medium findings. A check of the nine whole repositories gives a third: a repository's own test script, which starts `git` with a filtered copy of the environment.
+The skills, plugins and commands were measured on 25 December 2026, without the internet, so packages were not looked up.
 
 The Trail of Bits samples were read while the rules were written, so that row shows the rules work, not that they catch attacks nobody has seen. Expect new malware to get past them. That is why the guard asks about everything new, whatever the rules say.
 
