@@ -45,8 +45,11 @@ const WORKFLOWS = /(?:^|\/)\.claude\/workflows\/[^/]+\.[cm]?js$/i;
 export const holdsKeys = (rel) => SETTINGS.test(rel) || MCP_FILES.test(rel);
 const INLINE_COMMAND = /(?:^|\s)!`([^`\n]+)`/g;
 const BLOCK_COMMAND = /^```![^\S\n]*\n([\s\S]*?)^```/gm;
-/** A header that may set hooks, allowed tools or MCP servers, as far as its text shows. A key can be quoted, and then hold escapes. */
-const NAMES_KEY = /^[ \t]*(?:[?{][ \t]*)?["']?(?:hooks|allowed-tools|mcpServers|permissionMode)["']?[ \t]*:|^[ \t]*\{|^[ \t]*"[^"\n]*\\/im;
+/**
+ * A header that may set hooks, allowed tools or MCP servers, as far as its text shows. A key can be quoted, and then hold
+ * escapes. It can have `?`, a type or an anchor in front, or come from elsewhere in the header by `<<` or an alias.
+ */
+const NAMES_KEY = /^[ \t]*(?:(?:\?|[!&]\S*(?=\s))[ \t]*)*(?:\{|"[^"\n]*\\|<<[ \t]*:|\*\S+[ \t]+:|["']?(?:hooks|allowed-tools|mcpServers|permissionMode)["']?[ \t]*(?::|$))/im;
 
 /**
  * @param {string} folder
@@ -473,7 +476,8 @@ async function readBody(text, rel, out, label = rel) {
   if (!/hooks|allowed-tools|mcpServers|permissionMode|\\/i.test(header)) return;
   let doc;
   try {
-    if (header.length > MAX_HEADER) throw new Error('too long');
+    // Claude Code does read this one, so nothing may be left out because of the way it is written.
+    if (header.length > MAX_HEADER) return void out.errors.push(`could not read the header of ${label}`);
     doc = (await import('yaml')).parse(header, { merge: true });
   } catch {
     // Claude Code then loads the file without any of it. Say so where it matters, instead of guessing.
