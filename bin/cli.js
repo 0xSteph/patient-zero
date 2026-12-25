@@ -36,7 +36,7 @@ import { realPath } from '../src/skill-finder.js';
 import { sourceAge } from '../src/source-age.js';
 import { clean } from '../src/text.js';
 import { runInterceptor } from '../src/install-interceptor.js';
-import { installHook, removeHook, detectHookSystem } from '../src/hook-installer.js';
+import { installHook, removeHook } from '../src/hook-installer.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PKG_PATH = path.resolve(HERE, '../package.json');

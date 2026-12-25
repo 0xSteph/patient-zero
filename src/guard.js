@@ -3,7 +3,7 @@ import path from 'node:path';
 import { allowPrints, approvedAtInstall, compareFiles, keyFor, loadApprovals, loadConfig, recordAnswer, rememberQuestion, rememberTyped, removedFiles, stateDir, stillCounts, typedAgain, updateApprovals } from './approvals.js';
 import { approvedElsewhere, everyDifference } from './approved-elsewhere.js';
 import { describe, DOWNLOAD_AND_RUN, emptyCapabilities, newAbilities } from './capabilities.js';
-import { claudeDir, otherClaudeDir } from './claude-dir.js';
+import { claudeDir } from './claude-dir.js';
 import { changesIn } from './command-changes.js';
 import { skillsInCommand } from './command-paths.js';
 import { collect } from './components.js';
@@ -11,7 +11,7 @@ import { namesRun, plainPaths } from './follow.js';
 import { trackedFiles } from './git-index.js';
 import { judgeFolder, judgeRunning, knownMalware, nameEntry, withStarted } from './judge.js';
 import { foundLater, lookAgain, takeBack } from './later-lookup.js';
-import { checkServerPackage, commandsOf, describeServer, serverKey, serverName, serversOnDisk, serverStatus } from './mcp-servers.js';
+import { checkServerPackage, commandsOf, describeServer, ofPlugin, serverKey, serverName, serversOnDisk, serverStatus } from './mcp-servers.js';
 import { within } from './mods.js';
 import { installedPlugins } from './plugin-finder.js';
 import { addedByMarketplace, asLoaded, ENTRY, entriesIn, entrySource, installedEntries, marketplaceSource, pin, pluginEntries } from './plugin-source.js';
@@ -506,8 +506,8 @@ async function checkBrought(dir, ctx) {
 async function checkInstall({ kind, value, command, env, ref, catalogue, clone, marketplace }, ctx) {
   if (kind === 'opaque') return ask(`patient-zero: "${clean(value)}" cannot be checked before it is installed. It will be checked when it is first used.`);
   if (kind === 'mcp') {
-    if (DOWNLOAD_AND_RUN.test(command)) return block(`patient-zero blocked this: the MCP server "${clean(value)}" would download code and run it: ${clean(command)}`);
     const server = { ...(await addedServer(value, command, env)), bases: [ctx.cwd], home: ctx.home };
+    if ([command, ...commandsOf(server)].some((c) => DOWNLOAD_AND_RUN.test(c))) return block(`patient-zero blocked this: the MCP server "${clean(value)}" would download code and run it: ${clean(command)}`);
     const pkg = await checkServerPackage([server.command, ...server.args], ctx.iocs, { ...network(ctx), server });
     if (pkg?.malicious) return block(`patient-zero blocked this: ${pkg.line}. It would run as the MCP server "${clean(value)}". Tell the user.`);
     return ask([`patient-zero: this adds the MCP server "${clean(value)}", which runs on your machine whenever Claude Code is open.`, ...indent([...describeServer(server), ...(pkg ? [pkg.line] : [])])].join('\n'));
@@ -652,7 +652,7 @@ async function mcpTool(event, ctx) {
   if (LEFT_ALONE.has(source)) return ALLOW;
   const servers = await calledServers(event, ctx);
   // Without a source, one that is not set up here can just as well be from the account.
-  if (servers.length === 0 && source === undefined) return ALLOW;
+  if (servers.length === 0 && !source) return ALLOW;
   if (servers.length === 0) return unseen(`${source}:${name}`, name, `patient-zero: the settings of the MCP server "${clean(name)}" could not be found, so there is nothing to show you.`, ctx);
   if (servers.flatMap(commandsOf).some((command) => DOWNLOAD_AND_RUN.test(command))) return block(`patient-zero blocked the MCP server "${clean(name)}": it downloads code and runs it. Tell the user to remove it from their settings.`);
   const { approved, trusted } = await loadApprovals(ctx.home);
@@ -735,7 +735,7 @@ export async function sessionNotice({ home, cwd, sessionId, env, iocs, transcrip
     if (!hasMod && (await isTrusted(plugin.path, trusted, home))) return found;
     const unread = !parts || parts.errors.some((e) => /\.json\b/i.test(e));
     // Reading every file takes time, so only do it for a plugin that starts something.
-    if (!hasMod && !unread && !added && parts.autoruns.length + parts.mcp.length === 0) return found;
+    if (!hasMod && !unread && !added && parts.autoruns.length + parts.mcp.filter(ofPlugin).length === 0) return found;
     return { ...found, hasMod, state: await pluginStatus(plugin, approved, added) };
   }));
   for (const { plugin, hasMod, state } of seen.filter((s) => s.state && s.state !== 'approved')) {

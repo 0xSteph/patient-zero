@@ -74,11 +74,13 @@ async function agentServers({ home, cwd }) {
   return out;
 }
 
+/** Is a server in a plugin loaded with it? Agents in a .claude folder are for work on the plugin itself. */
+export const ofPlugin = ({ rel }) => !/\.md$/i.test(rel);
+
 /** The servers a plugin brings along, also those that only its marketplace names. */
 export async function pluginServers(plugin, home) {
   const { mcp } = await collect(plugin.path, { depth: 2 });
-  // Agents in a .claude folder are for work on the plugin itself, and are not loaded with it.
-  const found = mcp.filter(({ rel }) => !/\.md$/i.test(rel)).map((m) => ({ ...m, place: plugin.path }));
+  const found = mcp.filter(ofPlugin).map((m) => ({ ...m, place: plugin.path }));
   for (const { entry } of (await addedByMarketplace(plugin, home))?.hits ?? []) {
     for (const m of (await partsOfEntry(plugin.path, { mcpServers: entry.mcpServers }, MANIFEST)).mcp) {
       const same = found.find((f) => f.name === m.name);
@@ -163,9 +165,11 @@ const COVERS = 'what is covered';
 export function changedParts(approved, now) {
   // Up to 0.4.0 only the launch command was recorded.
   if ('server' in approved) return null;
-  const changed = [...new Set([...Object.keys(approved), ...Object.keys(now)])].filter((k) => k !== COVERS && approved[k] !== now[k]);
-  // Before 0.5.0, a file only counted when the command had its full name.
-  const isMore = approved[COVERS] !== now[COVERS] && changed.length > 0 && changed.every((k) => /^the (?:file|script) /.test(k) && !(k in approved));
+  // Before 0.5.0, a file only counted when the command had its full name, and the server's data and keys counted too.
+  const isOlder = approved[COVERS] !== now[COVERS];
+  const isDropped = (k) => isOlder && !(k in now) && k.startsWith('the file ');
+  const changed = [...new Set([...Object.keys(approved), ...Object.keys(now)])].filter((k) => k !== COVERS && approved[k] !== now[k] && !isDropped(k));
+  const isMore = isOlder && changed.length > 0 && changed.every((k) => /^the (?:file|script) /.test(k) && !(k in approved));
   return isMore ? null : changed;
 }
 
@@ -174,8 +178,10 @@ export function changedParts(approved, now) {
  * @param {Object} [parts] from `serverParts`, when the answer is remembered
  */
 export function describeServer(s, parts) {
-  const pkg = serverPackage([s.command, ...s.args]);
-  const isUncovered = parts && !s.url && packagesOf({ words: [s.command, ...s.args] }).length === 0 && !coversCode(parts, launchLine(s));
+  const packages = packagesOf({ words: [s.command, ...s.args] });
+  const first = [packages, packagesOf({ line: s.headersHelper ?? '' })].map((list) => list.find(isNamed));
+  // What `uv run --with` names is installed next to the server, and is not the server.
+  const isUncovered = parts && !s.url && packages.every((p) => p.tool === 'uv run') && !coversCode(parts, launchLine(s));
   const env = Object.keys(s.env ?? {});
   const extra = Object.entries(s.env ?? {}).find(([k, v]) => loadsExtraCode(k, v));
   return [
@@ -183,7 +189,7 @@ export function describeServer(s, parts) {
     ...(s.headersHelper ? [`Signs in     with a command: ${ends(s.headersHelper)}`] : []),
     ...(env.length > 0 ? [`Is given     ${env.slice(0, 6).map((k) => clean(k, 40)).join(', ')}${env.length > 6 ? ` and ${env.length - 6} more` : ''}`] : []),
     ...(extra ? [`Warning: ${clean(extra[0], 40)} loads extra code into it: ${clean(extra[1], 80)}`] : []),
-    ...(pkg && !pkg.version ? ['Not pinned   it downloads the newest version each time, so it can change without asking'] : []),
+    ...(first.some((pkg) => pkg && !pkg.version) ? ['Not pinned   it downloads the newest version each time, so it can change without asking'] : []),
     ...(isUncovered ? ['Its code     is not covered by this approval, so you will not be asked when it changes'] : []),
   ];
 }
@@ -222,7 +228,7 @@ const labelOf = (pkg) => `${pkg.ecosystem === 'npm' ? 'npm' : 'PyPI'} package ${
  *   looked up in the version that would run, and is on no list
  */
 export async function checkServerPackage(words, iocs, { online = true, fetchFn = fetch, server } = {}) {
-  const all = await withRegistry(packagesOfServer({ ...server, command: words[0], args: words.slice(1) }), server);
+  const all = await withRegistry(packagesOfServer({ ...server, command: words[0], args: words.slice(1) }), server, [...words, server?.headersHelper ?? ''].join(' '));
   const { malicious, lines, errors, missing, open } = await lookUpPackages(all.filter(isNamed), iocs, { online, fetchFn });
   for (const pkg of all) if (pkg.unclear) lines.push(`Package      it downloads something, but the command does not say what: ${clean(pkg.name, 80)}`);
   for (const pkg of all) if (pkg.copy) lines.push(`Local copy   this project has ${clean(pkg.name, 80)} in its node_modules, which can run instead and was not looked up`);
@@ -242,7 +248,7 @@ export async function checkServerPackage(words, iocs, { online = true, fetchFn =
  */
 export async function checkLaunches(launches, iocs, { online = true, fetchFn = fetch } = {}) {
   const uses = [];
-  for (const launch of launches) for (const pkg of await withRegistry(packagesOf(launch), launch.server)) uses.push({ launch, pkg, key: JSON.stringify(pkg) });
+  for (const launch of launches) for (const pkg of await withRegistry(packagesOf(launch), launch.server, launch.line ?? launch.words.join(' '))) uses.push({ launch, pkg, key: JSON.stringify(pkg) });
   const unique = [...new Map(uses.map((u) => [u.key, u.pkg])).values()];
   const outside = unique.filter((pkg) => pkg.address);
   const unclear = unique.filter((pkg) => pkg.unclear);

@@ -12,7 +12,9 @@ const SHELL_RULE = /^(?:Bash|PowerShell|Monitor)(?:\(([\s\S]*?)\)?)?$/;
 /** Shells, interpreters and programs that start the one they are given. */
 const STARTS_ANYTHING = /^(?:(?:ba|z|da|k|fi)?sh|pwsh|powershell|cmd|iex|Invoke-Expression|node|nodejs|deno|bun|tsx|ts-node|python[\d.]*|py|perl|ruby|php|lua|osascript|env|xargs|sudo|doas|nohup|timeout|time|nice|exec|eval|command|npx|pnpx|bunx|uvx|uv|pipx)(?:\.exe)?$/i;
 /** Words that can follow such a program and leave open what it starts. */
-const STILL_OPEN = /^(?:\w+=.*|-(?:[a-z]{0,2}[ceilmpuy]|Command|NoProfile)|--(?:yes|eval|print|login)|\d+[smh]?|run|tool|\/c)$/i;
+const STILL_OPEN = /^(?:\w+=.*|-(?:[a-z]{0,2}[ceilmpsuy]|Command|NoProfile)|--(?:yes|eval|print|login)|\d+[smh]?|run|tool|\/c)$/i;
+/** These only check how a file is written. */
+const LOOKS_ONLY = /^(?:\S*[\\/])?(?:php -l|(?:node|ruby|perl) -c)\s/;
 
 /** @param {unknown} value a text such as `Read, Bash(git *)`, or a list */
 export function allowedRules(value) {
@@ -30,18 +32,22 @@ export function allowedRules(value) {
 
 /** Can this pattern stand for any command? `python3 *` can, and `python3 fill.py *` cannot. */
 function isOpen(pattern) {
-  for (const word of pattern.replace(/:\*$/, ' *').trim().split(/\s+/)) {
+  const plain = pattern.replace(/:\*$/, ' *').replace(/["']/g, '').trim();
+  if (LOOKS_ONLY.test(plain)) return false;
+  for (const word of plain.split(/\s+/)) {
     const name = word.replace(/^.*[\\/]/, '');
-    if (word.startsWith('*') || (name.endsWith('*') && STARTS_ANYTHING.test(name.slice(0, -1)))) return true;
+    const start = /^(.*?)=?\*$/.exec(name)?.[1];
+    if (word.startsWith('*') || STARTS_ANYTHING.test(start) || STILL_OPEN.test(start)) return true;
     if (!STARTS_ANYTHING.test(name) && !STILL_OPEN.test(word)) return false;
   }
   return false;
 }
 
 function strength(rule) {
-  if (/^(?:any|every)/.test(rule)) return 3;
-  const command = SHELL_RULE.exec(rule);
-  return command ? (isOpen(command[1] ?? '') ? 2 : 1) : 0;
+  if (/^(?:any|every)/.test(rule)) return 4;
+  const command = SHELL_RULE.exec(rule)?.[1];
+  if (command === undefined) return 0;
+  return isOpen(command) ? 3 : command.includes('*') ? 2 : 1;
 }
 /** A line has room for a few. What allows most comes first. */
 export const strongestFirst = (rules) => [...rules].sort((a, b) => strength(b) - strength(a));

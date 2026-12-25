@@ -86,6 +86,28 @@ test('mcp: an approval from 0.4.0 asks once more and says why', () =>
     assert.equal((await p.call()).decision, 'allow');
   }));
 
+for (const [args, reason] of [
+  [['--env-file', './.env', './srv/main.py', '--db', './data.db'], undefined],
+  [['srv/main'], /needs your approval once more, because patient-zero now checks more/],
+]) {
+  test(`mcp: what an approval from before 0.5.0 says about "${args.join(' ')}" is not called a change`, () =>
+    project(async (p) => {
+      for (const name of ['.env', 'data.db', 'srv/main.js']) await writeFile(path.join(p.cwd, name), '1');
+      await p.configure({ command: 'node', args });
+      await p.yes((await p.call()).id);
+      // Then, only files with their full name counted, and all of those.
+      await updateApprovals(p.home, (doc) => {
+        const { files } = Object.values(doc.approved)[0];
+        delete files['what is covered'];
+        delete files['the file main.js'];
+        if (!reason) Object.assign(files, { 'the file .env': 'old', 'the file data.db': 'old' });
+      });
+      const v = await p.call();
+      assert.equal(v.decision, reason ? 'ask' : 'allow');
+      if (reason) assert.match(v.reason, reason);
+    }));
+}
+
 test('mcp: approve in a terminal and the guard agree on what was approved', () =>
   project(async (p) => {
     await approve('db', iocs, { ...p, print() {}, confirm: async () => true });
