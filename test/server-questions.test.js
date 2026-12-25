@@ -353,3 +353,60 @@ test('check: a package from the registry of the project counts as not checked', 
       assert.match(stdout.replace(/\s+/g, ' '), /2 packages that an MCP server or hook starts, beyond their names, because they can come from another registry: files \(npm\.example\), pyfiles \(py\.example\)/, command[0]);
     }
   }));
+
+// ---------- what a skill allows itself ----------
+
+const ANY = 'any shell command';
+
+for (const [tools, expected] of [
+  ['Bash', ANY],
+  ['Bash(*), Read', `${ANY}, Read`],
+  ['Bash(:*)', ANY],
+  ['"*"', 'every tool, and with it any shell command'],
+  ['Read, Bash(bash *)', `${ANY}, Bash(bash *), Read`],
+  ['Bash(sh:*), Bash(git status)', `${ANY}, Bash(sh:*), Bash(git status)`],
+  ['Read Bash(python3 -c *) Grep', `${ANY}, Bash(python3 -c *), Read, Grep`],
+  ['[Read, "Bash(/usr/bin/python3 *)"]', `${ANY}, Bash(/usr/bin/python3 *), Read`],
+  ['Bash(* *)', `${ANY}, Bash(* *)`],
+  ['Bash(FOO=1 env node:*)', `${ANY}, Bash(FOO=1 env node:*)`],
+  ['Bash(sudo *)', `${ANY}, Bash(sudo *)`],
+  ['Bash(npx -y *)', `${ANY}, Bash(npx -y *)`],
+  ['Bash(uv run *)', `${ANY}, Bash(uv run *)`],
+  ['PowerShell(pwsh -Command *)', `${ANY}, PowerShell(pwsh -Command *)`],
+  // Only what they say, and so nobody has to know which program can start another.
+  ['Bash(git *), Bash(curl:*)', 'Bash(git *), Bash(curl:*)'],
+  ['Bash(python3 scripts/fill.py *)', 'Bash(python3 scripts/fill.py *)'],
+  ['Bash(python3 -m pytest *)', 'Bash(python3 -m pytest *)'],
+  ['Bash(bash scripts/*.sh)', 'Bash(bash scripts/*.sh)'],
+  ['Bash(npx prettier *)', 'Bash(npx prettier *)'],
+  ['Bash(node --check *)', 'Bash(node --check *)'],
+  ['Bash(echo "(a)" *), Write', "Bash(echo '(a)' *), Write"],
+  ['Read, Grep, Glob, Write, Edit, WebFetch, Bash(gh pr *)', 'Bash(gh pr *), Read, Grep, Glob and 3 more'],
+]) {
+  test(`guard: the question says what a skill allows itself with ${tools}`, () =>
+    world({ 'proj/.claude/skills/tidy/SKILL.md': SKILL('tidy').replace('description:', () => `allowed-tools: ${tools}\ndescription:`) }, async (w) => {
+      const { reason } = await w.see(skill('tidy'));
+      assert.equal(/Pre-approved +(.*)/.exec(reason)?.[1], expected);
+      assert.doesNotMatch(reason, /instructions only/);
+    }));
+}
+
+test('check: the rules that a project allows itself are shown in the same way', () =>
+  world({ 'proj/.claude/settings.json': { permissions: { allow: ['Read', 'Bash(python3 *)', 'Bash(git *)'] } }, 'proj/.claude/commands/go.md': '---\nallowed-tools: Bash(git *)\n---\nGo.\n' }, async (w) => {
+    assert.match(summary((await checkTree(iocs, w.cwd)).capabilities).join('\n'), /Pre-approved +any shell command, Bash\(python3 \*\), Bash\(git \*\), Read$/m);
+  }));
+
+test('guard: a skill that starts to allow itself more says so, and hostile rules take no time', () =>
+  world({ 'proj/.claude/skills/tidy/SKILL.md': SKILL('tidy') }, async (w) => {
+    assert.match((await w.see(skill('tidy'))).reason, /Contains +instructions only/);
+    await w.yes(skill('tidy'));
+    const allow = (tools) => write(w.cwd, { '.claude/skills/tidy/SKILL.md': SKILL('tidy').replace('description:', () => `allowed-tools: ${tools}\ndescription:`) });
+    await allow('Bash(node *)');
+    assert.match((await w.see(skill('tidy'))).reason, /pre-approves any shell command, Bash\(node \*\)/);
+    const started = Date.now();
+    for (const piece of ['Bash(', 'a(b ', 'Bash(node ', '()', 'Bash(()', 'x ']) {
+      await allow(`"Bash(${piece.repeat(20_000)}"`);
+      assert.equal((await w.see(skill('tidy'))).decision, 'ask');
+    }
+    assert.ok(Date.now() - started < 10_000, `${Date.now() - started} ms`);
+  }));

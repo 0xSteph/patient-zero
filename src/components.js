@@ -1,5 +1,6 @@
 import { readdir, readFile, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
+import { allowedRules } from './allowed-rules.js';
 import { parseJsonc } from './jsonc.js';
 import { modFiles, modulesIn } from './mods.js';
 import { loadsExtraCode } from './patterns.js';
@@ -169,7 +170,7 @@ function readSettings(doc, rel, out) {
   }
   if (doc.enableAllProjectMcpServers === true) flag('mcp-auto-approve', 'enableAllProjectMcpServers: true');
   if (doc.permissions?.defaultMode === 'bypassPermissions') out.preapproved.push('everything (permission prompts off)');
-  for (const rule of [doc.permissions?.allow].flat()) if (/^(?:Bash|PowerShell)(?:\(\*?\))?$/.test(rule)) out.preapproved.push('any shell command');
+  out.preapproved.push(...allowedRules(doc.permissions?.allow));
 }
 
 /**
@@ -380,8 +381,7 @@ async function readBody(text, rel, out, label = rel) {
   }
   if (!doc || typeof doc !== 'object') return;
   readHooks(doc, rel, out);
-  const tools = typeof doc['allowed-tools'] === 'string' ? doc['allowed-tools'].split(/,\s*|\s+(?=[A-Z])/) : [doc['allowed-tools']].flat();
-  if (tools.some((t) => /^(?:Bash|PowerShell)(?:\(\*?(?::\*)?\))?$/.test(String(t).trim()))) out.preapproved.push('any shell command');
+  out.preapproved.push(...allowedRules(doc['allowed-tools']));
   if (!AGENTS.test(rel)) return;
   if (doc.permissionMode === 'bypassPermissions') out.preapproved.push('everything an agent does (permission prompts off)');
   // In this list, a name alone stands for a server that is set up elsewhere.
