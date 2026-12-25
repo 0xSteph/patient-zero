@@ -9,6 +9,7 @@ import { approve, revoke, setTrust } from '../src/approve-cli.js';
 import { evaluate, sessionNotice } from '../src/guard.js';
 import { installGuard } from '../src/guard-installer.js';
 import { isRelevant } from '../src/guard-run.js';
+import { installedPlugins } from '../src/plugin-finder.js';
 import { entrySource, marketplaceSource } from '../src/plugin-source.js';
 import { agentInstalls, isReadOnly, onlyLooks } from '../src/shell-commands.js';
 import { elsewhere, findSkill } from '../src/skill-finder.js';
@@ -618,6 +619,26 @@ test('again: a server that was approved before 0.5.0 is not a new one, wherever 
       await write(w.dir, tree(w.dir));
       await revoke(call.mcp_server.source === 'plugin' ? 'tools' : 'search', w);
     }
+  });
+});
+
+test('again: a loop over every skill looks for the plugins once, not once for each skill', () => {
+  const count = 40;
+  const tree = Object.fromEntries(Array.from({ length: count }, (_, i) => [
+    [`home/.claude/skills/tidy${i}/SKILL.md`, SKILL(`tidy${i}`)],
+    [`home/.claude/skills/tidy${i}/run.py`, 'print(1)'],
+    [`home/.claude/plugins/cache/mkt/tool${i}/1.0.0/.claude-plugin/plugin.json`, { name: `tool${i}` }],
+    [`home/.claude/plugins/cache/mkt/tool${i}/1.0.0/skills/a/SKILL.md`, SKILL('a')],
+  ]).flat());
+  return world(tree, async (w) => {
+    const time = async (fn) => {
+      const start = performance.now();
+      await fn();
+      return performance.now() - start;
+    };
+    const once = Math.max(await time(() => installedPlugins(w.home, { cwd: w.cwd })), await time(() => installedPlugins(w.home, { cwd: w.cwd })));
+    const all = await time(async () => assert.equal((await w.see(bash('for f in ~/.claude/skills/*/run.py; do python3 $f; done'))).decision, 'ask'));
+    assert.ok(all < (once * count) / 2, `${Math.round(all)} ms, and ${Math.round(once)} ms to find the plugins`);
   });
 });
 

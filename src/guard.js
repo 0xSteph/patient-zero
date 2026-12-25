@@ -55,8 +55,8 @@ const RUN_IT = 'The user can run this command in their own terminal, if they wan
  */
 const ask = (reason, answer = {}, about, instead = RUN_IT) => ({ decision: 'ask', reason, answer, parts: [{ reason, about, instead }] });
 
-/** @typedef {{ iocs: Object, home: string, cwd: string, session: string, fetchOptions?: Object, online?: boolean, deadline?: number, aiOptions?: Object, running: Map<string, Promise<string|null>> }} Context
- *   `running` remembers runningThreat for the time of one event */
+/** @typedef {{ iocs: Object, home: string, cwd: string, session: string, fetchOptions?: Object, online?: boolean, deadline?: number, aiOptions?: Object, running: Map<string, Promise<*>> }} Context
+ *   `running` remembers the plugins and runningThreat for the time of one event */
 
 /** How to look up packages. When time runs out, that is an answer too, and better than stopping everything. */
 function network({ online, deadline, fetchOptions: { fetchFn = fetch } = {} }) {
@@ -258,8 +258,9 @@ async function checkInstalled(found, ctx) {
  * when they start. So this is when it can still say something about them.
  */
 async function threatAround({ kind, path: at }, ctx) {
-  const plugins = await installedPlugins(ctx.home, { cwd: ctx.cwd });
-  for (const plugin of plugins) {
+  // One command can run a file of every skill there is.
+  if (!ctx.running.has('plugins')) ctx.running.set('plugins', installedPlugins(ctx.home, { cwd: ctx.cwd }));
+  for (const plugin of await ctx.running.get('plugins')) {
     if (!within(plugin.path, at)) continue;
     const threat = await runningThreat(plugin, ctx);
     if (threat) return block(`${threat}\nThis ${kind} is part of that plugin.`);
