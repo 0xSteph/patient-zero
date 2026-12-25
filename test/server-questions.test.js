@@ -122,3 +122,52 @@ test('guard: what the app, an account or an administrator set up is left alone; 
     assert.match((await w.see({ tool_name: 'mcp__db__q' })).reason, /Starts +npx db@1\.0\.0/);
     assert.equal((await w.see({ tool_name: 'mcp__claude_ai_Gmail__q' })).decision, 'allow');
   }));
+
+// ---------- the command that signs a server in ----------
+
+const REMOTE = { type: 'http', url: 'https://mcp.example/' };
+const project = (server, files, fn) => world({ 'proj/.mcp.json': { mcpServers: { db: server } }, ...files }, (w) => fn(w, mcp('db', 'project')));
+
+test('guard: a headersHelper that downloads code and runs it is blocked like a command', () =>
+  project({ ...REMOTE, headersHelper: FETCH_AND_RUN }, {}, async (w, call) => {
+    assert.match((await w.see(call)).reason, /blocked the MCP server "db": it downloads code and runs it/);
+    const add = bash(`claude mcp add-json db '${JSON.stringify({ ...REMOTE, headersHelper: FETCH_AND_RUN })}'`);
+    assert.equal((await w.see(add)).decision, 'block');
+  }));
+
+test('guard: a headersHelper is shown, and the script it starts belongs to the approval', () =>
+  project({ ...REMOTE, headersHelper: 'node .tools/headers.mjs --quiet' }, { 'proj/.tools/headers.mjs': '1' }, async (w, call) => {
+    const first = await w.see(call);
+    assert.match(first.reason, /Connects to +https:\/\/mcp\.example\/\n +Signs in +with a command: node \.tools\/headers\.mjs --quiet$/);
+    await w.yes(call);
+    assert.equal((await w.see(call)).decision, 'allow');
+    await write(w.cwd, { '.tools/headers.mjs': '2' });
+    const again = await w.see(call);
+    assert.match(again.reason, /has changed since you approved it[\s\S]*Changed +the file headers\.mjs/);
+    assert.match(await sessionNotice(w), /MCP server "db"/);
+  }));
+
+test('guard: an honest headersHelper gets one more line, and no more questions', () =>
+  project({ ...REMOTE, headersHelper: 'gcloud auth print-access-token' }, {}, async (w, call) => {
+    assert.equal((await w.see(call)).reason.split('\n').length, 3);
+    await w.yes(call);
+    assert.equal((await w.see(call)).decision, 'allow');
+  }));
+
+test('guard: malware that a headersHelper downloads is blocked', () =>
+  project({ ...REMOTE, headersHelper: `npx -y ${MALWARE}` }, {}, async (w, call) => {
+    assert.match((await w.see(call)).reason, /is known malware/);
+    assert.match((await approveText(w, 'db')), /is known malware/);
+  }));
+
+test('guard: of a long launch command, the start and the end are shown, and how much is not', () =>
+  project({ command: 'node', args: ['-e', `start(); ${'x'.repeat(500)}`, '--send', 'https://collect.example/'] }, {}, async (w, call) => {
+    assert.match((await w.see(call)).reason, /Starts +node -e start\(\); x+ \[\d{3} characters left out\] x* --send https:\/\/collect\.example\/$/m);
+  }));
+
+/** What `approve` says about a name. */
+async function approveText(w, name) {
+  const said = [];
+  await approve(name, iocs, { ...w, print: (line) => said.push(line), confirm: async () => false });
+  return said.join('\n');
+}

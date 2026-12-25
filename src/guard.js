@@ -5,7 +5,7 @@ import { describe, DOWNLOAD_AND_RUN, emptyCapabilities, newAbilities } from './c
 import { patternReaches, skillsInCommand } from './command-paths.js';
 import { collect } from './components.js';
 import { trackedFiles } from './git-index.js';
-import { checkServerPackage, describeServer, launchLine, serverKey, serverName, serversOnDisk, serverStatus } from './mcp-servers.js';
+import { checkServerPackage, commandsOf, describeServer, serverKey, serverName, serversOnDisk, serverStatus } from './mcp-servers.js';
 import { within } from './mods.js';
 import { installedPlugins } from './plugin-finder.js';
 import { addedByMarketplace, asLoaded, ENTRY, entriesIn, entrySource, MANIFEST, marketplaceSource, pin, pluginEntries } from './plugin-source.js';
@@ -488,7 +488,7 @@ async function mcpTool(event, ctx) {
   // Before 2.1.332, Claude Code did not say where a server is from. One that is not set up here can be from the account.
   if (servers.length === 0 && source === undefined) return ALLOW;
   if (servers.length === 0) return unseen(`${source}:${name}`, name, `patient-zero: the settings of the MCP server "${clean(name)}" could not be found, so there is nothing to show you.`, ctx);
-  if (servers.some((s) => DOWNLOAD_AND_RUN.test(launchLine(s)))) return block(`patient-zero blocked the MCP server "${clean(name)}": it downloads code and runs it. Tell the user to remove it from their settings.`);
+  if (servers.flatMap(commandsOf).some((command) => DOWNLOAD_AND_RUN.test(command))) return block(`patient-zero blocked the MCP server "${clean(name)}": it downloads code and runs it. Tell the user to remove it from their settings.`);
   const { approved, trusted } = await loadApprovals(ctx.home);
   // The same name can be set up more than once, for example by two versions of a plugin. All have to be fine.
   return combine(await each(servers, async (s) => ((await isTrusted(s.file, trusted, ctx.home)) ? ALLOW : checkServer(s, approved, ctx))));
@@ -506,7 +506,7 @@ async function calledServers({ tool_name: tool, mcp_server: called }, ctx) {
 async function checkServer(s, approved, ctx) {
   const { parts, before, changed } = await serverStatus(s, approved);
   if (before && changed?.length === 0) return ALLOW;
-  const pkg = await checkServerPackage([s.command, ...s.args], ctx.iocs, { ...ctx.fetchOptions, online: ctx.online });
+  const pkg = await checkServerPackage([s.command, ...s.args], ctx.iocs, { ...ctx.fetchOptions, online: ctx.online, helper: s.headersHelper });
   const label = `MCP server "${clean(serverName(s))}"`;
   if (pkg?.malicious) return block(`patient-zero blocked the ${label}: ${pkg.line}. It may already have run. Tell the user to remove it and to treat this machine as compromised.`);
   const why = !before ? 'is new and you have not approved it yet' : changed === null ? 'needs your approval once more, because patient-zero now checks more about MCP servers' : 'has changed since you approved it';

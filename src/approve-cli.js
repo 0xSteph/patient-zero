@@ -67,7 +67,7 @@ const serverRecord = async (s) => ({ [serverKey(s)]: { name: clean(serverName(s)
 
 async function serverEntry(s, iocs, { online }) {
   const records = await serverRecord(s);
-  const pkg = await checkServerPackage([s.command, ...s.args], iocs, { online });
+  const pkg = await checkServerPackage([s.command, ...s.args], iocs, { online, helper: s.headersHelper });
   return { label: `MCP server in ${s.file}`, key: Object.keys(records)[0], records, lines: [...describeServer(s), ...(pkg && !pkg.malicious ? [pkg.line] : [])], blocked: pkg?.malicious ? `patient-zero blocked this: ${pkg.line}.` : null };
 }
 

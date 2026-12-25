@@ -110,6 +110,9 @@ function earlierKeys({ place, ...s }, approved) {
 
 export const launchLine = (s) => [s.command, ...s.args].filter(Boolean).join(' ');
 
+/** Every command Claude Code runs for a server: the one that starts it, and the one that signs it in. */
+export const commandsOf = (s) => [launchLine(s), s.headersHelper].filter(Boolean);
+
 /**
  * Everything that decides what a server does, as named hashes, so a change can be named too.
  * Values are hashed because they can be secrets.
@@ -133,8 +136,8 @@ export function changedParts(approved, now) {
 }
 
 /** Local files the launch command names. What those files load in turn is not followed. */
-async function scriptHashes({ command, args, cwd, bases }) {
-  const words = [command, ...args].filter((w) => typeof w === 'string').flatMap((w) => [w, ...(/\s/.test(w) ? w.split(/\s+/) : []), ...(w.includes('=') ? [w.slice(w.indexOf('=') + 1)] : [])]);
+async function scriptHashes({ command, args, headersHelper, cwd, bases }) {
+  const words = [command, ...args, headersHelper].filter((w) => typeof w === 'string').flatMap((w) => [w, ...(/\s/.test(w) ? w.split(/\s+/) : []), ...(w.includes('=') ? [w.slice(w.indexOf('=') + 1)] : [])]);
   const places = [...(cwd ? bases.map((b) => path.resolve(b, cwd)) : []), ...bases];
   const expand = (w) => w.replace(/\$\{?(?:CLAUDE_PLUGIN_ROOT|CLAUDE_PROJECT_DIR)\}?/g, () => bases[0]).replace(/^["']|["']$/g, '');
   // `uv --directory ./server run main.py`: a folder in the arguments is where the next file is.
@@ -164,11 +167,19 @@ export function describeServer(s) {
   const env = Object.keys(s.env ?? {});
   const extra = Object.entries(s.env ?? {}).find(([k, v]) => loadsExtraCode(k, v));
   return [
-    s.url ? `Connects to  ${clean(s.url)}` : `Starts       ${clean(launchLine(s)) || 'not shown'}`,
+    s.url ? `Connects to  ${clean(s.url)}` : `Starts       ${ends(launchLine(s)) || 'not shown'}`,
+    ...(s.headersHelper ? [`Signs in     with a command: ${ends(s.headersHelper)}`] : []),
     ...(env.length > 0 ? [`Is given     ${env.slice(0, 6).map((k) => clean(k, 40)).join(', ')}${env.length > 6 ? ` and ${env.length - 6} more` : ''}`] : []),
     ...(extra ? [`Warning: ${clean(extra[0], 40)} loads extra code into it: ${clean(extra[1], 80)}`] : []),
     ...(pkg && !pkg.version ? ['Not pinned   it downloads the newest version each time, so it can change without asking'] : []),
   ];
+}
+
+/** A long command with its start and its end, because what matters can be in either. */
+function ends(command) {
+  const text = clean(command, Infinity);
+  const left = text.length - 200;
+  return left > 0 ? `${text.slice(0, 120)} [${left} characters left out] ${text.slice(-80)}` : text;
 }
 
 // ---------- the package behind it ----------
@@ -186,10 +197,13 @@ const labelOf = (pkg) => `${pkg.ecosystem === 'npm' ? 'npm' : 'PyPI'} package ${
 /**
  * Is that package known malware? Online, asks the registry for the newest version when none is pinned.
  * Offline, only the bundled list is used.
+ * @param {string[]} words the command and its arguments
+ * @param {Object} iocs
+ * @param {{ online?: boolean, fetchFn?: typeof fetch, helper?: string }} [options] `helper` is the command that signs it in
  * @returns {Promise<{ malicious: boolean, line: string } | null>} null when there is no package
  */
-export async function checkServerPackage(words, iocs, { online = true, fetchFn = fetch } = {}) {
-  const all = packagesOf({ words });
+export async function checkServerPackage(words, iocs, { online = true, fetchFn = fetch, helper = '' } = {}) {
+  const all = [...packagesOf({ words }), ...packagesOf({ line: helper })];
   const { malicious, lines } = await lookUpPackages(all.filter(isNamed), iocs, { online, fetchFn });
   for (const pkg of all) if (pkg.unclear) lines.push(`Package      it downloads something, but the command does not say what: ${clean(pkg.name, 80)}`);
   if (malicious.length > 0) return { malicious: true, line: `the ${malicious[0].label} is known malware` };
