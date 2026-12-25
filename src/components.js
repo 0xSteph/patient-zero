@@ -14,6 +14,8 @@ import { clean, frontmatter, maskKeys } from './text.js';
  */
 
 const MAX_BYTES = 4 * 1024 * 1024;
+/** Long enough for real ones: the longest of 5,484 has 12,518 characters. A longer one can keep the YAML reader busy for minutes. */
+const MAX_HEADER = 16 * 1024;
 const MAX_ENTRIES = 50_000;
 /** Claude Code reads these however deep they go, so a limit on the depth of a project is not one for them. */
 const READ_TO_THE_END = /(?:^|\/)\.(?:claude|cursor)\/(?:rules|commands|agents|output-styles)\//i;
@@ -425,6 +427,7 @@ async function readBody(text, rel, out, label = rel) {
   if (!/hooks|allowed-tools|mcpServers|permissionMode|\\/i.test(header)) return;
   let doc;
   try {
+    if (header.length > MAX_HEADER) throw new Error('too long');
     doc = (await import('yaml')).parse(header, { merge: true });
   } catch {
     // Claude Code then loads the file without any of it. Say so where it matters, instead of guessing.

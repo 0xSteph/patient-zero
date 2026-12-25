@@ -361,6 +361,11 @@ test('check: what a manifest names but does not have is listed, and never an err
     assert.deepEqual(r.capabilities.not_read.sort(), ['../out.md (named in plugin.json, but not there)', './gone.md (named in plugin.json, but not there)', './old.json (named in plugin.json, but not there)', 'https://x.example/s.mcpb (downloaded when the plugin is used)', 'pack.dxt (a packed MCP server)']);
   }));
 
+test('check: a header made to keep the reader busy is not read, and the report says so', () =>
+  check(inProject({ 'skills/x/SKILL.md': `---\nname: x\ndescription: Demo\nallowed-tools: Read\ny: &a {b: 1}\n<<: [${'*a, '.repeat(8000)}]\n---\n\nTidy.\n` }), (r) => {
+    assert.deepEqual(r.errors, ['could not read the header of skills/x/SKILL.md']);
+  }));
+
 test('check: a careless header is not an error, unless it sets something that matters', () =>
   check(inProject({ 'commands/a.md': '---\ndescription: hooks: allowed: many\npath: "C:\\Users\\x"\n---\nHi.', 'commands/b.md': '---\ndescription: a: b\n---\nHi.' }), async (r) => {
     assert.deepEqual([r.findings, r.errors], [[], []]);
