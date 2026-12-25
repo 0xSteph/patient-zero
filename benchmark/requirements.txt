@@ -1,0 +1,2 @@
+# Only used by .github/workflows/benchmark.yml, to turn the dataset's Parquet files into JSON lines.
+pyarrow==26.0.1 --hash=sha256:c718bf97a92a6dea97fd1062c3b9f9e2e83cb9cc926e752289fa4ffff41738f9

@@ -68,6 +68,8 @@ Measured for 0.4.0:
 | Trail of Bits' [four malicious samples](https://github.com/trailofbits/overtly-malicious-skills) | All four flagged, one of them blocked |
 | Cisco's [16 malicious test skills](https://github.com/cisco-ai-defense/skill-scanner/tree/main/evals/skills) | 4 flagged. Most of the rest are unsafe code, such as SQL injection, which these rules do not look for |
 
+The two malicious sets are small. A larger measurement on a public dataset of malicious skills is set up in [BENCHMARK.md](BENCHMARK.md), but has not been run yet.
+
 The Trail of Bits samples were read while the rules were written, so that row shows the rules work, not that they catch attacks nobody has seen. Expect new malware to get past them. That is why the guard asks about everything new, whatever the rules say.
 
 If a rule fires on something you trust, please open an issue.

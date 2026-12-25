@@ -1,0 +1,75 @@
+name: benchmark
+
+# Measures the skill rules on a public dataset of real malicious skills, so the samples only ever
+# exist on a machine GitHub deletes afterwards. Nothing from them is run or printed, and only the
+# results are uploaded. See docs/BENCHMARK.md.
+
+on:
+  workflow_dispatch:
+    inputs:
+      partition:
+        description: 'test is only for reporting. Use train or validation while changing rules.'
+        type: choice
+        options: [test, validation, train]
+        default: test
+
+permissions:
+  contents: read
+
+jobs:
+  benchmark:
+    name: MaliciousSkillBench · ${{ inputs.partition }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false   # nothing here needs the token once the code is there
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+      - run: npm ci
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install the Parquet reader
+        run: |
+          pip install --no-deps --only-binary :all: --require-hashes -r benchmark/requirements.txt
+
+      # The commit and checksums are in benchmark/dataset.json. A changed file fails here.
+      - name: Download the pinned dataset
+        run: |
+          pin() { node -p "const pin = require('$GITHUB_WORKSPACE/benchmark/dataset.json'); $1"; }
+          base="$(pin 'pin.url + "/resolve/" + pin.revision')"
+          mkdir "$RUNNER_TEMP/dataset"
+          cd "$RUNNER_TEMP/dataset"
+          for file in $(pin 'pin.files.map((f) => f.path).join(" ")'); do
+            curl -fsSL --retry 5 --retry-all-errors --connect-timeout 30 --create-dirs -o "$file" "$base/$file"
+          done
+          pin 'pin.files.map((f) => f.sha256 + "  " + f.path).join("\n")' | sha256sum --check --strict
+
+      - name: Turn it into JSON lines
+        run: |
+          cd "$RUNNER_TEMP/dataset"
+          convert="$GITHUB_WORKSPACE/benchmark/parquet-to-jsonl.py"
+          python -I "$convert" primary.parquet primary.jsonl benchmark_id label skill_text public_skill_text attack_category_codes
+          python -I "$convert" splits/source_disjoint.parquet split.jsonl benchmark_id label split
+
+      - name: Check every sample
+        env:
+          PARTITION: ${{ inputs.partition }}
+        run: |
+          node benchmark/run.js --out "$RUNNER_TEMP/results" --partition "$PARTITION" \
+            --primary "$RUNNER_TEMP/dataset/primary.jsonl" --split "$RUNNER_TEMP/dataset/split.jsonl"
+          cat "$RUNNER_TEMP/results/results.md" >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: benchmark-${{ inputs.partition }}
+          path: |
+            ${{ runner.temp }}/results/results.json
+            ${{ runner.temp }}/results/results.md
+          if-no-files-found: error
+          retention-days: 90

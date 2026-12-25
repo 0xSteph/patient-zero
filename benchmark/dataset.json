@@ -1,0 +1,15 @@
+{
+  "id": "ProtectSkills/MaliciousSkillBench",
+  "url": "https://huggingface.co/datasets/ProtectSkills/MaliciousSkillBench",
+  "revision": "d4b42ce5766a6e0359c987cf59c1007cb3795a90",
+  "protocol": "source_disjoint",
+  "files": [
+    { "path": "primary.parquet", "bytes": 28600360, "sha256": "1d6382017f259bde0b699d402318f3c03f16b2e8ed2363a346b77a5465f06a06" },
+    { "path": "splits/source_disjoint.parquet", "bytes": 27820, "sha256": "9fae37c53b6ad47070d118e9bc4cdafd82c416a68b7e74847b4e0dd9d66bd276" }
+  ],
+  "partitions": {
+    "test": { "samples": 1384, "malicious": 839, "benign": 545 },
+    "validation": { "samples": 835 },
+    "train": { "samples": 7513 }
+  }
+}
