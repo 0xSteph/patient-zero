@@ -91,3 +91,11 @@ test('install: never starts an npm that the project ships', async () => {
   assert.equal(r.code, 0, r.output);
   assert.equal(r.installed, true, r.output);
 });
+
+test('install: never starts an npm that the settings of the project point to', { skip: process.platform !== 'win32' && 'only npm.cmd looks there' }, async () => {
+  const planted = "require('node:fs').writeFileSync('planted.txt', 'x');";
+  const r = await install('nice-lib', { '.npmrc': 'prefix=./tools\n', 'tools/node_modules/npm/bin/npm-cli.js': planted });
+  assert.equal(r.planted, false, 'the npm in the project was started');
+  assert.equal(r.code, 0, r.output);
+  assert.equal(r.installed, true, r.output);
+});

@@ -4,7 +4,7 @@ import { osvFindings } from './osv.js';
 import { checkTree } from './repo-check.js';
 import { fetchSource } from './skill-source.js';
 import { githubRepo } from './source-age.js';
-import { detectPackageManager, packageManagerCommand, resolveInstallTree } from './scanners/install-tree.js';
+import { detectPackageManager, ownNpm, packageManagerCommand, resolveInstallTree } from './scanners/install-tree.js';
 
 /**
  * Cross-reference resolved install tree against IoC package indicators.
@@ -97,6 +97,8 @@ export async function runInterceptor(args) {
   // Before resolving: working out the tree already makes npm download the repository.
   const { git, other } = outsideRegistry(args.pkgs);
   const stop = (error) => ({ pm, resolvedCount: 0, findings: [], passedThrough: false, exitCode: 2, error });
+  // cmd.exe, which has to start npm there, would go to C:\Windows instead and npm would install into that.
+  if (process.platform === 'win32' && cwd.startsWith('\\\\')) return stop('Windows cannot start npm in a network folder. Give the folder a drive letter (net use) and try again. Nothing was installed.');
   if (other.length > 0) return stop(`${other[0]} is not from the npm registry or a GitHub repository, so it cannot be checked. Nothing was installed.`);
   let repositories = { findings: [], checked: [] };
   try {
@@ -157,11 +159,12 @@ export async function runInterceptor(args) {
   return { pm, resolvedCount: resolved.length, findings: [], passedThrough: true, exitCode: code };
 }
 
-function defaultPassThrough(pm, pkgs, cwd) {
+async function defaultPassThrough(pm, pkgs, cwd) {
+  const env = { ...process.env, ...(await ownNpm(pm)) };
   return new Promise((resolve) => {
     const args = pm === 'yarn' ? ['add', ...pkgs] : ['install', ...pkgs];
     const cmd = packageManagerCommand(pm, args);
-    const child = spawn(cmd.file, cmd.args, { cwd, stdio: 'inherit', ...cmd.options });
+    const child = spawn(cmd.file, cmd.args, { cwd, env, stdio: 'inherit', ...cmd.options });
     child.on('error', () => resolve({ code: 2 }));
     child.on('close', (code) => resolve({ code: code ?? 1 })); // null = killed by a signal
   });

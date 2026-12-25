@@ -52,7 +52,20 @@ export function packageManagerCommand(pm, args, plat = process.platform) {
   const bad = args.find((a) => /["%\r\n]/.test(a));
   if (bad !== undefined) throw new Error(`unsupported character in argument: ${bad}`);
   // As one line, because Node warns the person about a list of arguments together with a shell.
-  return { file: [pm, ...args.map((a) => `"${a}"`)].join(' '), args: [], options: { shell: true } };
+  // Backslashes at the end are doubled, or the last one would take the closing quote with it.
+  return { file: [pm, ...args.map((a) => `"${a.replace(/\\+$/, '$&$&')}"`)].join(' '), args: [], options: { shell: true } };
+}
+
+/**
+ * Variables for the npm that runs in the project. npm.cmd starts the npm in the folder that the setting `prefix`
+ * names, and a project's .npmrc can name one of its own. A variable wins over that file, so this one holds the
+ * folder npm names outside the project.
+ */
+export async function ownNpm(pm) {
+  if (pm !== 'npm' || process.platform !== 'win32') return {};
+  const cmd = packageManagerCommand(pm, ['prefix', '-g']);
+  const { stdout } = await execProgram(cmd.file, cmd.args, { cwd: process.env.SystemRoot ?? 'C:\\Windows', ...cmd.options });
+  return { npm_config_prefix: stdout.trim() };
 }
 
 async function resolveViaTempDir(pm, pkgs, cwd, execFn) {
