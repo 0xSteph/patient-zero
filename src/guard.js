@@ -769,8 +769,8 @@ async function pluginStatus(plugin, approved, added) {
   // A skill folder that is also a plugin can be approved as either, and the later answer counts.
   const kinds = ['plugin', 'skill'];
   const here = kinds.map((kind) => approved[keyFor(kind, plugin.path)]);
-  const others = here.some(Boolean) ? [] : (await each(kinds, (kind) => approvedElsewhere(kind, plugin.path, approved))).flat();
-  if (![...here, ...others].some(Boolean)) return 'new';
+  const [plugins, skills] = here.some(Boolean) ? [[], []] : await each(kinds, (kind) => approvedElsewhere(kind, plugin.path, approved));
+  if (![...here, ...plugins, ...skills].some(Boolean)) return 'new';
   const now = await checkTree(null, plugin.path).catch(() => null);
   if (!now) return 'changed';
   now.relFiles = filesUnder(now.files, now.root);
@@ -780,7 +780,9 @@ async function pluginStatus(plugin, approved, added) {
     (asPlugin && isSamePlugin(asPlugin, now, differences(asPlugin, now))) ||
     // In a skill, the settings that start something are files like any other.
     (asSkill && isSame(differences(asSkill, now))) ||
-    others.some((v) => isSamePlugin(v, now, everyDifference(v.files, now.relFiles)));
+    // One from before 0.5.0 does not say what it starts, so nobody can tell whether another version starts the same.
+    plugins.some((v) => Object.hasOwn(v.files, STARTS) && isSamePlugin(v, now, everyDifference(v.files, now.relFiles))) ||
+    skills.some((v) => isSame(everyDifference(v.files, now.relFiles)));
   return same ? 'approved' : 'changed';
 }
 

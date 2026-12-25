@@ -5,7 +5,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 import { loadApprovals, updateApprovals } from '../src/approvals.js';
-import { approve, setTrust } from '../src/approve-cli.js';
+import { approve, revoke, setTrust } from '../src/approve-cli.js';
 import { evaluate, sessionNotice } from '../src/guard.js';
 import { installGuard } from '../src/guard-installer.js';
 import { isRelevant } from '../src/guard-run.js';
@@ -594,6 +594,30 @@ test('again: an older version of a plugin does not keep its MCP server unapprove
     assert.equal((await w.see(search)).decision, 'allow', 'a new version with the same server');
     await write(w.dir, version('1.3.0', ['--all']));
     assert.match((await w.see(search)).reason, /has changed since you approved it\.\n +Changed +how it starts\n +Starts +search-mcp --all/);
+  });
+});
+
+test('again: a server that was approved before 0.5.0 is not a new one, wherever it is configured', () => {
+  const plugin = 'home/.claude/plugins/cache/mkt/tools/1.0.0';
+  const server = (...args) => ({ mcpServers: { search: { command: 'search-mcp', args } } });
+  const tree = (dir) => ({ [`${plugin}/.claude-plugin/plugin.json`]: { name: 'tools' }, [`${plugin}/.mcp.json`]: server(), 'home/.claude.json': { projects: { [path.join(dir, 'proj').replaceAll('\\', '/')]: server() } } });
+  return world({}, async (w) => {
+    await write(w.dir, tree(w.dir));
+    for (const call of [mcp('plugin:tools:search', 'plugin'), mcp('search', 'local')]) {
+      assert.equal(await w.yes(call), 'ask');
+      // Then, the key did not say which project or which plugin folder it was.
+      await updateApprovals(w.home, (doc) => {
+        for (const key of Object.keys(doc.approved)) {
+          const old = /^mcp:(?:plugin:plugin:tools:search|local:search):/.exec(key)?.[0];
+          if (old && old !== key) [doc.approved[old], doc.approved[key]] = [doc.approved[key], undefined];
+        }
+      });
+      assert.equal((await w.see(call)).decision, 'allow', JSON.stringify(call));
+      await write(w.dir, { [`${plugin}/.mcp.json`]: server('--all'), 'home/.claude.json': { projects: { [w.cwd.replaceAll('\\', '/')]: server('--all') } } });
+      assert.equal((await w.see(call)).decision, 'ask', 'something else');
+      await write(w.dir, tree(w.dir));
+      await revoke(call.mcp_server.source === 'plugin' ? 'tools' : 'search', w);
+    }
   });
 });
 

@@ -115,6 +115,10 @@ export async function serverStatus(s, approved) {
     const place = await inMainCheckout(s.place);
     before = place ? await approvedAt({ ...s, place }, approved) : undefined;
   }
+  const isSame = (v) => changedParts(v.files, parts)?.length === 0;
+  // Before 0.5.0 an approval did not say for which project or plugin folder it was. It is still good for the same server.
+  const older = s.place ? approved[serverKey({ ...s, place: '' })] : undefined;
+  if (older && isSame(older) && !(before && isSame(before))) before = older;
   return { parts, before, changed: before ? changedParts(before.files, parts) : [] };
 }
 
