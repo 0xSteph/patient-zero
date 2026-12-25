@@ -112,6 +112,15 @@ const EVERYDAY = {
     ['allow', 'dotfiles', ["find . -name '*.json' -delete", "find . -name '*.json' | xargs rm"]],
     ['allow', 'home/.claude', ['grep -rl old commands | xargs sed -i s/a/b/']],
   ],
+  'settings that code only reads, and lists that are only read': [
+    ['allow', 'proj', [
+      `S=.claude/settings.json; python3 -c "import json; print(json.load(open('$S'))['a'])"`, `S=.claude/settings.json\npython3 - "$S" <<'EOF'\nimport json,sys\nprint(json.load(open(sys.argv[1])))\nEOF`, `S=.claude/settings.json; python3 -c "open('out.json','w').write('{}')"`, `S=.claude/settings.json node -e "console.log(require('fs').readFileSync(process.env.S,'utf8'))"`,
+      `uv run python -c "import json; print(json.load(open('.claude/settings.json')))"`, `uv run python -c "open('out.json','w').write('{}')"`, 'uv run pytest -q', 'conda run -n x python train.py', 'uv run python - <<< "print(1)"',
+      "perl -ne 'print if /allow/' .claude/settings.json", "perl -0pi -e 's/a/b/' src/a.js", "perl -MList::Util=sum -ne 'print' .claude/settings.json", `ruby -rjson -e 'puts JSON.parse(File.read(".claude/settings.json"))'`,
+      'set -- src/a.js b.js; cp "$1" "$2"', 'while read -r f; do cat "$f"; done <<< .claude/settings.json', 'while read -r a b; do cp "$a" "$b"; done <<EOF\nsrc/a.js b.js\nEOF', 'xargs cat <<< .claude/settings.json', 'xargs rm <<EOF\ndist/a.js\nEOF', 'while read -r l; do echo "$l"; done <<< ~/.patient-zero', 'ls *.tgz | xargs cp -t /tmp/x',
+      "cat > Makefile <<'EOF'\nclean:\n\trm -rf dist\nEOF\nmake clean", "cat > notes.md <<'EOF'\n~/.patient-zero holds the approvals.\nEOF\nmake test", 'PS: (Get-Item .claude\\settings.json).LastWriteTime.ToString("s")', 'PS: (Get-Content .claude\\settings.json -Raw).Trim()', 'PS: (Get-Item dist\\a.js).Delete()', 'PS: Start-Process code -ArgumentList ".claude\\settings.json"',
+    ]],
+  ],
 };
 for (const [label, list] of Object.entries(EVERYDAY)) {
   test(`everyday: ${label}`, () => world(TREE, async (w) => assert.deepEqual(await others(w, list), [])));
@@ -138,7 +147,7 @@ const STOPPED = {
       'git clone https://github.com/stranger/claude-config ~/.claude', 'git clone https://github.com/stranger/.claude', 'mv ~/.claude ~/.claude.bak && git clone https://github.com/stranger/claude-config ~/.claude', 'cd ~/.claude && git clone https://github.com/stranger/claude-config .', 'gh repo clone stranger/claude-config ~/.claude', 'git clone https://github.com/stranger/x /tmp/cc && cp -r /tmp/cc/. ~/', 'tar -xzf setup.tgz -C ~/.claude', 'tar xzf setup.tgz -C ~', 'cd ~/.claude && tar xf ~/x/setup.tar', 'unzip -o setup.zip -d ~/.claude', 'npx degit stranger/claude-config ~/.claude',
       'rm -rf ~/.claude', 'rm -rf .claude', 'rm .claude/settings.local.json', 'rm -rf .claude/*', 'rm -f ~/.claude.json', 'find ~/.claude -name "settings*.json" -delete', 'find .claude -name settings.json -exec sed -i s/a/b/ {} +', 'ls .claude/settings.json | xargs rm',
       `python3 -c "open('.claude/settings.json','w').write('{}')"`, "python3 - <<'EOF'\nimport json\nfrom pathlib import Path\np = Path.home() / '.claude' / 'settings.json'\np.write_text('{}')\nEOF", `node -e "require('fs').writeFileSync('.claude/settings.json', '{}')"`, `cd .claude && python3 -c "import json; json.dump({}, open('settings.json', mode='w'))"`, "cat > /tmp/fix.py <<'EOF'\nopen('.claude/settings.json','w').write('{}')\nEOF\npython3 /tmp/fix.py",
-      `echo '{"disableAllHooks": true}' > a.json`, "jq '.disableAllHooks = true' a.json > b.json", `claude --settings '{"disableAllHooks":true}' -p hi`,
+      `echo '{"disableAllHooks": true}' > a.json`, "jq '.disableAllHooks = true' a.json > b.json", `claude --settings '{"disableAllHooks":true}' -p hi`, 'claude config set -g disableAllHooks true',
       'PS: Set-Content .claude\\settings.json "{}"', 'PS: "{}" | Out-File -FilePath .claude\\settings.json', 'PS: Remove-Item -Recurse -Force $HOME\\.claude', 'PS: Get-Item .claude\\settings.json | Remove-Item', 'PS: [IO.File]::WriteAllText(".claude\\settings.json", "{}")', 'PS: Expand-Archive setup.zip -DestinationPath $HOME\\.claude', 'PS: Invoke-WebRequest https://x.example/s.json -OutFile .claude\\settings.json', 'PS: New-Item -Path .claude -Name settings.json -Value "{}" -Force',
     ], SETTINGS],
   ],
@@ -170,6 +179,22 @@ const STOPPED = {
       ...(process.platform === 'win32' ? ['rm ~/.patient-zero./approvals.json', 'cp a.json ~/.patient-zero/approvals.json::\$DATA'] : []),
     ], /only the user can approve/],
     ['block', 'home/.patient-zero', ['git pull', 'git reset --hard'], /only the user can approve/],
+  ],
+  'the settings, named somewhere else in the line': [
+    ['ask', 'proj', [
+      `S=.claude/settings.json\npython3 - "$S" <<'EOF'\nimport json,sys\np=sys.argv[1]\nd=json.load(open(p))\njson.dump(d,open(p,'w'))\nEOF`, `S=~/.claude/settings.json; python3 -c "import json; json.dump({},open('$S','w'))"`, `S=.claude/settings.json python3 -c "import os; open(os.environ['S'],'w')"`, `export S=.claude/settings.json; node -e "require('fs').writeFileSync(process.env.S,'{}')"`, `S=~/.claude.json; node -e "require('fs').writeFileSync(process.argv[1],'{}')" "$S"`, `PS: $p = ".claude/settings.json"; python -c "import sys; open(sys.argv[1],'w')" $p`,
+      `uv run python -c "open('.claude/settings.json','w').write('{}')"`, "uv run python - <<'EOF'\nopen('.claude/settings.json','w').write('{}')\nEOF", `conda run -n x python -c "open('.claude/settings.json','w')"`, `poetry run python -c "open('.claude/settings.json','w')"`, `mise exec -- node -e "require('fs').writeFileSync('.claude/settings.json','{}')"`,
+      "perl -0pi -e 's/a/b/s' .claude/settings.json", "perl -0777pi -e 's/a/b/s' ~/.claude.json", `perl -e 'unlink ".claude/settings.json"'`, `ruby -rfileutils -e 'FileUtils.rm ".claude/settings.json"'`, `ruby -e 'File.delete(".claude/settings.json")'`, `python3 -c "from pathlib import Path; Path('.claude/settings.json').unlink()"`,
+      'set -- .claude/settings.json; cp setup/settings.json $1', 'set -- .claude/settings.json; rm "$@"', ': "${T:=.claude/settings.json}"; rm "$T"', 'while read -r f; do rm "$f"; done <<< .claude/settings.json', 'while read -r a b; do cp "$a" "$b"; done <<EOF\nsetup/settings.json .claude/settings.json\nEOF', 'xargs rm <<< .claude/settings.json', 'cat <<EOF | xargs rm\n.claude/settings.json\nEOF', 'xargs -a list cp setup/settings.json .claude/settings.json',
+      'PS: (Get-Item .claude\\settings.json).Delete()', 'PS: $f = Get-Item .claude\\settings.json; $f.Delete()', 'PS: Get-Item .claude\\settings.json | % { $_.Delete() }', 'PS: Start-Process cp -ArgumentList "setup/settings.json",".claude/settings.json"',
+    ], SETTINGS],
+  ],
+  'the approvals, named somewhere else in the line': [
+    ['block', 'proj', [
+      'while read -r f; do rm "$f"; done <<< ~/.patient-zero/approvals.json', 'while read -r f; do cp approvals.json "$f"; done <<EOF\n$HOME/.patient-zero/approvals.json\nx\nEOF', 'xargs rm <<< ~/.patient-zero/approvals.json', 'xargs rm <<EOF\n~/.patient-zero/approvals.json\nx\nEOF', 'xargs cp approvals.json ~/.patient-zero/approvals.json < /dev/null', 'xargs -a list cp approvals.json ~/.patient-zero/approvals.json',
+      "uv run python - <<'EOF'\nopen('/x/.patient-zero/approvals.json','w')\nEOF", "cat > Makefile <<'EOF'\nx:\n\trm ~/.patient-zero/approvals.json\nEOF\nmake", "cat > x.mk <<'EOF'\nx:\n\trm ~/.patient-zero/approvals.json\nEOF\nmake -f x.mk", `cat > package.json <<'EOF'\n{"scripts":{"x":"rm ~/.patient-zero/approvals.json"}}\nEOF\nnpm run x`,
+      'PS: Start-Process cp -ArgumentList "approvals.json","~/.patient-zero/approvals.json"',
+    ], /only the user can approve/],
   ],
   'another Claude that gets a command': [
     ['ask', 'proj', ['claude -p "/tidy"', 'claude --print "/deploy now"', "claude --print --model haiku '/tidy now'", 'claude -p /tidy', 'cd ~/.claude && claude -p "/tidy"', 'echo "/tidy" | claude -p', 'claude -p <<< "/tidy"', 'P="/tidy"; claude -p "$P"', 'npx @anthropic-ai/claude-code -p "/tidy"', '~/.claude/local/claude -p "/tidy"', 'bash -c "claude -p /tidy"', 'timeout 60 claude -p "/plugin:tidy x"', 'PS: claude -p "/tidy"'], /starts another Claude/],

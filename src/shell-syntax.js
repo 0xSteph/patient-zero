@@ -416,7 +416,8 @@ export function fromPowerShell(raw) {
       out += `for ${m[1]} in _ ; ( `;
       top.open += 1;
       start = true;
-    } else if (take(/\.\w+(?=\()/y)) out += ' ; .method'; // Calling a method can do anything.
+    } else if (take(/\.(?:Delete|MoveTo)(?=\()/iy)) out += ' ; .delete';
+    else if (take(/\.\w+(?=\()/y)) out += ' ; .method'; // Calling a method can do anything.
     else out += take(/[^\s"'`$@<#{},();|&.]+|[\s\S]/y)[0];
   }
   return out;

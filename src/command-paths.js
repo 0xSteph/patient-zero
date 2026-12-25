@@ -250,7 +250,8 @@ function readStep(command, piped) {
 /** What `node`, `bash` and the like at position `at` run: files, a piece of code, or what comes in. */
 export function whatItRuns(words, at, name) {
   const files = [];
-  const codeFlag = SHELL.test(name) || /^py/i.test(name) ? /^-\w*c$/ : /^php/i.test(name) ? /^-\w*r$/ : /^-\w*[epE]$|^--(?:eval|print)$/;
+  const flagOf = (n) => (SHELL.test(n) || /^py/i.test(n) ? /^-\w*c$/ : /^php/i.test(n) ? /^-\w*r$/ : /^-\w*[epE]$|^--(?:eval|print)$/);
+  let codeFlag = flagOf(name);
   for (let i = at + 1; i < words.length; i += 1) {
     const { text } = words[i];
     if (text === '-') return { files, input: true };
@@ -259,6 +260,7 @@ export function whatItRuns(words, at, name) {
     if (LOADS.test(text)) files.push(words[(i += 1)]);
     else if (text.startsWith('-')) i += HAS_VALUE.test(text) ? 1 : 0;
     else if (text === 'eval' && WITH_VERB.test(name)) return { files, code: words[i + 1] };
+    else if (WITH_VERB.test(name) && RUNNER.test(fileName(text))) codeFlag = flagOf((name = fileName(text))); // `uv run python -c x`
     else if (!(WITH_VERB.test(name) && /^(?:run|x|exec|test)$/.test(text))) return { files: [...files, words[i]] };
   }
   return { files, input: true };

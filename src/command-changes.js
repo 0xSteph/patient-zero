@@ -30,6 +30,7 @@ const GREPS = /^(?:[ef]?grep|rg|ag|ack)$/;
 const SAYS_WHAT = /^(?:-[a-zA-Z]*[ef]|--(?:regexp|file|files))$/;
 /** Print the names of files below a folder. */
 const LISTS = /^(?:find|fd|fdfind|rg|grep|git|gci|get-childitem|get-item|gi)$/;
+const GETS_FILE = /^(?:get-item|gi|get-childitem|gci)$/;
 /** What these do only depends on their words and on the files they name. */
 const PLAIN = /^(?:|cp|mv|ln|rm|rmdir|unlink|install|touch|mkdir|chmod|tee|sponge|sed|cd|pushd|popd|copy|move|del|erase|md|sl|(?:copy|move|remove|rename|new|clear)-(?:item|content)|(?:set|add|out)-(?:content|file|location)|push-location|pop-location|convertto-json|convertfrom-json|for|done|fi|esac|case|if|then|else|\{|\}|set|export|_)$/;
 /** Their words are text, not files. */
@@ -59,6 +60,8 @@ const WRITES = new RegExp(
   [
     String.raw`\b(?:write|append|unlink|rename|copy|symlink|createWrite|file_put)\w*\s*[(!]\s*(?!\))`,
     String.raw`\b(?:rm|rmSync|remove|rmtree|truncate\w*|ftruncate\w*|dump|touch|chmod\w*|move|link\w*)\s*\(`,
+    // Perl and Ruby need no brackets, and `Path(x).unlink()` has nothing in them.
+    String.raw`\b(?:unlink|rename)\s*["'$(]|\bFile\.delete\b|\bFileUtils\.\w|\binplace\s*=\s*True\b`,
     // Of a path. That of a text has two arguments.
     String.raw`\.replace\s*\([^,()]{0,200}(?:\([^()]{0,200}\))?[^,()]{0,200}\)`,
     // open(x, 'w'), open(x, mode='r+'), p.open('a')
@@ -68,8 +71,8 @@ const WRITES = new RegExp(
   ].join('|'),
 );
 const PRINTS = /\b(?:stdout|stderr)\s*\.\s*write\w*/g;
-/** `"disableAllHooks": true`, and the same with an equals sign */
-const HOOKS_OFF = /\bdisableAllHooks\b["'\\\]]*\s*[:=](?!=)/;
+/** `"disableAllHooks": true`, the same with an equals sign, and the words of `claude config set` */
+const HOOKS_OFF = /\bdisableAllHooks\b["'\\\]]*\s*[:=](?!=)|\bconfig set (?:-\S+ )?disableAllHooks\b/;
 /** `[IO.File]::WriteAllText("x", "y")` */
 const WINDOWS_WRITES = /^\[.*\]::(?:Write|Append|Copy|Move|Delete|Replace|Create|OpenWrite)/i;
 
@@ -117,6 +120,8 @@ async function placesIn(command, { cwd, home }) {
     const dir = moved.find((m) => m.length <= written.length && m.every((name, i) => fits(written[i], name) > 0) && fits(written[m.length - 1], m.at(-1)) === 2);
     return { full, written, parts: dir ? [...homes[0], '.claude', ...written.slice(dir.length)] : written };
   };
+  const named = (text) => namesSettings(text) || Boolean(other && SETTINGS_FILE.test(text) && mentionOf(other).test(text));
+  const holders = [...values].filter(([name, all]) => /^\w+$/.test(name) && [...all].some(named)).map(([name]) => name);
   /** Links that the command itself makes, and what they lead to. */
   const made = [];
 
@@ -144,7 +149,12 @@ async function placesIn(command, { cwd, home }) {
     at,
     below: (place, name) => ({ ...place, ...at(path.join(place.full, name)) }),
     /** Does code name a file with settings of Claude Code? */
-    named: (text) => namesSettings(text) || Boolean(other && SETTINGS_FILE.test(text) && mentionOf(other).test(text)),
+    named,
+    /** Does code use a variable that names one: `$X` in it or behind it, `environ['X']`, `process.env.X`? */
+    uses: (text) => {
+      disk.work((holders.length * text.length) / 100);
+      return holders.some((name) => new RegExp(`(?:\\$\\{?|(?:env|environ)\\b\\W{0,4}(?:get\\W{1,4})?)${name}\\b`, 'i').test(text));
+    },
     /** What Claude Code's folder is called in this one. */
     namesIn: ({ written }) => ['.claude', ...moved.filter((m) => m.length === written.length + 1 && written.every((name, i) => fits(name, m[i]) > 0)).map((m) => m.at(-1))],
     isHome,
@@ -315,7 +325,15 @@ export async function changesIn(command, { cwd, home }) {
 
   /** Files whose names come from another command in the line. */
   const listed = async (feeds, removes) => {
-    for (const { command: c, folders } of feeds) {
+    for (const { command: c, folders, inner: isInner } of feeds) {
+      // `xargs rm <<< x` and `cat <<EOF | xargs rm`
+      for (const line of c.input.filter((w) => w.given).flatMap((w) => w.text.split('\n')).map((l) => l.trim())) {
+        for (const place of /^\S+$/.test(line) ? await places.of(line, folders) : []) {
+          if (places.guard(place) === 'named') reachesGuard('changes');
+          else if (places.settings(place)) inSettings(line);
+        }
+      }
+      if (feeds === piped && !isInner && !isPiped(c)) continue;
       const [first, ...args] = startedBy(c);
       const program = programName(first?.text ?? '');
       if (/^(?:find|fd|fdfind)$/.test(program)) {
@@ -331,7 +349,8 @@ export async function changesIn(command, { cwd, home }) {
       }
     }
   };
-  const piped = steps.filter((s) => s.inner || /^\|&?$/.test(s.command.op));
+  const isPiped = (c) => /^\|&?$/.test(c.op);
+  const piped = steps.filter((s) => s.inner || isPiped(s.command) || s.command.input.some((w) => w.given));
   const inner = steps.filter((s) => s.inner);
   // `$x = command` was written as `x=_` and then the command.
   let next = false;
@@ -359,7 +378,7 @@ export async function changesIn(command, { cwd, home }) {
       // The same long text can be given to many programs.
       disk.work(text.length / 100);
       if (NAMES_GUARD.test(text)) reachesGuard('changes');
-      const names = places.named(text) || (SETTINGS_FILE.test(text) && folders.some((f) => fits(places.at(f).parts.at(-1) ?? '', '.claude') === 2));
+      const names = places.named(text) || places.uses(text) || (SETTINGS_FILE.test(text) && folders.some((f) => fits(places.at(f).parts.at(-1) ?? '', '.claude') === 2));
       return names && WRITES.test(text.replace(PRINTS, '')) ? inSettings('.claude/settings.json') : undefined;
     }
     if (how === 'given' && NAMES_GUARD.test(to)) return ABSOLUTE.test(to) && (await isElsewhere(to, folders)) ? undefined : reachesGuard('changes');
@@ -433,11 +452,15 @@ export async function changesIn(command, { cwd, home }) {
     all.push({ step, changes });
     for (const change of changes) await judge(change, step);
     // Text that switches off every hook, on its way into a file with settings.
-    const said = [...[...c.words, ...c.input].map((w) => w.text), ...texts].filter((t) => t.includes('disableAllHooks')).join('\n');
+    const said = [c.words.map((w) => w.text).join(' '), ...c.input.map((w) => w.text), ...texts].filter((t) => t.includes('disableAllHooks')).join('\n');
     const toSettings = () => programName(startedBy(c)[0]?.text ?? '') === 'claude' || changes.some(({ how, to }) => /^(?:given|code|runs)$/.test(how) || (how === 'write' && /\.json$/i.test(to)));
     if (HOOKS_OFF.test(said) && toSettings()) inSettings('disableAllHooks');
     // The brackets hold what the method is given.
     if (step.last?.op === '(' && WINDOWS_WRITES.test(step.last.words[0]?.text ?? '')) for (const w of c.words) await judge({ how: 'given', to: w.path }, step);
+  }
+  // `(Get-Item x).Delete()`, also when a variable or a pipe has it by then
+  if (steps.some((s) => s.command.words[0]?.text === '.delete')) {
+    for (const s of steps) if (GETS_FILE.test(programName(s.command.words[0]?.text ?? ''))) for (const w of s.command.words.slice(1)) await judge({ how: 'remove', to: w.path }, s);
   }
   if (found.guard !== 'changes' && NAMES_GUARD.test(command.text ?? command) && (await mayReachGuard(all))) reachesGuard('changes');
 

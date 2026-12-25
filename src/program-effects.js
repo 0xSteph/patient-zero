@@ -316,6 +316,9 @@ const PROGRAMS = {
 
 /** Only read what they are given, next to what isHarmless knows. */
 const READERS = new Set('bat batcat most cygpath wslpath format-hex open xdg-open code cursor xxd od hexdump strings md5 shasum sha1sum sha224sum sha384sum sha512sum b2sum cksum sum ag ack ncdu dust duf eza exa lsd glow look tac expand fmt pr zcat zgrep zless jo gron fx export local declare typeset readonly unset shift return break continue exit for select case in function wait jobs kill type hash alias unalias trap source . popd dirs shopt set setopt umask ulimit eval convertfrom-json convertto-json convertto-html get-filehash get-acl get-itemproperty get-date get-command get-unique compare-object invoke-item ii add-member param throw write-verbose write-warning write-error claude claude-code zipinfo lsof mdls'.split(' '));
+/** Run what is in a file of their own, which the same line can write. */
+const BUILDS = /^(?:g?make|just|npm|pnpm|yarn|bun)$/;
+const BUILD_FILE = /^(?:(?:gnu)?makefile|.*\.mk|\.?justfile|package\.json)$/i;
 /** Only change files when they are told to. */
 const CHECKERS = new Set('prettier eslint biome stylelint jsonlint ajv check-jsonschema cspell markdownlint markdownlint-cli2 dprint oxlint ruff black'.split(' '));
 const FIXES = /^(?:-w|-i|--(?:write|fix\S*|apply\S*|in-place|unsafe)|fmt|format)$/;
@@ -348,15 +351,21 @@ function withPiped(command, words) {
  */
 export function changesOf(command, { texts = [], written = new Map() } = {}) {
   const out = write(command.output.filter((w) => !NOWHERE.test(w.text)).map(asPath));
-  const words = withPiped(command, startedBy(command)).map((w) => ({ ...w, path: asPath(w) }));
+  const own = startedBy(command);
+  const words = withPiped(command, own).map((w) => ({ ...w, path: asPath(w) }));
   if (words.length === 0) return out;
   const [first, ...args] = words;
   const name = programName(first.text);
+  // `xargs cp a b` is `cp a b` when nothing comes in.
+  if (/^(?:cp|mv|ln|install)$/.test(name) && words.length > own.length && own.length > 2) out.push(...PROGRAMS[name](own.slice(1).map((w) => ({ ...w, path: asPath(w) })), command));
   if (Object.hasOwn(PROGRAMS, name)) return [...out, ...PROGRAMS[name](args, command)];
   if (harmless({ ...command, words }) || READERS.has(name) || (CHECKERS.has(name) && !args.some((w) => FIXES.test(w.text)))) return out;
 
-  const known = written.get(first.text.replace(/^.*[\\/]/, '')) ?? [];
-  const inPlace = /^(?:perl|ruby)$/.test(name) && args.some((w) => /^-[a-z]*i/.test(w.text));
+  const known = [first.text.replace(/^.*[\\/]/, ''), ...(BUILDS.test(name) ? [...written.keys()].filter((f) => BUILD_FILE.test(f)) : [])].flatMap((f) => written.get(f) ?? []);
+  const inPlace = /^(?:perl|ruby)$/.test(name) && args.some((w) => /^-[\dacnlpswT]*i/.test(w.text));
+  // `conda run -n x python -c "..."`
+  const other = RUNNER.test(name) || SHELL.test(name) ? -1 : args.findIndex((w) => RUNNER.test(programName(w.text)));
+  if (other !== -1) out.push(...changesOf({ ...command, words: args.slice(other), output: [] }, { texts, written }));
   if (!RUNNER.test(name) || inPlace) return [...out, ...given(SHELL.test(name) || handsOver(name) ? args.filter((w) => !/\s/.test(w.text)) : args), ...known.map((text) => ({ how: 'code', text })), { how: 'runs' }];
   if (args.some((w, i) => w.text === '-m' && args[i + 1]?.text === 'json.tool')) return [...out, ...write([sorted(args, /^(?:-m|--indent)$/).rest[1]])];
   const { files, code, input } = whatItRuns(words, 0, name);
