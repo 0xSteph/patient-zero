@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { cp, mkdir, readdir, readFile, rm, utimes, writeFile } from 'node:fs/promises';
+import { cp, mkdir, readdir, readFile, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 import { approve, approveExisting, revoke } from '../src/approve-cli.js';
@@ -285,6 +285,21 @@ test('elsewhere: a git worktree goes by what was approved in the main checkout',
       assert.equal(v.decision, 'ask');
       assert.match(v.reason, /has changed since you approved it/);
     }
+  }));
+
+test('elsewhere: a worktree counts as the same project when that was opened by a link', () =>
+  world({ 'real/.claude/skills/tidy/SKILL.md': SKILL('tidy'), 'real/run.mjs': '1\n', 'real/.mcp.json': { mcpServers: { db: { command: 'node', args: ['run.mjs'] } } } }, async (w) => {
+    const cwd = path.join(w.dir, 'link');
+    await symlink(path.join(w.dir, 'real'), cwd, 'junction');
+    const git = gitIn(cwd);
+    git('init', '-q');
+    git('add', '-A');
+    git('commit', '-qm', 'x');
+    const events = [skill('tidy'), mcp('db', 'project')];
+    for (const e of events) assert.equal(await w.yes({ ...e, cwd }), 'ask');
+    await nextDay(w);
+    git('worktree', 'add', '-q', '.claude/worktrees/same', '-b', 'same');
+    for (const e of events) assert.equal((await w.see({ ...e, cwd: path.join(cwd, '.claude/worktrees/same') })).decision, 'allow', e.tool_name);
   }));
 
 test('elsewhere: a repository that only claims to be a worktree of another gets nothing from it', () =>

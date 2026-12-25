@@ -111,9 +111,18 @@ export async function serverStatus(s, approved) {
   } else if (!before && s.source === 'project') {
     // A worktree has a copy of the project's settings.
     const place = await inMainCheckout(s.place);
-    before = place ? approved[serverKey({ ...s, place })] : undefined;
+    before = place ? await approvedAt({ ...s, place }, approved) : undefined;
   }
   return { parts, before, changed: before ? changedParts(before.files, parts) : [] };
+}
+
+/** The approval of a server in a folder that git names. Git writes its real path, and the person may have opened it by a link. */
+async function approvedAt(s, approved) {
+  const start = serverKey({ ...s, place: '' });
+  const real = async (place) => serverKey({ ...s, place: await realPath(place) });
+  const wanted = await real(s.place);
+  for (const key of Object.keys(approved)) if (key.startsWith(start) && (await real(key.slice(start.length))) === wanted) return approved[key];
+  return undefined;
 }
 
 /**
