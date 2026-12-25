@@ -30,8 +30,13 @@ const SUM = /\$\(\([\w\s+\-*/%$<>=!&|^~?:,()]{0,200}?\)\)/y;
 const VARIABLE = /\$\{(?:[^{}'"`\\\n$]|\$(?![({'"]))*\}/y;
 /** `$'a\nb'` */
 const ESCAPED = /\$'((?:[^'\\]|\\[\s\S])*)'/y;
-const ESCAPE = /\\(?:x([0-9a-f]{1,2})|([0-7]{1,3})|([\s\S]))/gi;
+const ESCAPE = /\\(?:x([0-9a-fA-F]{1,2})|u([0-9a-fA-F]{1,4})|U([0-9a-fA-F]{1,8})|([0-7]{1,3})|([\s\S]))/g;
 const NAMED = { n: '\n', r: '\r', t: '\t' };
+const letter = (_, x, u, U, octal, c) => {
+  if (c !== undefined) return NAMED[c] ?? c;
+  const code = octal ? Number.parseInt(octal, 8) : Number.parseInt(x ?? u ?? U, 16);
+  return code > 0x10ffff ? '' : String.fromCodePoint(code);
+};
 
 /** @returns {Script} */
 export const parse = (text) => reader(text, 0).script(false);
@@ -188,7 +193,7 @@ function reader(src, depth) {
         if (!m) {
           w.odd = true;
           i += 1;
-        } else add(w, m[1].replace(ESCAPE, (_, x, o, ch) => (ch === undefined ? String.fromCharCode(Number.parseInt(x ?? o, x ? 16 : 8)) : (NAMED[ch] ?? ch))));
+        } else add(w, m[1].replace(ESCAPE, letter));
         w.quotes = true;
       } else if (c === '$' || c === '`') dollar(w);
       else if ((c === '<' || c === '>') && src[i + 1] === '(') command(w, i + 2);

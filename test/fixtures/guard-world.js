@@ -30,7 +30,7 @@ export async function world(tree, fn) {
   const w = { dir, home: path.join(dir, 'home'), cwd: path.join(dir, 'proj'), n: 0 };
   w.see = async (event, options = {}) => {
     const full = { hook_event_name: 'PreToolUse', session_id: 's1', tool_use_id: `t${(w.n += 1)}`, cwd: w.cwd, ...event };
-    if (!isRelevant(full)) return { decision: 'allow' };
+    if (!isRelevant(full, null, w.home)) return { decision: 'allow' };
     return { ...(await evaluate(full, iocs, { home: w.home, ...options })), id: full.tool_use_id };
   };
   w.yes = async (event) => {

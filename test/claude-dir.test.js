@@ -170,6 +170,11 @@ test('claude dir: a command that changes those settings is asked about, also thr
       assert.equal(v.decision, 'ask', command);
       assert.match(v.reason, /own settings/, command);
     }
+    for (const command of ['echo {} > ~/.claude-wo"r"k/settings.json', 'rm -rf ~/.claude-w*', 'rm -rf ~/.claude-wo\\\nrk', 'V=work; rm -rf ~/.claude-$V', "rm -rf ~/$'\\x2e'claude-work", 'V=.claude-w; rm -rf ~/${V}ork']) {
+      const event = bash(command, { hook_event_name: 'PreToolUse', cwd: w.cwd });
+      assert.equal(isRelevant(event, w.work), true, command);
+      assert.equal((await evaluate(event, iocs, { home: w.home })).decision, 'ask', command);
+    }
     assert.equal(isRelevant(bash('npm test', { hook_event_name: 'PreToolUse', cwd: '/work/shop' }), w.work), false, 'and an ordinary one costs nothing');
   }));
 
