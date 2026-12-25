@@ -31,7 +31,7 @@ before(async () => {
   });
   await new Promise((ready) => server.listen(0, '127.0.0.1', ready));
   home = await mkdtemp(path.join(tmpdir(), 'p0-real-home-'));
-  await writeFile(path.join(home, '.npmrc'), `registry=http://127.0.0.1:${server.address().port}/\nfetch-retries=0\nupdate-notifier=false\naudit=false\nfund=false\n`);
+  await writeFile(path.join(home, '.npmrc'), `registry=http://127.0.0.1:${server.address().port}/\nfetch-retries=2\nfetch-retry-mintimeout=200\nfetch-retry-maxtimeout=1000\nupdate-notifier=false\naudit=false\nfund=false\n`);
   // npm hands its own settings down to what it starts, this test included.
   // Without the variable that keeps Windows out of the current folder: that is for the tool to set.
   env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^npm_|^NoDefaultCurrentDirectoryInExePath$/i.test(key)));
