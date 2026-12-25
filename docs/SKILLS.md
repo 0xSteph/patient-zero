@@ -72,9 +72,11 @@ The places come from the [Claude Code documentation](https://code.claude.com/doc
 | | |
 |---|---|
 | **Instructions** | Skills, commands, agents, `.claude/rules`, output styles, `CLAUDE.md`, `AGENTS.md`, and files they pull in with `@path` |
-| **Settings** | Hooks, sign-in helpers, the status line, file suggestions, MCP and language servers, monitors, and VS Code tasks with the commands for each system. Hooks can also hold a prompt for a model or call a tool of an MCP server. The prompt is judged as an instruction, and both are listed |
+| **Settings** | Hooks, sign-in helpers, the status line, file suggestions, MCP and language servers, monitors, and VS Code tasks with the commands for each system. Hooks can also hold a prompt for a model or call a tool of an MCP server. The prompt is judged as an instruction, and both are listed. An agent in `.claude/agents` can bring MCP servers of its own in its header. In the agents of a plugin, Claude Code ignores those |
 | **Plugins** | Everything a `plugin.json` or `marketplace.json` names, wherever it is in the plugin |
 | **Scripts** | What those start or tell the agent to run, and what the scripts load in turn |
+
+**What a skill, command or project allows itself** is listed as "Pre-approved": the rules in `allowed-tools` and in `permissions.allow`, as they are written and with the widest first. A rule that leaves a shell or an interpreter open, such as `Bash(python3 *)`, also gets the words "any shell command". A rule without them can still allow a lot: `Bash(git *)` can start other programs too.
 
 For `CLAUDE.md` and rules, the documentation says how `@path` works. For skills, commands and agents it does not say whether the file is pulled in, or from which folder. patient-zero reads such a file anyway, looking from the folder of the skill or command, its plugin and the project.
 
@@ -236,7 +238,13 @@ In the subfolders of a project it looks 12 levels deep and into 5,000 folders at
 
 **Working on a skill yourself?** Every edit is a change, so you would be asked again and again. `patient-zero trust ./folder` stops that. In a folder you trust, a skill that is too large to read in full is not blocked. Malicious files are still blocked, in `node_modules` too. There is one exception: when the folder you trust is itself both the skill and a git repository, its `node_modules` is not read, as long as git tracks nothing in it. Other skills inside that folder are still read in full, because they can come from anybody.
 
-For MCP servers, the approval belongs to the place the server is configured in, so two with the same name don't mix. For a plugin, that is the plugin and its marketplace: a new version with the same server is not asked about again, a plugin of the same name from another marketplace is. It covers the launch command, address, headers, environment settings and the local script it starts. Keys and passwords are left out, so changing one doesn't ask again. Files that the script loads are judged by `check` but are not part of the approval. An unpinned package, such as `npx some-server`, can change without anything on your machine changing, so the question says when that is the case.
+For MCP servers, the approval belongs to the place the server is configured in, so two with the same name don't mix. For a plugin, that is the plugin and its marketplace: a new version with the same server is not asked about again, a plugin of the same name from another marketplace is. It covers the launch command, the command that signs it in (`headersHelper`), address, headers, environment settings and the local script those commands start. That script is found the way Node, Python and npm find it, also for `node build/index`, `node .`, `python -m tools.server` and `npm run mcp`. When it can't be found, as with `docker run`, a program of its own or `uv run some-name`, the question says that the code is not covered. Keys and passwords are left out, so changing one doesn't ask again. Files that the script loads are judged by `check` but are not part of the approval. An unpinned package, such as `npx some-server`, can change without anything on your machine changing, so the question says when that is the case.
+
+**Which MCP servers it looks at** depends on where Claude Code says a server is from:
+
+- **Set up in files here** (`project`, `user`, `local`, `plugin`, and `agent` for one in the header of an agent file): you are asked, and your answer is remembered.
+- **`claudeai`, `sdk`, `managed`, `enterprise` and `dynamic`** are left alone. They come from your account, the app, your administrator or the command that started Claude Code. A project cannot add one, and there are no files here to check.
+- **Anything else**, such as a kind of source that is newer than this version: the server is looked for by its name. When it is not found, you are asked once per session.
 
 The guard also asks before a command changes Claude Code's own settings files.
 
@@ -269,7 +277,7 @@ A package is compared by name and version with OSV.dev and the bundled list. Bot
 - Packages from a repository, a web address or a file. When the file has the name and version of a package, as on a private mirror, that package is looked up as well. It still does not count as checked.
 - Python packages without an exact version, and included files outside the scanned folder.
 - Packages from another registry, beyond their name. A mirror usually serves the same package, but nobody can tell from here. In `requirements.txt` this goes for every package when the file names another server (`--index-url`, `--extra-index-url`, `--find-links`). pnpm does not write down which registry it used, so a scan cannot say this for `pnpm-lock.yaml`.
-- Packages that an MCP server or hook starts, when their version is not known, the public registry does not have them, or the command names another registry.
+- Packages that an MCP server or hook starts, when their version is not known, the public registry does not have them, or they come from another registry. That registry can be named in the command, in the environment of the server or in the project's `.npmrc`. For `uv run`, `uv.toml` and `pyproject.toml` count as well. `uvx` does not read those of a project.
 - What an MCP server or hook downloads, when the command does not say which package it is, as in `npx $SERVER`.
 
 When a lookup fails, that is an error and exit code 2.
@@ -281,6 +289,8 @@ What a scan of a lockfile cannot see:
 - **Registries set in environment variables**, such as `UV_INDEX_URL` or `npm_config_registry`.
 
 **For MCP servers and hooks**, the package is taken from `npx`, `npm exec`, `pnpm dlx`, `yarn dlx`, `bunx`, `deno run npm:...`, `uvx`, `uv run --with` and `pipx run`, also when options come first. Without an exact version, the registry is asked which one would run now. Offline, only exact versions and names that are always malware can be recognised. What a script or project lists for itself, such as the dependencies `uv run server.py` installs, is not looked at here.
+
+When such a package comes from another registry, the guard's question names that registry instead of saying that the package is not on the malware lists. It is no reason to block, because many companies have their own. Your own `~/.npmrc` is not mentioned. Neither is a registry in `bunfig.toml`, `.yarnrc.yml`, `pnpm-workspace.yaml` or the `env` of Claude Code's settings, because those are not read for this. A server you approved for all projects is not asked about again in a project that has a registry of its own.
 
 ### How `install` works
 
