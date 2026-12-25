@@ -122,7 +122,12 @@ function read(words, launcher) {
   }
   if (steps.length > 0) return [];
   // npm itself also takes its options from behind the program, up to `--`.
-  if (launcher.anywhere && !onlyWords) for (i += 1; i < words.length && words[i] !== '--'; i += 1) if (/^--package(?:=|$)/.test(words[i])) specs.push(value(/=(.*)$/s.exec(words[i])?.[1]));
+  if (launcher.anywhere && !onlyWords) {
+    for (i += 1; i < words.length && words[i] !== '--'; i += 1) {
+      const [, name, inline] = /^--(package|registry)(?:=(.*))?$/s.exec(words[i]) ?? [];
+      if (name) (name === 'package' ? specs : servers).push(value(inline));
+    }
+  }
 
   const server = servers.map((s) => serverHost(s, launcher.ecosystem)).find(Boolean) ?? (servers.length > 0 ? null : undefined);
   const from = { ...(server === undefined ? {} : { server }), ...(launcher.tool ? { tool: launcher.tool } : {}) };

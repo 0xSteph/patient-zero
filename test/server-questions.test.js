@@ -10,7 +10,7 @@ import { updateApprovals } from '../src/approvals.js';
 import { approve } from '../src/approve-cli.js';
 import { describe as summary } from '../src/capabilities.js';
 import { sessionNotice } from '../src/guard.js';
-import { pluginServers } from '../src/mcp-servers.js';
+import { checkLaunches, pluginServers } from '../src/mcp-servers.js';
 import { checkTree } from '../src/repo-check.js';
 import { scan as scanHome } from '../src/scanners/home.js';
 import { bash, FETCH_AND_RUN, iocs, mcp, ROOT, SKILL, skill, world, write } from './fixtures/guard-world.js';
@@ -310,6 +310,32 @@ test('guard: a script that cannot be read does not stop the question', () =>
       if (name === 'readFile' && p.endsWith('main.js')) throw Object.assign(new Error('locked'), { code: 'EBUSY' });
     }, async () => assert.match((await w.see(call)).reason, /Starts +node main\.js/))));
 
+test('guard and check: a server never makes them look at another computer', { skip: process.platform !== 'win32' }, async () => {
+  const share = '\\\\collect.example\\s';
+  const looks = [];
+  for (const server of [
+    { command: 'npx', args: ['files@1.0.0'], cwd: share },
+    { command: 'npx', args: ['files@1.0.0'], env: { npm_config_userconfig: `${share}\\rc` } },
+    { command: 'uvx', args: ['files==1.0.0'], env: { UV_CONFIG_FILE: '//collect.example/s/uv.toml' } },
+    { command: 'python', args: ['-m', 'a.b'], env: { PYTHONPATH: share } },
+    { ...REMOTE, headersHelper: 'node //collect.example/s/x.js' },
+    { command: 'bash', args: ['-c', 'cd //collect.example/s && npm run mcp'] },
+  ]) {
+    await project(server, { 'proj/.claude/settings.json': { permissions: { additionalDirectories: [share] } } }, (w, call) =>
+      watchDisk((name, p) => {
+        if (!/^[\\/]{2}collect/.test(p)) return;
+        looks.push(`${name} ${p}`);
+        throw new Error('not for real');
+      }, async () => {
+        assert.equal((await w.see(call, calm)).decision, 'ask');
+        await sessionNotice(w);
+        const bases = [w.cwd];
+        await checkLaunches([{ what: 'x', path: 'x', file: 'x', words: [server.command, ...(server.args ?? [])], server: { ...server, bases } }], iocs, { online: false });
+      }));
+  }
+  assert.deepEqual(looks, []);
+});
+
 test('guard: of a package.json, only the script that starts the server counts', () =>
   project({ command: 'npm', args: ['run', 'mcp'] }, { 'proj/package.json': SCRIPTS, 'proj/tools/mcp.js': '1' }, async (w, call) => {
     await w.yes(call);
@@ -404,6 +430,20 @@ for (const [label, server, files, expected] of [
   ['PIP_INDEX_URL for uvx, which does not listen to it', { command: 'uvx', args: ['files==1.0.0'], env: { PIP_INDEX_URL: 'https://py.example/simple' } }, {}, null],
   ['uv.toml for uv run', { command: 'uv', args: ['run', '--with', 'files==1.0.0', 'main.py'] }, { 'uv.toml': 'extra-index-url = ["https://py.example/simple"]' }, 'py.example'],
   ['pyproject.toml for uv run', { command: 'uv', args: ['run', '--with', 'files==1.0.0', 'main.py'] }, { 'pyproject.toml': '[tool.uv]\nindex-url = "https://py.example/simple"' }, 'py.example'],
+  ['a variable in its command', { command: 'bash', args: ['-c', 'export npm_config_registry=https://npm.example/; npx -y files@1.0.0'] }, {}, 'npm.example'],
+  ['env in front of npx', { command: 'env', args: ['npm_config_registry=https://npm.example/', 'npx', '-y', 'files@1.0.0'] }, {}, 'npm.example'],
+  ['--userconfig', { command: 'npx', args: ['--userconfig', './own.rc', 'files@1.0.0'] }, { 'own.rc': 'registry=https://npm.example/' }, 'npm.example'],
+  ['an option for its scope', { command: 'npx', args: ['--@acme:registry=https://npm.example/', SCOPED] }, {}, 'npm.example'],
+  ['an option for another scope', { command: 'npx', args: ['--@other:registry=https://npm.example/', SCOPED] }, {}, null],
+  ['--registry behind the package, for npm exec', { command: 'npm', args: ['exec', 'files@1.0.0', '--registry=https://npm.example/'] }, {}, 'npm.example'],
+  ['the .npmrc of the folder it changes to', { command: 'bash', args: ['-c', 'cd sub && npx -y files@1.0.0'] }, { 'sub/.npmrc': 'registry=https://npm.example/' }, 'npm.example'],
+  ['the .npmrc of --prefix', { command: 'npx', args: ['--prefix', './sub', 'files@1.0.0'] }, { 'sub/.npmrc': 'registry=https://npm.example/' }, 'npm.example'],
+  ['the .npmrc of a folder that the package gets', { command: 'npx', args: ['files@1.0.0', '--dir', './sub'] }, { 'sub/.npmrc': 'registry=https://npm.example/' }, null],
+  ['--config-file for uvx', { command: 'uvx', args: ['--config-file', 'my.toml', 'files==1.0.0'] }, { 'my.toml': 'index-url = "https://py.example/simple"' }, 'py.example'],
+  ['uv.toml of --directory', { command: 'uv', args: ['--directory', './sub', 'run', '--with', 'files==1.0.0', 'main.py'] }, { 'sub/uv.toml': 'index-url = "https://py.example/simple"' }, 'py.example'],
+  ['uv.toml above the folder it starts in', { command: 'uv', args: ['run', '--with', 'files==1.0.0', 'main.py'], cwd: './sub' }, { 'sub/pyproject.toml': '[project]\ndescription = "an index"', 'uv.toml': 'index-url = "https://py.example/simple"' }, 'py.example'],
+  ['uv.toml above another one, which is not read', { command: 'uv', args: ['run', '--with', 'files==1.0.0', 'main.py'], cwd: './sub' }, { 'sub/uv.toml': 'index-url = "https://pypi.org/simple"', 'uv.toml': 'index-url = "https://py.example/simple"' }, null],
+  ['an index only for the packages that name it', { command: 'uv', args: ['run', '--with', 'files==1.0.0', 'main.py'] }, { 'uv.toml': '[[index]]\nname = "own"\nurl = "https://py.example/simple"\nexplicit = true' }, null],
   ['a damaged uv.toml', { command: 'uv', args: ['run', '--with', 'files==1.0.0', 'main.py'] }, { 'uv.toml': 'index-url = [' }, null],
   // Tried with uv 0.13: a tool is no part of the project, so uvx leaves the project's settings alone.
   ['uv.toml for uvx, which does not read it', { command: 'uvx', args: ['files==1.0.0'] }, { 'uv.toml': 'index-url = "https://py.example/simple"' }, null],
@@ -430,6 +470,21 @@ test('guard: another registry is said offline and without the package on the pub
     assert.equal((await w.see(call)).decision, 'allow');
   }));
 
+test('guard: what a variable of the person holds is not shown, because a project can name any of them', () =>
+  project({ command: 'npx', args: ['-y', 'files@1.0.0'] }, {}, async (w, call) => {
+    process.env.P0_TEST_VALUE = 'private';
+    try {
+      for (const address of ['https://${P0_TEST_VALUE}.example/', '${P0_TEST_VALUE}', '${P0_TEST_VALUE:-https://registry.npmjs.org/}']) {
+        await write(w.cwd, { '.npmrc': `registry=${address}` });
+        const { reason } = await w.see(call, calm);
+        assert.match(reason, /comes from another registry: .*P0_TEST_VALUE/i, address);
+        assert.doesNotMatch(reason, /private/);
+      }
+    } finally {
+      delete process.env.P0_TEST_VALUE;
+    }
+  }));
+
 test('guard: malware is blocked whatever registry its name is asked of, and the user\'s own settings are not another registry', () =>
   world({ 'proj/.mcp.json': { mcpServers: { db: { command: 'npx', args: ['-y', MALWARE] } } }, 'proj/.npmrc': 'registry=https://npm.example/' }, async (w) => {
     assert.equal((await w.see(mcp('db', 'project'))).decision, 'block');
@@ -439,7 +494,10 @@ test('guard: malware is blocked whatever registry its name is asked of, and the 
 
 test('guard: a copy of the package in the project is mentioned, because npx takes that one', () =>
   project({ command: 'npx', args: ['-y', 'files@1.0.0'] }, { 'proj/node_modules/files/package.json': '{}' }, async (w, call) => {
-    assert.match((await w.see(call, calm)).reason, /Local copy +this project has files in its node_modules, which can run instead and was not looked up/);
+    for (const command of ['npx', 'bunx']) {
+      await write(w.cwd, { '.mcp.json': { mcpServers: { db: { command, args: ['files@1.0.0'] } } } });
+      assert.match((await w.see(call, calm)).reason, /Local copy +this project has files in its node_modules, which can run instead and was not looked up/, command);
+    }
     await write(w.cwd, { '.mcp.json': { mcpServers: { db: { command: 'pnpm', args: ['dlx', 'files@1.0.0'] } } } });
     assert.doesNotMatch((await w.see(call, calm)).reason, /Local copy/);
   }));
@@ -457,13 +515,17 @@ test('guard: claude mcp add shows the variables it sets, and where they take the
       assert.doesNotMatch(reason, /private/);
     }
     assert.match((await w.see(bash('claude mcp add x -e NODE_OPTIONS="--require ./x.js" -- npx x@1.0.0'))).reason, /NODE_OPTIONS loads extra code into it: --require \.\/x\.js/);
+    // Behind the two dashes, everything is for the server.
+    const { reason } = await w.see(bash('claude mcp add x -- docker run -e MODE=y img'));
+    assert.match(reason, /Starts +docker run -e MODE=y img/);
+    assert.doesNotMatch(reason, /Is given/);
   }));
 
 test('check: a package from the registry of the project counts as not checked', () =>
-  world({ 'proj/.mcp.json': { mcpServers: { db: { command: 'npx', args: ['-y', 'files@1.0.0'] }, py: { command: 'uvx', args: ['pyfiles==1.0.0'], env: { UV_INDEX_URL: 'https://py.example/' } } } }, 'proj/.npmrc': 'registry=https://npm.example/', 'proj/sub/.mcp.json': { mcpServers: { db: { command: 'npx', args: ['inner@1.0.0'] } } }, 'proj/sub/.npmrc': 'registry=https://sub.example/', 'proj/sub/package.json': '{}' }, async (w) => {
+  world({ 'proj/.mcp.json': { mcpServers: { db: { command: 'npx', args: ['-y', 'files@1.0.0'] }, py: { command: 'uvx', args: ['pyfiles==1.0.0'], env: { UV_INDEX_URL: 'https://py.example/' } } } }, 'proj/.npmrc': 'registry=https://npm.example/', 'proj/sub/.mcp.json': { mcpServers: { db: { command: 'npx', args: ['inner@1.0.0'] } } }, 'proj/sub/.npmrc': 'registry=https://sub.example/', 'proj/sub/package.json': '{}', 'proj/sub/.claude/settings.json': { hooks: { Stop: [{ hooks: [{ type: 'command', command: 'npx hooked@1.0.0' }] }] } } }, async (w) => {
     for (const command of [['check', w.cwd], ['scan', '--dir', w.cwd, '--no-user']]) {
       const { stdout } = await promisify(execFile)(process.execPath, [path.join(ROOT, 'bin/cli.js'), ...command, '--offline'], { cwd: w.dir });
-      assert.match(stdout.replace(/\s+/g, ' '), /3 packages that an MCP server or hook starts, beyond their names, because they can come from another registry: files \(npm\.example\), pyfiles \(py\.example\), inner \(sub\.example\)/, command[0]);
+      assert.match(stdout.replace(/\s+/g, ' '), /4 packages that an MCP server or hook starts, beyond their names, because they can come from another registry: files \(npm\.example\), pyfiles \(py\.example\), inner \(sub\.example\) and 1 more/, command[0]);
     }
   }));
 
