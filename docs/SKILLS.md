@@ -198,7 +198,7 @@ There is no such switch in your own settings. `disableAllHooks` stops mods, but 
 | `UserPromptExpansion` | Skills and commands you type yourself |
 | `PreSkillShellCommand` | Commands inside a skill that run while it loads |
 | `PostToolUse`, `PostToolUseFailure` | Record what you said yes to, also when it then failed. After a call to an MCP server, its package is looked up again, at most once a day. Nothing waits for that |
-| `SessionStart` | Lists plugins, mods and MCP servers you have not approved, and known malware that is set up to start, approved or not |
+| `SessionStart` | Lists plugins, mods and MCP servers you have not approved, and known malware that a hook or server starts, approved or not. What stands behind `npm run` or in a script is looked at when the plugin is used |
 
 After you update patient-zero, run `install-guard` again. That adds events a newer version needs.
 

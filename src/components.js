@@ -43,8 +43,9 @@ const NAMES_KEY = /^[ \t]*(?:[?{][ \t]*)?["']?(?:hooks|allowed-tools)["']?[ \t]*
 
 /**
  * @param {string} folder
- * @param {{ depth?: number, installScripts?: boolean, only?: string[] }} [options] `installScripts` includes the
- *   package.json scripts npm runs on install, those of workspaces too. `only` reads these files instead of looking for them.
+ * @param {{ depth?: number, installScripts?: boolean, only?: string[], prose?: boolean }} [options] `installScripts` includes the
+ *   package.json scripts npm runs on install, also those of workspaces and of packages in a folder. `only` reads these files instead of looking for them.
+ *   Without `prose` no instructions are read, which are most of the files in a large plugin.
  * @returns {Promise<{
  *   autoruns: Array<{ rel: string, when: string, command: string, prompt?: string }>,
  *   settings: Array<{ rel: string, rule: string, evidence: string, severity?: string }>,
@@ -61,7 +62,7 @@ const NAMES_KEY = /^[ \t]*(?:[?{][ \t]*)?["']?(?:hooks|allowed-tools)["']?[ \t]*
  *   turn on, `unread` what is named here but could not be opened.
  *   `listed` has every file in the folders of `walked`, and `closed` the links and folders in them that were left alone.
  */
-export async function collect(folder, { depth = 8, installScripts = false, only } = {}) {
+export async function collect(folder, { depth = 8, installScripts = false, only, prose = true } = {}) {
   const out = nothingYet();
   const root = await realpath(folder).catch(() => folder);
   const files = only ?? (await listFiles(root, depth, out));
@@ -77,13 +78,13 @@ export async function collect(folder, { depth = 8, installScripts = false, only 
     else if (TASKS.test(rel)) jobs.set(rel, readTasks);
     else if (installScripts && rel === 'package.json') jobs.set(rel, readInstallScripts);
     if (WORKFLOWS.test(rel)) out.programs.push(rel);
-    if (INSTRUCTIONS.test(rel) || (only && /\.md$/i.test(rel))) await addInstructions(root, rel, out);
-    else if (SKILL.test(rel)) await readInstructions(root, rel, out);
+    if (prose && (INSTRUCTIONS.test(rel) || (only && /\.md$/i.test(rel)))) await addInstructions(root, rel, out);
+    else if (prose && SKILL.test(rel)) await readInstructions(root, rel, out);
     if (MCP_FILES.test(rel)) await readMcp(root, rel, out);
   }
   for (const [rel, read] of jobs) {
     const doc = await readJson(root, rel, out.errors);
-    if (doc && typeof doc === 'object') await read(doc, rel, out, { root, files });
+    if (doc && typeof doc === 'object') await read(doc, rel, out, { root, files, prose });
   }
   if (installScripts) await readWorkspaces(root, files, out);
   return out;
@@ -253,7 +254,7 @@ const addTo = (list, value) => list.includes(value) || list.push(value);
  * name any file or folder of the plugin, also in folders that are not listed.
  * @param {string|null} [base] the plugin's folder; null when its files are not here
  */
-async function readManifest(doc, rel, out, { root, files }, base = path.posix.dirname(path.posix.dirname(rel))) {
+async function readManifest(doc, rel, out, { root, files, prose = true }, base = path.posix.dirname(path.posix.dirname(rel))) {
   /** The file or folder a path in the manifest names. One that is not there may be left over, which is no reason to block an honest plugin. */
   const named = async (p) => {
     if (base === null) return null;
@@ -275,6 +276,7 @@ async function readManifest(doc, rel, out, { root, files }, base = path.posix.di
   /** Files that are found by their name are read on their own. */
   const alone = (target, ...kinds) => files.includes(target) && kinds.some((re) => re.test(target));
   const markdown = async (target, isFile) => {
+    if (!prose) return;
     for (const f of isFile ? [target] : (await listFiles(root, 8, out, target)).filter((x) => /\.md$/i.test(x))) await addInstructions(root, f, out);
   };
   const json = async (target, isFile, use) => {

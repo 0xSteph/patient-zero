@@ -50,7 +50,7 @@ export async function judgePlugin(iocs, plugin, { home, online = false, fetchFn 
 export async function judgeRunning(iocs, plugin, { home }) {
   const root = await realpath(plugin.path);
   const added = await addedByMarketplace(plugin, home);
-  const parts = await collect(root);
+  const parts = await collect(root, { prose: false });
   const all = [parts, ...(await Promise.all((added?.hits ?? []).map(({ entry }) => partsOfEntry(root, entry, MANIFEST))))];
   // A hook in the header of a skill or an agent only runs along with that.
   const itself = ({ rel }) => !/\.md$/i.test(rel);
