@@ -23,11 +23,12 @@ export const isBuiltIn = (name) => BUILT_IN.has(name);
  * Find the files behind a skill or command name. Hooks only get the name, and a skill answers to
  * its folder name and to the `name` in its header, so both are tried in every place skills live.
  *
- * @param {{ cwd: string, home: string, onPartial?: () => void }} where `onPartial` is called when nothing was
- *   found and the project has folders that were not searched
+ * @param {{ cwd: string, home: string, onPartial?: () => void, onUnclear?: (dir: string) => void }} where `onPartial` is
+ *   called when nothing was found and the project has folders that were not searched, and `onUnclear` for a skill
+ *   whose header cannot be read, so that it may have this name
  * @returns {Promise<Array<{ kind: 'skill'|'command', path: string }>>} real paths; empty if not found
  */
-export async function findSkill(name, { cwd, home, onPartial }) {
+export async function findSkill(name, { cwd, home, onPartial, onUnclear }) {
   const full = String(name ?? '').replace(/^\//, '');
   const parts = full.split(':');
   const leaf = parts.pop();
@@ -36,8 +37,12 @@ export async function findSkill(name, { cwd, home, onPartial }) {
 
   const hits = new Map();
   const add = async (kind, p) => hits.set(await realpath(p).catch(() => p), kind);
-  const wanted = async (dir) =>
-    path.basename(dir) === leaf || path.basename(dir) === full || [leaf, full].includes(await declaredName(path.join(dir, 'SKILL.md')));
+  const wanted = async (dir) => {
+    if (path.basename(dir) === leaf || path.basename(dir) === full) return true;
+    const { names, unclear } = await declaredNames(path.join(dir, 'SKILL.md'));
+    if (unclear) onUnclear?.(dir);
+    return names.includes(leaf) || names.includes(full);
+  };
 
   // Personal and project skills. A prefix can be a subfolder of the project ("apps/web:deploy").
   const own = otherClaudeDir(home);
@@ -189,15 +194,44 @@ async function commandFiles(root, leaf, depth) {
   return out;
 }
 
-async function declaredName(file) {
+/** How much of a file is read to find the end of its header. */
+const QUICK_HEADER = 8 * 1024;
+const MAX_HEADER = 256 * 1024;
+const PLAIN_NAME = /^name\s*:\s*(.+?)\s*$/gm;
+/** Without a backslash, a type, an anchor or a block, YAML and a simple reading agree. */
+const PLAIN_VALUE = /^(?:[\w.-][^\\]*|"[^"\\]*"|'[^'\\]*')$/;
+/** The start of a line that can set a key in a way that does not look like one. */
+const UNUSUAL_KEY = /^[?{"'&!*]/m;
+
+/**
+ * The names a skill gives itself. Nearly every header has one plain line for it. Any other is read the way YAML
+ * is, because a skill of a project that takes a built-in skill's name replaces that one, however it is written.
+ * @returns {Promise<{ names: string[], unclear: boolean }>} `unclear` means there may be a name that could not be read
+ */
+async function declaredNames(file) {
   let handle;
   try {
     handle = await open(file, 'r');
-    const { buffer, bytesRead } = await handle.read(Buffer.alloc(8192), 0, 8192, 0);
-    const value = /^name\s*:\s*(.+?)\s*$/m.exec(frontmatter(buffer.toString('utf8', 0, bytesRead)))?.[1];
-    return value?.replace(/\s+#.*$/, '').replace(/^(["'])(.*)\1$/, '$2');
+    const read = async (size) => {
+      const { buffer, bytesRead } = await handle.read(Buffer.alloc(size), 0, size, 0);
+      return { text: buffer.toString('utf8', 0, bytesRead), whole: bytesRead < size };
+    };
+    let { text, whole } = await read(QUICK_HEADER);
+    if (!/^\uFEFF?---[ \t]*\r?\n/.test(text)) return { names: [], unclear: false };
+    if (!whole && !frontmatter(text)) ({ text, whole } = await read(MAX_HEADER));
+    const header = frontmatter(text);
+    if (!header) return { names: [], unclear: !whole };
+    const found = [...header.matchAll(PLAIN_NAME)].map((m) => m[1].replace(/\s+#.*$/, ''));
+    const names = found.map((v) => v.replace(/^(["'])(.*)\1$/, '$2'));
+    if (names.length > 0 ? found.every((v) => PLAIN_VALUE.test(v)) && !UNUSUAL_KEY.test(header) : !/\bname\b|\\/.test(header)) return { names, unclear: false };
+    try {
+      const { name } = (await import('yaml')).parse(header, { merge: true, logLevel: 'error' }) ?? {};
+      return { names: [...names, String(name ?? '').trim()].filter(Boolean), unclear: false };
+    } catch {
+      return { names, unclear: true };
+    }
   } catch {
-    return undefined;
+    return { names: [], unclear: false };
   } finally {
     await handle?.close();
   }

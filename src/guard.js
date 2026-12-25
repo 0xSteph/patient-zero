@@ -131,10 +131,13 @@ async function injectedCommand(event, ctx) {
 
 async function skillByName(name, ctx, { onDisk = false, builtIn = false } = {}) {
   let partial = false;
-  const targets = await findSkill(name, { ...ctx, onPartial: () => (partial = true) });
+  const unclear = [];
+  const targets = await findSkill(name, { ...ctx, onPartial: () => (partial = true), onUnclear: (dir) => unclear.push(dir) });
   if (targets.length > 0) return combine(await each(targets, (t) => checkInstalled(t, ctx)));
   if (!onDisk && isBuiltIn(name)) {
-    if (!partial || builtIn) return ALLOW;
+    if (builtIn) return ALLOW;
+    if (unclear.length > 0) return unseen(`skill:${name}`, name, `patient-zero: Claude Code has a skill called "${clean(name)}" of its own. But the header of the skill in ${clean(unclear[0], 300)} cannot be read, so that one may have taken the name, and it was not checked.`, ctx);
+    if (!partial) return ALLOW;
     return unseen(`skill:${name}`, name, `patient-zero: Claude Code has a skill called "${clean(name)}" of its own. But this project has more folders than patient-zero looks through, so it may also have one with that name, and that one was not checked.`, ctx);
   }
   return unseen(`skill:${name}`, name, `patient-zero could not find the files of the skill "${clean(name)}". An MCP server may provide it. What it says cannot be seen or checked, and it can change at any time.`, ctx);

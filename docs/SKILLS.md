@@ -234,6 +234,8 @@ Some skills have no files on your machine, such as those served by an MCP server
 
 Without that, a skill in such a folder counts as one whose files can't be found. If it has the name of a skill that is built into Claude Code, such as `verify`, it is taken for that one and let through.
 
+The name in a skill's header counts, in any spelling YAML allows. When a header cannot be read, and somebody uses the name of a built-in skill, you are asked, because that skill may have taken the name.
+
 In the subfolders of a project it looks 12 levels deep and into 5,000 folders at most, and not inside `node_modules` or a Python virtual environment. Skills that git tracks are found anywhere, unless they are in a submodule. When a name is also that of a built-in skill, nothing was found, and neither all folders nor git's list of files could be searched, you are asked. A skill with such a name that git does not track, and that lies beyond these limits, is missed without a question.
 
 **Working on a skill yourself?** Every edit is a change, so you would be asked again and again. `patient-zero trust ./folder` stops that. In a folder you trust, a skill that is too large to read in full is not blocked. Malicious files are still blocked, in `node_modules` too. There is one exception: when the folder you trust is itself both the skill and a git repository, its `node_modules` is not read, as long as git tracks nothing in it. Other skills inside that folder are still read in full, because they can come from anybody.
