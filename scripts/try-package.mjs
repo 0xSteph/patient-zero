@@ -27,13 +27,14 @@ const project = at('my project');
 const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^npm_|^NoDefaultCurrentDirectoryInExePath$|^CLAUDE/i.test(key)));
 // Approvals are kept where the system says the home folder is, whatever HOME says. So the system's answer is replaced too.
 const standIn = at('home-folder.cjs');
-Object.assign(env, { NODE_OPTIONS: `--require "${standIn.replaceAll('\\', '/')}"`, HOME: home, USERPROFILE: home, NO_COLOR: '1', npm_config_audit: 'false', npm_config_fund: 'false', npm_config_update_notifier: 'false' });
+Object.assign(env, { NODE_OPTIONS: `--require "${standIn.replaceAll('\\', '/')}"`, HOME: home, USERPROFILE: home, LOCALAPPDATA: at('home/AppData/Local'), XDG_CACHE_HOME: at('home/.cache'), NO_COLOR: '1', npm_config_audit: 'false', npm_config_fund: 'false', npm_config_update_notifier: 'false' });
 
-/** Every file in the guard's folder in the real home folder, with the time it was changed. */
+/** Every file the tool keeps in the real home folder, what it downloaded included, with the time it was changed. */
 function realState() {
-  const folder = path.join(userInfo().homedir, '.patient-zero');
+  const { homedir } = userInfo();
+  const cache = process.env.LOCALAPPDATA ?? process.env.XDG_CACHE_HOME ?? path.join(homedir, process.platform === 'darwin' ? 'Library/Caches' : '.cache');
   const list = (d) => (existsSync(d) ? readdirSync(d, { withFileTypes: true }) : []).flatMap((e) => (e.isDirectory() ? list(path.join(d, e.name)) : `${path.join(d, e.name)} ${statSync(path.join(d, e.name)).mtimeMs}`));
-  return list(folder).join('\n');
+  return [path.join(homedir, '.patient-zero'), path.join(cache, 'patient-zero')].flatMap(list).join('\n');
 }
 
 function write(files) {
@@ -114,13 +115,15 @@ try {
       const input = JSON.stringify({ hook_event_name: 'PreToolUse', session_id: 's', tool_use_id: 't', cwd: project, tool_name, tool_input });
       // Claude Code starts a hook without a shell when it has a list of arguments.
       if (!hook.args) return run(hook.command, { input });
-      const r = spawnSync(hook.command, hook.args, { cwd: project, env, input, encoding: 'utf8', timeout: 120_000 });
+      // The hook starts Node without NODE_OPTIONS, so without the stand-in: tell the guard where the home folder is.
+      const r = spawnSync(hook.command, [...hook.args, '--home', home], { cwd: project, env, input, encoding: 'utf8', timeout: 120_000 });
       return { code: r.status, output: `${r.stdout}${r.stderr}${r.error ? r.error.message : ''}` };
     };
     const plain = guard('Bash', { command: 'git status' });
     step('the guard says nothing about an ordinary command', plain.code === 0 && plain.output.trim() === '', `exit ${plain.code}\n${plain.output}`);
     const bad = guard('Skill', { skill: 'bad' });
-    step('the guard blocks a skill that steals', bad.code === 2, `exit ${bad.code}\n${bad.output}`);
+    // A guard that cannot start its own code blocks everything, with the same exit code.
+    step('the guard blocks a skill that steals', bad.code === 2 && !/could not check/.test(bad.output), `exit ${bad.code}\n${bad.output}`);
   }
   // Claude must not be able to switch it off, and there is no person here either.
   expect('install-guard --remove needs a person', 'install-guard --remove', 2, () => /patient-zero/.test(readFileSync(settings, 'utf8')));
