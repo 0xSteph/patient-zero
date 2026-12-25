@@ -26,7 +26,7 @@ const GOES_HOME = /(?:^|[\n;&|(])[ \t]{0,9}cd[ \t]{0,9}(?=$|[\n;&|)])/;
 const SETTINGS_ABOVE = /settings|(?<![\w.])\.\.(?![\w.])/i;
 /** `claude -p "/deploy"` */
 const CLAUDE = /\bclaude(?:-code)?(?:@[\w.-]+|\.exe|\.cmd)?["']?[\s;]/i;
-const PRINTS = /\s(?:-[a-z]*p[a-z]*|--print)(?=[\s=]|$)/;
+const PRINTS = /\s(?:-[a-z]*p[a-z]*|--print)(?=[\s=;&|()<>]|$)/;
 const TYPED = /(?:^|["'\s=])\/[a-z]/i;
 
 /** Letters as numbers, as in `$'\x2eclaude'`. That is rare, so there is no need to know what they spell. */
@@ -91,14 +91,17 @@ function isRelevantCommand(command, cwd, moved, home) {
   // In the folder of the settings nothing has to name it, and below it they are one or more folders up.
   if (/[\\/](?:\.claude|claude-?code)[\\/]?$/i.test(cwd) || (/[\\/]\.claude[\\/]/i.test(cwd) && has(SETTINGS_ABOVE))) return true;
   if (moved && (has(mentionOf(moved), inParts(path.basename(moved)), /settings/i) || path.relative(moved, cwd) === '' || (!/^\.\.|^[a-z]:|^\//i.test(path.relative(moved, cwd)) && has(SETTINGS_ABOVE)))) return true;
-  if (has(MOVES) && (HOME_ITSELF.test(cwd) || has(HOME_ITSELF, TO_HERE, GOES_HOME) || leadsHome(texts[1], cwd, home))) return true;
+  if (has(MOVES) && (HOME_ITSELF.test(cwd) || has(HOME_ITSELF, TO_HERE, GOES_HOME) || leadsUp(texts[1], cwd, home))) return true;
   return has(CLAUDE) && has(PRINTS) && has(TYPED);
 }
 
-/** Whether a word of the command, the end of `-o../..` too, is the home folder or a folder above this one. */
-function leadsHome(command, cwd, home) {
-  const words = [cwd, ...command.split(/[\s;&|()<>=*]+|(?<=\s-\w)/)];
-  return words.some((word) => /^(?:\.\.[\\/]*)+$/.test(word) || (home && path.relative(home, path.resolve(cwd, word)) === ''));
+/** Whether a word of the command, the end of `-o../..` too, is the home folder, a folder above this one or, by its full name or as `../name`, this one. */
+function leadsUp(command, cwd, home) {
+  const from = (dir, word) => path.relative(dir, path.resolve(cwd, word));
+  if (home && from(home, cwd) === '') return true;
+  // `cd` to where it is already says nothing, and it is in front of many commands.
+  const words = command.replace(/\bcd[ \t]+([^\s;&|()<>]+)/g, (all, to) => (from(cwd, to) === '' ? '' : all)).split(/[\s;&|()<>=*]+|(?<=\s-\w)/);
+  return words.some((word) => (home && from(home, word) === '') || (/\.\.|^\/|^\\\w|^[a-z]:/i.test(word) && !/^\.\.(?:[\\/]|$)|^[a-z]:|^\//i.test(path.relative(path.resolve(cwd, word), cwd))));
 }
 
 /** The account's real home folder. HOME can be changed by a project's settings; this cannot. */

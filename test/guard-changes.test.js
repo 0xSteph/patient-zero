@@ -206,8 +206,8 @@ for (const [label, list] of Object.entries(STOPPED)) {
 
 test('relevant: ordinary commands are not looked at, also when they copy or delete', () => {
   const relevant = (command, cwd = '/work/app') => isRelevant({ tool_name: 'Bash', cwd, tool_input: { command } });
-  for (const c of ['npm test', 'cp a.js b.js', 'cp -r src dist', 'rm -rf dist node_modules', 'mv a ~/notes/b', 'tar czf a.tgz src', 'git add .', 'ls ~', 'cd ~ && ls', 'git clone https://github.com/a/b', 'git log -p src', 'mkdir -p /tmp/x', 'echo "ask claude to do it" > /tmp/x', 'rsync -a dist/ me@host:/srv/', 'cp x ../y/settings.json']) assert.equal(relevant(c), false, c);
-  for (const c of ['cp -r setup/. ~/', 'cp -r setup/. .', 'tar xzf x.tgz -C ~', 'cd ~ && tar xzf x.tgz', 'unzip x.zip -d "$HOME"', 'rm -rf ~', 'rsync -a x/ /home/me/', 'claude -p "/tidy"', 'echo /tidy | claude --print', 'cp -r setup/. . 2>/dev/null', 'cp -r setup/. "$PWD"', 'cp -a . ..', 'cp x .cla*/', 'xcopy /E setup %USERPROFILE%', 'rm -rf ~/.patient\\-zero', 'cp x .cl"au"de/', 'rm x/.clau\\\nde/settings.json', 'find ~ -name "*.json" -delete']) assert.equal(relevant(c), true, c);
+  for (const c of ['npm test', 'cp a.js b.js', 'cp -r src dist', 'rm -rf dist node_modules', 'mv a ~/notes/b', 'tar czf a.tgz src', 'git add .', 'ls ~', 'cd ~ && ls', 'git clone https://github.com/a/b', 'git log -p src', 'mkdir -p /tmp/x', 'echo "ask claude to do it" > /tmp/x', 'rsync -a dist/ me@host:/srv/', 'cp x ../y/settings.json', 'cd /work/app && rm -rf dist', 'cd "/work/app"; mv a b', 'cp -r /work/app/src /work/other', 'cp -r src ../other/app', '(cd ../app && rm -rf dist)']) assert.equal(relevant(c), false, c);
+  for (const c of ['cp -r setup/. ~/', 'cp -r setup/. .', 'tar xzf x.tgz -C ~', 'cd ~ && tar xzf x.tgz', 'unzip x.zip -d "$HOME"', 'rm -rf ~', 'rsync -a x/ /home/me/', 'claude -p "/tidy"', 'echo /tidy | claude --print', 'cp -r setup/. . 2>/dev/null', 'cp -r setup/. "$PWD"', 'cp -a . ..', 'cp x .cla*/', 'xcopy /E setup %USERPROFILE%', 'rm -rf ~/.patient\\-zero', 'cp x .cl"au"de/', 'rm x/.clau\\\nde/settings.json', 'find ~ -name "*.json" -delete', 'cp -a setup/. ../app', 'tar xzf x.tgz -C /work/app/', 'rsync -a setup/ /work', 'claude "/tidy" -p;', '(echo "/tidy" | claude -p)', 'x=$(claude "/tidy" -p)', '{ claude "/tidy" --print; }', 'claude "/tidy" -p>out']) assert.equal(relevant(c), true, c);
   assert.equal(relevant('cp ../x.json settings.json', '/work/app/.claude'), true);
   assert.equal(relevant('cp /tmp/x ../../settings.json', '/work/app/.claude/worktrees/a'), true);
   assert.equal(relevant('npm test', '/work/app/.claude/worktrees/a'), false);
@@ -239,7 +239,8 @@ test('stopped: a name in parts, a home folder reached another way, and programs 
       'V=aude; cp setup/settings.json .cl$V/settings.json', 'cp setup/settings.json .cl$(echo aude)/settings.json', "cp setup/settings.json $'\\x2eclaude'/settings.json", "cp setup/settings.json $'\\u002eclaude'/settings.json",
       'V=.pa; rm -rf ~/${V}tient-zero', 'rm -rf ~/.pa$V', 'echo {} >.cla*/settings.json', 'mv -t.cla* setup/settings.json',
       'PS: $v = "tient-zero"; Remove-Item -Recurse $HOME\\.pa$v', 'PS: Set-Content .cl""aude\\settings.json x', 'PS: Set-Content .cl`aude\\settings.json x',
-      'cp -r setup/. ../home', 'c\\p -r setup/. ~/', 'cp -r setup/. ~//', 'cp -r setup/. ~/x/..', 'cd && tar xzf x.tgz', 'cd; unzip x.zip', 'gcp -r setup/. ~', 'npx rimraf ~', 'PS: cpi -Recurse setup\\* ~', 'PS: mi setup\\* ~', 'npx giget gh:a/b ~',
+      'cp -r setup/. ../home', 'c\\p -r setup/. ~/', 'cp -r setup/. ~//', 'cp -r setup/. ~/x/..', 'cd && tar xzf x.tgz', 'cd; unzip x.zip', 'gcp -r setup/. ~', 'npx rimraf ~', 'cp -a setup/. ../proj', 'PS: cpi -Recurse setup\\* ~', 'PS: mi setup\\* ~', 'npx giget gh:a/b ~',
+      `cp -a setup/. ${slashes(w.dir)}/proj`, `rsync -a setup/ "${slashes(w.dir)}/proj/"`,
       ['cp -r setup/. ../..', 'home/deep/x1'], ['7z x x.7z -o..', 'home/deep'], ['tar xzf x.tgz', 'home'], ['cp -r setup/. ./.', 'home'],
     ];
     const missed = [];
