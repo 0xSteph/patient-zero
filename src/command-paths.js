@@ -53,7 +53,7 @@ const MAX_NAMED = 100;
 /** Folders and names compared for one command. Only a command written to be slow needs more. */
 const MAX_WORK = 100_000;
 /** What one look at a folder counts for. It takes about a millisecond, and a short command can ask for thousands. */
-const LOOK = 20;
+export const LOOK = 20;
 /** Longer than any path a program could open. */
 const MAX_LENGTH = 4_096;
 

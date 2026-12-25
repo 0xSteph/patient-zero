@@ -3,7 +3,7 @@ import { lstat, readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { stateDir } from './approvals.js';
 import { mentionOf, otherClaudeDir } from './claude-dir.js';
-import { CLAUDE_DIR, couldBe, isShortFor, MAX_SPELLINGS, piecesOf, reader, spellings, WILDCARD, withoutBraces } from './command-paths.js';
+import { CLAUDE_DIR, couldBe, isShortFor, LOOK, MAX_SPELLINGS, piecesOf, reader, spellings, WILDCARD, withoutBraces } from './command-paths.js';
 import { changesInBrackets, changesOf, GETS_FILE, patchedBy, putTogether } from './program-effects.js';
 import { ABSOLUTE, asPath, CHANGES_FOLDER, fillIn, isHarmless, nestedCommands, NOWHERE, onlyLooks, printed, programName, startedBy, variablesIn, walk, writtenBy } from './shell-commands.js';
 import { elsewhere, realPath as real } from './skill-finder.js';
@@ -135,7 +135,13 @@ async function placesIn(command, { cwd, home, own }) {
     if (name) values.get(name)?.add(putTogether([{ text: value, path: value }, ...more])[0]);
   }
   const links = new Map();
-  const realFolder = (dir) => links.get(dir) ?? links.set(dir, real(dir)).get(dir);
+  const realFolder = (dir) => {
+    if (!links.has(dir)) {
+      disk.work(LOOK);
+      links.set(dir, real(dir));
+    }
+    return links.get(dir);
+  };
   const both = async (p) => [...new Set([path.resolve(p), await real(p)])].map(partsOf);
   const [homes, guards] = [await both(home), own ? own.folders.map(partsOf) : await both(stateDir(home))];
   const other = otherClaudeDir(home);

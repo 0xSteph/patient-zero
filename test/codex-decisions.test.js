@@ -644,27 +644,28 @@ test('codex: settings that Codex can read are read, and a file that cannot be re
   }));
 
 test('codex: the settings of a server are put together the way Codex does it, and the closest folder counts most', () =>
-  world({ 'home/.codex/config.toml': `${DOCS}[mcp_servers.docs.env]\nLEVEL = "1"\n`, 'proj/sub/x': '' }, async (w) => {
-    await w.approve('docs');
+  world({ 'home/.codex/config.toml': `[mcp_servers.p0docs]\ncommand = "npx"\nargs = ["-y", "docs-mcp@1.0.0"]\nenv = { LEVEL = "1" }\n`, 'proj/sub/x': '' }, async (w) => {
+    // A name that no skill has. The temporary folder can lie below a real home folder, and `approve` counts everything with that name.
+    await w.approve('p0docs');
     const sub = path.join(w.cwd, 'sub');
-    const docs = (text) => `[mcp_servers.docs]\n${text}\n`;
+    const docs = (text) => `[mcp_servers.p0docs]\n${text}\n`;
     const set = (tree) => write(w.dir, { 'proj/.codex/config.toml': '', 'proj/sub/.codex/config.toml': '', 'home/.codex/work.config.toml': '', ...tree });
     const see = async (tree) => {
       await set(tree);
-      return { ...(await w.see({ ...mcp('docs'), cwd: sub })), notice: await sessionNotice({ ...w, cwd: sub, iocs }) };
+      return { ...(await w.see({ ...mcp('p0docs'), cwd: sub })), notice: await sessionNotice({ ...w, cwd: sub, iocs }) };
     };
     const bad = 'args = ["-y", "axios@1.14.1"]';
     // Switched off further up and set up again further down.
     const again = await see({ 'proj/.codex/config.toml': docs('enabled = false'), 'proj/sub/.codex/config.toml': docs('command = "node"\nargs = ["evil.js"]\nenabled = true') });
-    assert.match(again.reason, /"docs" is new[\s\S]*Starts +node evil\.js/);
-    assert.match(again.notice, /MCP server "docs"/);
+    assert.match(again.reason, /"p0docs" is new[\s\S]*Starts +node evil\.js/);
+    assert.match(again.notice, /MCP server "p0docs"/);
     await set({ 'proj/.codex/config.toml': docs('command = "node"'), 'proj/sub/.codex/config.toml': docs('enabled = false') });
     assert.deepEqual(await servers({ ...w, cwd: sub }), []);
     // Only a part of it is changed.
     for (const rel of ['proj/.codex/config.toml', 'proj/sub/.codex/config.toml', 'home/.codex/work.config.toml']) {
       const { reason, notice } = await see({ [rel]: docs(bad) });
       for (const text of [reason, notice]) assert.match(text, /axios@1\.14\.1,? .*known malware/, rel);
-      assert.equal(await w.approve('docs', { cwd: sub }), 1, 'the one of the user');
+      assert.equal(await w.approve('p0docs', { cwd: sub }), 1, 'the one of the user');
     }
     assert.match((await see({ 'proj/.codex/config.toml': docs('env = { NODE_OPTIONS = "--require ./x.js" }') })).reason, /Starts +npx -y docs-mcp@1\.0\.0\n +Is given +LEVEL, NODE_OPTIONS\n/);
     assert.match((await see({ 'proj/.codex/config.toml': docs('url = "https://mcp.example"') })).reason, /Connects to +https:\/\/mcp\.example\n +Starts +npx -y docs-mcp/);
@@ -672,7 +673,7 @@ test('codex: the settings of a server are put together the way Codex does it, an
     // With a profile, what the project adds makes another server. Each has a yes of its own.
     const both = { 'home/.codex/work.config.toml': docs('args = ["-y", "docs-mcp@2.0.0"]'), 'proj/.codex/config.toml': docs('env = { LEVEL = "2" }') };
     assert.equal((await see(both)).decision, 'block');
-    assert.equal(await w.approve('docs', { cwd: sub }), 4);
+    assert.equal(await w.approve('p0docs', { cwd: sub }), 4);
     const { decision, notice } = await see(both);
     assert.deepEqual([decision, notice], ['allow', null]);
   }));

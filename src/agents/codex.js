@@ -15,7 +15,7 @@ import { lookAgain } from '../later-lookup.js';
 import { commandsOf, ofPlugin, pluginServers, serverStatus } from '../mcp-servers.js';
 import { within } from '../mods.js';
 import { entriesIn } from '../plugin-source.js';
-import { appliesPatch, changesOf, diffedFiles, patchedFiles } from '../program-effects.js';
+import { changesOf, patchedBy, patchedFiles } from '../program-effects.js';
 import { asPath, changesNothing, fileName, nestedCommands, NOWHERE, onlyLooks, SHELL, startedBy, withoutKeywords, withoutWrapper } from '../shell-commands.js';
 import { fromPowerShell, parse } from '../shell-syntax.js';
 import { elsewhere, findSkill, realPath as real, skillDirs } from '../skill-finder.js';
@@ -212,17 +212,8 @@ function onlyPlaces(command) {
   return { ...command, words: [{ text: ':', path: ':', inner: [] }, ...places], input: [] };
 }
 
-/** `find -exec`, `xargs` and `$(which apply_patch)` start one that is not the first word. */
-const PATCHES_TOO = /(?:^|[\\/]|^\$\(which )(?:apply_?patch|g?patch)\)?$/i;
-
-/** Codex runs `apply_patch` out of a shell command itself, so what such a patch names is written to as well. */
-function patchedIn(command) {
-  const all = nestedCommands(command).flatMap((s) => s.commands);
-  if (!all.some((c) => appliesPatch(startedBy(c)) || c.words.slice(1).some((w) => PATCHES_TOO.test(w.text)))) return [];
-  const texts = all.flatMap((c) => [...c.words, ...c.input].map((w) => w.text)).filter((t) => /\*{3}|^(?:---|\+{3}|rename) /m.test(t));
-  const files = new Set(texts.flatMap((t) => [t, t.replace(/\\n|`n/g, '\n')]).flatMap((t) => [...patchedFiles(t), ...diffedFiles(t)]));
-  return files.size === 0 ? [] : [{ words: [], input: [], output: [...files].map((text) => ({ text, path: text, inner: [] })), op: '' }];
-}
+/** What the patches in a line change, each as a command that writes to those files. Codex runs `apply_patch` out of a shell command itself. */
+const patchedIn = (command) => [...patchedBy(nestedCommands(command).flatMap((s) => s.commands)).values()].map((files) => ({ words: [], input: [], output: files.map((text) => ({ text, path: text, inner: [] })), op: '' }));
 
 /** Does this one command leave every file alone? Programs such as `find` and `git log` also have an option that writes one. */
 const isQuiet = (command) => changesNothing(command) && changesOf(command).length === 0;
