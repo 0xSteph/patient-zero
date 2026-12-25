@@ -4,7 +4,7 @@ import { parseJsonc } from './jsonc.js';
 import { modFiles, modulesIn } from './mods.js';
 import { loadsExtraCode } from './patterns.js';
 import { follow, isLink, leaves, leftOut, lookInside, onDisk, within } from './paths.js';
-import { frontmatter } from './text.js';
+import { clean, frontmatter, maskKeys } from './text.js';
 
 /**
  * Finds the parts of a repo, plugin or skill that a coding agent acts on without being asked:
@@ -44,7 +44,7 @@ const NAMES_KEY = /^[ \t]*(?:[?{][ \t]*)?["']?(?:hooks|allowed-tools)["']?[ \t]*
 /**
  * @param {string} folder
  * @param {{ depth?: number, installScripts?: boolean, only?: string[] }} [options] `installScripts` includes the
- *   package.json scripts npm runs on install. `only` reads these files instead of looking for them.
+ *   package.json scripts npm runs on install, those of workspaces too. `only` reads these files instead of looking for them.
  * @returns {Promise<{
  *   autoruns: Array<{ rel: string, when: string, command: string, prompt?: string }>,
  *   settings: Array<{ rel: string, rule: string, evidence: string, severity?: string }>,
@@ -52,15 +52,17 @@ const NAMES_KEY = /^[ \t]*(?:[?{][ \t]*)?["']?(?:hooks|allowed-tools)["']?[ \t]*
  *   mcp: Array<{ rel: string, name: string, command: string, url?: string, server: Object }>,
  *   preapproved: string[], instructions: string[], inline: Array<{ rel: string, text: string }>,
  *   programs: string[], skillFolders: string[], plugins: string[], elsewhere: number,
+ *   marketplaces: Array<{ rel: string, from: string, updates: boolean }>, enabled: Array<{ rel: string, name: string }>,
  *   unread: Array<{ rel: string, why?: string }>, errors: string[],
  *   listed: string[], walked: Set<string>, closed: Set<string>,
  * }>} Paths are relative to root. `inline` is instructions written into a manifest or a hook, `programs` files an agent
  *   runs because of where they are, `plugins` the folders of plugins, `elsewhere` the number of plugins a
- *   marketplace takes from other repositories, `unread` what is named here but could not be opened.
+ *   marketplace takes from other repositories, `marketplaces` those that settings add and `enabled` the plugins they
+ *   turn on, `unread` what is named here but could not be opened.
  *   `listed` has every file in the folders of `walked`, and `closed` the links and folders in them that were left alone.
  */
 export async function collect(folder, { depth = 8, installScripts = false, only } = {}) {
-  const out = { autoruns: [], settings: [], mods: [], mcp: [], preapproved: [], instructions: [], inline: [], programs: [], skillFolders: [], plugins: [], elsewhere: 0, unread: [], errors: [], listed: [], walked: new Set(), closed: new Set() };
+  const out = nothingYet();
   const root = await realpath(folder).catch(() => folder);
   const files = only ?? (await listFiles(root, depth, out));
   out.listed = files;
@@ -83,6 +85,19 @@ export async function collect(folder, { depth = 8, installScripts = false, only 
     const doc = await readJson(root, rel, out.errors);
     if (doc && typeof doc === 'object') await read(doc, rel, out, { root, files });
   }
+  if (installScripts) await readWorkspaces(root, files, out);
+  return out;
+}
+
+const nothingYet = () => ({ autoruns: [], settings: [], mods: [], mcp: [], preapproved: [], instructions: [], inline: [], programs: [], skillFolders: [], plugins: [], elsewhere: 0, marketplaces: [], enabled: [], unread: [], errors: [], listed: [], walked: new Set(), closed: new Set() });
+
+/**
+ * What an entry in a marketplace adds to the plugin in `folder`, read like the plugin's own manifest.
+ * @param {string} rel what to call the entry in the result
+ */
+export async function partsOfEntry(folder, entry, rel) {
+  const out = nothingYet();
+  await readManifest(entry, rel, out, { root: await realpath(folder).catch(() => folder), files: [] }, '.');
   return out;
 }
 
@@ -149,9 +164,20 @@ async function readJson(root, rel, errors) {
 
 // ---------- one reader per file type ----------
 
-function readSettings(doc, rel, out) {
+async function readSettings(doc, rel, out, at) {
   const flag = (rule, evidence) => out.settings.push({ rel, rule, evidence });
   readHooks(doc, rel, out);
+  for (const shops of [doc.extraKnownMarketplaces, doc.additionalMarketplaces]) {
+    for (const [name, shop] of Object.entries(shops && typeof shops === 'object' ? shops : {})) {
+      const source = shop?.source ?? {};
+      const from = [source.repo, source.url, source.package, source.path].find((s) => typeof s === 'string') ?? name;
+      out.marketplaces.push({ rel, from: clean(maskKeys(from), 100), updates: shop?.autoUpdate === true });
+      for (const helper of [source.headersHelper, shop?.headersHelper]) if (typeof helper === 'string') out.autoruns.push({ rel, when: 'when a marketplace is fetched', command: helper });
+      // One can also be written out in the settings themselves.
+      if (Array.isArray(source.plugins)) await readMarketplace(source, rel, out, at);
+    }
+  }
+  for (const [name, on] of Object.entries(doc.enabledPlugins ?? {})) if (on) out.enabled.push({ rel, name: clean(name, 100) });
   if (doc.disableAllHooks === true) flag('hooks-disabled', 'disableAllHooks: true');
   for (const key of ['apiKeyHelper', 'awsAuthRefresh', 'awsCredentialExport', 'gcpAuthRefresh', 'otelHeadersHelper', 'customHeadersHelper']) {
     if (typeof doc[key] === 'string') out.autoruns.push({ rel, when: 'when Claude signs in', command: doc[key] });
@@ -336,6 +362,27 @@ function readTasks(doc, rel, out) {
       const wanted = typeof needed === 'string' ? [needed] : needed && typeof needed === 'object' ? names(needed) : [];
       for (const t of tasks) if (!seen.has(t) && names(t).some((n) => wanted.some((w) => w === n || w === `npm: ${n}`))) seen.add(t), queue.push(t);
     }
+  }
+}
+
+/** Install scripts of the folders that are installed together with the project. */
+async function readWorkspaces(root, files, out) {
+  const lists = [];
+  if (files.includes('package.json')) {
+    const { workspaces } = (await readJson(root, 'package.json', [])) ?? {};
+    lists.push([workspaces?.packages ?? workspaces].flat());
+  }
+  if (files.includes('pnpm-workspace.yaml')) {
+    const { parse } = await import('yaml');
+    const doc = await readText(root, 'pnpm-workspace.yaml').then(parse).catch((err) => void out.errors.push(`could not read pnpm-workspace.yaml: ${err.message}`));
+    lists.push([doc?.packages].flat());
+  }
+  if (!lists.flat().some((p) => typeof p === 'string')) return;
+  const { workspaceManifests } = await import('./workspaces.js');
+  // Each package manager reads one of the two, and nobody knows which one will be used.
+  for (const rel of new Set(lists.flatMap((patterns) => workspaceManifests(files, patterns)))) {
+    const doc = await readJson(root, rel, out.errors);
+    if (doc && typeof doc === 'object') readInstallScripts(doc, rel, out);
   }
 }
 

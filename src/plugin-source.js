@@ -145,12 +145,15 @@ export async function asLoaded({ dir, revision, cleanup }, { entry, root }) {
 
 /**
  * What the marketplace adds to a plugin that is already installed, or null.
+ * @param {{ path: string, ids?: string[] }} plugin as from installedPlugins
  * @returns {Promise<{ hits: Array, print: string } | null>} `print` changes when any of it does
  */
-export async function addedByMarketplace(dir, home) {
+export async function addedByMarketplace({ path: dir, ids = [] }, home) {
   const [kind, marketplace, plugin] = path.relative(await realPath(path.join(home, '.claude/plugins')), await realPath(dir)).split(path.sep);
-  if (kind !== 'cache' || !plugin) return null;
-  const hits = (await pluginEntries(`${plugin}@${marketplace}`, home)).filter(({ entry }) => STARTS.some((key) => entry[key] !== undefined));
+  // The place in the cache says it as well. One from a folder on this machine is only in the record of what is installed.
+  const names = new Set([...(kind === 'cache' && plugin ? [`${plugin}@${marketplace}`] : []), ...ids]);
+  const hits = [];
+  for (const id of names) hits.push(...(await pluginEntries(id, home)).filter(({ entry }) => STARTS.some((key) => entry[key] !== undefined)));
   if (hits.length === 0) return null;
   const added = hits.map(({ entry }) => STARTS.map((key) => entry[key] ?? null));
   return { hits, print: createHash('sha256').update(JSON.stringify(added)).digest('hex') };

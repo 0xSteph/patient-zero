@@ -40,7 +40,8 @@ export function renderTerminal(args) {
   // 1. Destructive-failsafe banner FIRST if any finding is in a destructive-failsafe family.
   const failsafeFindings = findings.filter((f) => {
     const fam = iocs.attack_families?.[f.indicator.attack_family];
-    return fam?.destructive_failsafe === true;
+    // Low is for an example in a test, which nobody installed.
+    return fam?.destructive_failsafe === true && f.indicator.severity !== 'low';
   });
   if (failsafeFindings.length > 0) {
     const families = new Set(failsafeFindings.map((f) => iocs.attack_families[f.indicator.attack_family].display_name));

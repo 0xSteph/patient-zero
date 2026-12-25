@@ -27,7 +27,7 @@ npx patient-zero@latest check owner/repo
 npx patient-zero@latest check https://some-site.example
 ```
 
-It reads what Claude Code would act on: skills, rules, hooks, plugins, mods, MCP servers, commands, agents and project settings, and the scripts those start or tell Claude to run. Then it tells you what the thing can do:
+It reads what Claude Code would act on: skills, rules, hooks, plugins, mods, MCP servers, commands, agents and project settings, and the scripts those start or tell Claude to run. It also looks up the packages in its lockfiles. Then it tells you what the thing can do:
 
 ```text
 ⚠️   No known threats found, but read the warnings below. 1 file could not be read.
@@ -71,7 +71,7 @@ Before Claude Code loads a skill, runs one, installs one or calls an MCP server'
 | **Approved and unchanged** | Nothing happens |
 | **Has no files to check**, such as a skill from an MCP server | You are asked once per session |
 
-For an MCP server, "changed" covers how it starts, its environment settings, and the script it runs. If it comes from npm or PyPI, that package is looked up in the malware lists too.
+For an MCP server, "changed" covers how it starts, its environment settings, and the script it runs. If it comes from npm or PyPI, that package is looked up in the malware lists too, and again once a day while you use it.
 
 If you type a new skill's command yourself, it is stopped once with the summary. Send it again in the same session to approve it.
 
@@ -83,7 +83,7 @@ patient-zero trust github:<owner>   # stop asking about a publisher
 patient-zero trust ./my-skills      # stop asking about a folder where you write skills
 ```
 
-Skills from your own claude.ai account and from Anthropic are trusted from the start. Trusted things are still checked for threats.
+Skills from your own claude.ai account and from Anthropic are trusted from the start. Trusted things are still checked for threats. For an MCP server that means how it starts and the package it comes from, not a script behind it.
 
 **Mods get a warning of their own.** A plugin, or a skill folder that is also a plugin, can bring a [mod](docs/SKILLS.md#mods): code that runs inside Claude Code itself. A mod can approve actions for you and switch this guard off. So it is never approved automatically, not even from someone you trust, and any change to its files asks again.
 
@@ -162,7 +162,7 @@ A lockfile entry is judged by the address it downloads from, not by the name it 
 
 ### What leaves your machine
 
-Package names and versions from your lockfiles go to `api.osv.dev`. If you have private package names you don't want to send, use `--offline`: only named attacks are checked then. The threat list is downloaded from this repo. When you check something from GitHub, or the guard sees one being installed, GitHub is asked how old the repository and its account are. If `GITHUB_TOKEN` is set, it is used for that question. For an MCP server or hook that runs an npm or PyPI package, the package's name goes to OSV.dev and to that registry. `install` asks your package manager to work out the packages, which contacts the registries in your settings. Nothing else is sent.
+Package names and versions from your lockfiles, and from those of a project you `check`, go to `api.osv.dev`. If you have private package names you don't want to send, use `--offline`: only named attacks are checked then. The threat list is downloaded from this repo. When you check something from GitHub, or the guard sees one being installed, GitHub is asked how old the repository and its account are. If `GITHUB_TOKEN` is set, it is used for that question. For an MCP server or hook that runs an npm or PyPI package, the package's name goes to OSV.dev and to that registry. With the guard, that happens again once a day for the MCP servers you use. `install` asks your package manager to work out the packages, which contacts the registries in your settings. Nothing else is sent.
 
 With `--ai`, the contents of the files being checked go to Anthropic through your own Claude Code login, and count towards your plan. Files that usually hold secrets, such as `.env`, `secrets.json` and private keys, are left out, going by their names. From settings and MCP files only the commands are sent, with anything that looks like a key masked. With `--ai-command`, they go to the program you name instead. If you turned this on for the guard, it happens whenever you are asked about something new or changed.
 

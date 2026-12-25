@@ -11,6 +11,7 @@ const TYPED_WINDOW_MS = 10 * 60_000;
 const ASKED_WINDOW_MS = 24 * 60 * 60_000;
 const OPINION_WINDOW_MS = 24 * 60 * 60_000;
 const UNSEEN_WINDOW_MS = 24 * 60 * 60_000;
+const LOOKUP_KEPT_MS = 30 * 24 * 60 * 60_000;
 // Claude Code installs these itself, from Anthropic and from the user's own claude.ai account.
 const DEFAULT_TRUSTED = ['anthropics', 'claude.ai'];
 /** Files a skill or the system writes. They are never a change to the skill. */
@@ -164,6 +165,20 @@ export async function rememberOpinions(home, fresh) {
   for (const key of Object.keys(doc)) if (!(at - doc[key]?.at < OPINION_WINDOW_MS)) delete doc[key];
   for (const [key, concerns] of Object.entries(fresh)) doc[key] = { at, concerns };
   await writeState(opinionsFile(home), doc);
+}
+
+// ---------- answers about packages ----------
+
+const lookupsFile = (home) => path.join(stateDir(home), 'lookups.json');
+
+/** What OSV.dev said about the packages of servers that are in use, with the time as `at`. */
+export const recallLookups = (home) => readState(lookupsFile(home));
+
+export async function rememberLookup(home, key, answer) {
+  const doc = await recallLookups(home);
+  const at = Date.now();
+  for (const old of Object.keys(doc)) if (!(at - doc[old]?.at < LOOKUP_KEPT_MS)) delete doc[old];
+  await writeState(lookupsFile(home), { ...doc, [key]: { at, ...answer } });
 }
 
 // ---------- files ----------

@@ -14,7 +14,7 @@ import { printable, renderTerminal, renderJson } from '../src/reporter.js';
 import { renderMarkdown } from '../src/markdown-reporter.js';
 import { renderSarif } from '../src/sarif-reporter.js';
 import { scan as scanLockfiles } from '../src/scanners/lockfiles.js';
-import { scan as scanMcp, serverMatcher } from '../src/scanners/mcp.js';
+import { scan as scanMcp } from '../src/scanners/mcp.js';
 import { scan as scanLocalFiles } from '../src/scanners/local-files.js';
 import { scan as scanProcesses } from '../src/scanners/processes.js';
 import { scan as scanGithub } from '../src/scanners/github.js';
@@ -26,7 +26,7 @@ import { approve, approveExisting, needPerson, revoke, setTrust } from '../src/a
 import { describe } from '../src/capabilities.js';
 import { installGuard, MIN_CLAUDE_CODE, removeGuard } from '../src/guard-installer.js';
 import { realHome, runGuard } from '../src/guard-run.js';
-import { checkLaunches } from '../src/mcp-servers.js';
+import { checkStarted, judgeFolder } from '../src/judge.js';
 import { execProgram } from '../src/programs.js';
 import { checkTree } from '../src/repo-check.js';
 import { fetchSource, parseSource } from '../src/skill-source.js';
@@ -338,6 +338,9 @@ function withFamilyRemediation(finding, iocs) {
 
 // ---------- check ----------
 
+/** Lockfiles in here are examples for a test. The install of the project does not read them. */
+const TEST_FOLDERS = /(?:^|[\\/])(?:tests?|specs?|__tests__|testdata|(?:__)?fixtures?(?:__)?)[\\/]/i;
+
 async function runCheck(source, opts) {
   let fetched;
   let code = EXIT_ERROR;
@@ -349,18 +352,17 @@ async function runCheck(source, opts) {
       opts.offline || parsed.type === 'local' ? null : sourceAge(parsed),
       fetchSource(source).then((f) => (fetched = f)),
     ]);
-    const result = await checkTree(iocs, fetched.dir, { strict: true, installScripts: true });
-    if (result.scanned.skills_found + result.scanned.agent_parts_found === 0) throw new Error(`found nothing in ${source} that an AI agent would read or run`);
-    const started = await checkStarted([result], iocs, { online: !opts.offline, relative: true });
-    result.errors.push(...started.errors);
+    const [result, locks] = await Promise.all([
+      judgeFolder(iocs, fetched.dir, { strict: true, installScripts: true, online: !opts.offline }),
+      scanLockfiles(iocs, { root: fetched.dir, depth: 12, osv: !opts.offline, aside: TEST_FOLDERS }),
+    ]);
+    if (result.scanned.skills_found + result.scanned.agent_parts_found + locks.scanned.lockfiles_found === 0) throw new Error(`found nothing in ${source} that an AI agent would read or run, and no lockfile`);
+    result.errors.push(...result.doubts, ...locks.errors.map((e) => e.replaceAll(path.resolve(fetched.dir) + path.sep, '')));
     const ai = await secondOpinion(result.texts, opts);
     // Report paths inside the source, not the temporary download folder.
-    const findings = [
-      ...result.findings.map((f) => ({ ...f, artifact: { ...f.artifact, path: path.relative(result.root, f.artifact.path) || f.artifact.file } })),
-      ...started.findings,
-      ...(ai?.findings ?? []),
-    ];
-    const report = { iocs, findings, scanned: result.scanned, errors: result.errors, notChecked: started.notChecked, capabilities: result.capabilities, sourceAge: age, ai, skipped: [], durationMs: Date.now() - start, iocSource, iocAgeMs };
+    const inside = ({ path: full, config, ...artifact }) => ({ ...artifact, ...(config ? { config: path.relative(result.root, config) } : { path: path.relative(result.root, full) || artifact.file }) });
+    const findings = [...result.findings.map((f) => ({ ...f, artifact: inside(f.artifact) })), ...locks.findings.map((f) => withFamilyRemediation(f, iocs)), ...(ai?.findings ?? [])];
+    const report = { iocs, findings, scanned: { ...result.scanned, ...locks.scanned }, errors: result.errors, notChecked: [...result.notChecked, ...locks.notChecked], capabilities: result.capabilities, sourceAge: age, ai, skipped: [], durationMs: Date.now() - start, iocSource, iocAgeMs };
     if (opts.json) {
       process.stdout.write(renderJson(report) + '\n');
     } else {
@@ -375,26 +377,6 @@ async function runCheck(source, opts) {
     await fetched?.cleanup();
   }
   process.exitCode = code;
-}
-
-/**
- * What MCP servers and hooks would download and start, and the rules for MCP servers.
- * @param {Array} trees results of checkTree
- * @param {{ online: boolean, servers?: Array, relative?: boolean }} options `servers` come from settings outside
- *   the trees; `relative` names files by their place in the tree, for one that is only a temporary download
- */
-async function checkStarted(trees, iocs, { online, servers = [], relative = false }) {
-  const match = serverMatcher(iocs);
-  const where = (tree, rel) => ({ path: relative ? rel : path.join(tree.root, rel), file: rel });
-  const launches = trees.flatMap((tree) => [
-    ...tree.mcp.map(({ rel, name, server }) => ({ ...where(tree, rel), what: `The MCP server "${clean(name)}"`, words: [server.command, ...server.args] })),
-    ...tree.autoruns.map(({ rel, when, command }) => ({ ...where(tree, rel), what: `A command that runs ${when}`, line: command })),
-  ]);
-  const known = new Set(launches.map((l) => l.path));
-  for (const { config, server } of servers) if (!known.has(config)) launches.push({ path: config, file: config, what: `The MCP server "${clean(server.name)}"`, words: [server.command, ...server.args] });
-  const result = await checkLaunches(launches, iocs, { online });
-  result.findings.push(...trees.flatMap((tree) => tree.mcp.flatMap(({ rel, server }) => match(server, where(tree, rel).path))));
-  return result;
 }
 
 /** Only when asked for: it sends file contents to a model. */

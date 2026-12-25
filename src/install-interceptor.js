@@ -1,7 +1,8 @@
 import { spawn } from 'node:child_process';
+import path from 'node:path';
 import { createPackageMatcher } from './package-match.js';
 import { osvFindings } from './osv.js';
-import { checkTree } from './repo-check.js';
+import { judgeFolder } from './judge.js';
 import { fetchSource } from './skill-source.js';
 import { githubRepo } from './source-age.js';
 import { detectPackageManager, packageManagerCommand, resolveInstallTree } from './scanners/install-tree.js';
@@ -44,21 +45,25 @@ export function outsideRegistry(pkgs) {
 }
 
 /** Read repositories before a package manager runs anything from them. */
-async function checkRepositories(sources, iocs, cwd, fetchSourceFn) {
+async function checkRepositories(sources, iocs, cwd, fetchSourceFn, { osv, fetchFn }) {
   const findings = [];
   const checked = [];
+  const notChecked = [];
   for (const source of sources) {
     const fetched = await fetchSourceFn(source, { cwd });
     try {
-      const result = await checkTree(iocs, fetched.dir, { installScripts: true });
-      if (result.errors.length > 0) throw new Error(result.errors[0]);
-      for (const f of result.findings) findings.push({ indicator: f.indicator, artifact: { name: source, version: f.artifact.file, source: 'repository' } });
+      // Nothing in it was put there by npm yet, so code in its node_modules counts like the rest.
+      const result = await judgeFolder(iocs, fetched.dir, { installScripts: true, shipped: true, online: Boolean(osv), fetchFn });
+      const [open] = [...result.errors, ...result.doubts];
+      if (open) throw new Error(open);
+      for (const f of result.findings) findings.push({ indicator: f.indicator, artifact: { name: source, version: f.artifact.file ?? path.basename(f.artifact.config), source: 'repository' } });
+      notChecked.push(...result.notChecked);
       checked.push({ source, revision: fetched.revision, capabilities: result.capabilities });
     } finally {
       await fetched.cleanup();
     }
   }
-  return { findings, checked };
+  return { findings, checked, notChecked };
 }
 
 const installArtifact = (entry) => ({ name: entry.name, version: entry.version, source: 'install-tree' });
@@ -104,9 +109,9 @@ export async function runInterceptor(args) {
   const { git, other } = outsideRegistry(args.pkgs);
   const stop = (error, resolvedCount = 0) => ({ pm, resolvedCount, findings: [], notChecked: [], passedThrough: false, exitCode: 2, error });
   if (other.length > 0) return stop(`${other[0]} is not from the npm registry or a GitHub repository, so it cannot be checked. Nothing was installed.`);
-  let repositories = { findings: [], checked: [] };
+  let repositories = { findings: [], checked: [], notChecked: [] };
   try {
-    repositories = await checkRepositories(git, args.iocs, cwd, args.fetchSourceFn ?? fetchSource);
+    repositories = await checkRepositories(git, args.iocs, cwd, args.fetchSourceFn ?? fetchSource, args);
   } catch (err) {
     return stop(`could not check the repository: ${err.message}. Nothing was installed.`);
   }
@@ -134,6 +139,7 @@ export async function runInterceptor(args) {
   if (unknown && findings.length === 0) return stop(whyUnknown(unknown), resolved.length);
 
   const notChecked = [
+    ...repositories.notChecked,
     ...describeSources(resolved.filter((entry) => entry.known === 'installed')).map((line) => `${line}. Already installed in this project`),
     ...describeSources(resolved.filter((entry) => entry.known === 'registry')),
   ];

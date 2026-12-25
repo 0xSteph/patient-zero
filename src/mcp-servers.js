@@ -2,12 +2,13 @@ import { createHash } from 'node:crypto';
 import { readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { keyFor } from './approvals.js';
-import { collect } from './components.js';
+import { collect, partsOfEntry } from './components.js';
 import { parseJsonc } from './jsonc.js';
 import { launchedPackages, packagesOf } from './launchers.js';
 import { within } from './mods.js';
 import { loadsExtraCode } from './patterns.js';
 import { installedPlugins } from './plugin-finder.js';
+import { addedByMarketplace, MANIFEST } from './plugin-source.js';
 import { realPath } from './skill-finder.js';
 import { clean } from './text.js';
 
@@ -49,14 +50,21 @@ export async function serversOnDisk({ home, cwd, plugins }) {
     add(await read(file), file, 'project', dir, dir);
     if (dir === path.dirname(dir)) break;
   }
-  for (const plugin of plugins ?? (await installedPlugins(home, { cwd }))) out.push(...(await pluginServers(plugin)));
+  for (const plugin of plugins ?? (await installedPlugins(home, { cwd }))) out.push(...(await pluginServers(plugin, home)));
   return out;
 }
 
-/** The servers a plugin brings along. */
-export async function pluginServers(plugin) {
-  const { mcp } = await collect(plugin.path, { depth: 2 });
-  return mcp.map(({ server, rel }) => ({ ...server, name: String(server.name), file: path.join(plugin.path, rel), source: 'plugin', place: plugin.path, plugin: plugin.name, bases: [plugin.path] }));
+/** The servers a plugin brings along, also those that only its marketplace names. */
+export async function pluginServers(plugin, home) {
+  const found = (await collect(plugin.path, { depth: 2 })).mcp.map((m) => ({ ...m, place: plugin.path }));
+  for (const { entry } of (await addedByMarketplace(plugin, home))?.hits ?? []) {
+    for (const m of (await partsOfEntry(plugin.path, { mcpServers: entry.mcpServers }, MANIFEST)).mcp) {
+      const same = found.find((f) => f.name === m.name);
+      // One with the same name that starts something else needs an answer of its own, or neither would ever be settled.
+      if (!same || launchLine(same.server) !== launchLine(m.server) || same.url !== m.url) found.push({ ...m, place: same ? path.join(plugin.path, '(marketplace)') : plugin.path });
+    }
+  }
+  return found.map(({ server, rel, place }) => ({ ...server, name: String(server.name), file: path.join(plugin.path, rel), source: 'plugin', place, plugin: plugin.name, ids: plugin.ids, bases: [plugin.path] }));
 }
 
 /** What Claude Code calls a server. */
@@ -170,14 +178,15 @@ const labelOf = (pkg) => `${pkg.ecosystem === 'npm' ? 'npm' : 'PyPI'} package ${
 /**
  * Is that package known malware? Online, asks the registry for the newest version when none is pinned.
  * Offline, only the bundled list is used.
- * @returns {Promise<{ malicious: boolean, line: string } | null>} null when there is no package
+ * @returns {Promise<{ malicious: boolean, line: string, failed?: boolean } | null>} null when there is no package.
+ *   `failed` means that somebody should have been asked about it and did not answer
  */
 export async function checkServerPackage(words, iocs, { online = true, fetchFn = fetch } = {}) {
   const all = packagesOf({ words });
-  const { malicious, lines } = await lookUpPackages(all.filter(isNamed), iocs, { online, fetchFn });
+  const { malicious, lines, errors } = await lookUpPackages(all.filter(isNamed), iocs, { online, fetchFn });
   for (const pkg of all) if (pkg.unclear) lines.push(`Package      it downloads something, but the command does not say what: ${clean(pkg.name, 80)}`);
   if (malicious.length > 0) return { malicious: true, line: `the ${malicious[0].label} is known malware` };
-  return lines.length > 0 ? { malicious: false, line: lines.join('\n  ') } : null;
+  return lines.length > 0 ? { malicious: false, line: lines.join('\n  '), failed: errors.length > 0 } : null;
 }
 
 /**
@@ -234,6 +243,8 @@ export async function checkLaunches(launches, iocs, { online = true, fetchFn = f
 
 /** `open` are packages whose version is not known, `missing` those the public registry does not have. */
 async function lookUpPackages(packages, iocs, { online = true, fetchFn }) {
+  // Most of what starts by itself downloads nothing, and the lists take a moment to load.
+  if (packages.length === 0) return { malicious: [], errors: [], missing: [], open: [], lines: [] };
   const [{ createPackageMatcher }, { lookupMalicious, osvIndicator, osvKey }] = await Promise.all([import('./package-match.js'), import('./osv.js')]);
   const match = createPackageMatcher(iocs);
   const [malicious, errors, missing, open, exact] = [[], [], [], [], []];

@@ -56,13 +56,16 @@ export async function findSkill(name, { cwd, home, onPartial }) {
   // Plugins. `marketplaces` is a catalogue, so it only counts when no installed copy exists.
   if (prefix) {
     const root = path.join(home, '.claude/plugins');
-    const inPlugin = (p) => path.relative(root, p).split(path.sep).includes(prefix);
+    const { runInPlace } = await import('./plugin-finder.js');
+    const inPlace = await runInPlace(prefix, home);
+    const inPlugin = (p) => inPlace.some(({ dir }) => within(dir, p)) || (path.relative(root, p).split(path.sep).includes(prefix) && !inPlace.some(({ copies }) => within(copies, p)));
     const collect = async (dirs) => {
       for (const top of dirs) {
         for (const dir of await skillDirs(top, 8)) if (inPlugin(dir) && (await wanted(dir))) await add('skill', dir);
         for (const file of await commandFiles(top, leaf, 8)) if (inPlugin(file)) await add('command', file);
       }
     };
+    await collect(inPlace.map(({ dir }) => dir));
     const tops = (await readdir(root, { withFileTypes: true }).catch(() => [])).filter((e) => !e.isFile()).map((e) => path.join(root, e.name));
     await collect(tops.filter((t) => path.basename(t) !== 'marketplaces'));
     if (hits.size === 0) await collect([path.join(root, 'marketplaces')]);
