@@ -155,7 +155,7 @@ test('stopped: a link or a copy that takes the place of the whole folder', async
     'cp -rt ~/.claude ~/new/claude/settings.json': [ask, ask, ask],
     'cp -r ~/new/empty ~/.claude': [allow, allow, allow],
     'PS: New-Item -ItemType SymbolicLink -Path $HOME\\.claude -Target $HOME\\new\\claude -Force': [ask, ask, ask],
-    'cmd /c mklink /J %USERPROFILE%\\.claude %USERPROFILE%\\new\\claude': [ask, ask, ask],
+    'cmd /c "mklink /J %USERPROFILE%\\.claude %USERPROFILE%\\new\\claude"': [ask, ask, ask],
   };
   const tree = { 'home/new/claude/settings.json': HOOKS_OFF, 'home/new/empty/x': '', 'home/old/settings.json': {} };
   for (const [n, there] of ['nothing', 'a folder', 'a link'].entries()) {
