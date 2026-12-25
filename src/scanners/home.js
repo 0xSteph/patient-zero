@@ -8,6 +8,7 @@ import { followImports, IN_PACKAGES, startedFiles } from '../follow.js';
 import { parseJsonc } from '../jsonc.js';
 import { KEY_FILES } from '../patterns.js';
 import { loadedPlugin } from '../judge.js';
+import { fromHome } from '../owner.js';
 import { locate, relativeTo, within } from '../paths.js';
 import { installedPlugins } from '../plugin-finder.js';
 import { checkTree, flagInto, judgeCommands, judgeStarted, lostWhy, scanText } from '../repo-check.js';
@@ -132,7 +133,8 @@ async function ownCommands(iocs, root, settings, folders, personal) {
   const hooks = found.autoruns.filter((a) => settings.includes(a.rel)).length;
   if (servers && typeof servers === 'object') await addServers(servers, personal, found);
 
-  const { started, ...scripts } = await ownScripts(iocs, root, found, GUARD);
+  const [autoruns, mcp] = await Promise.all([found.autoruns, found.mcp].map((list) => fromHome(list, root, root)));
+  const { started, ...scripts } = await ownScripts(iocs, root, { ...found, autoruns, mcp }, GUARD);
   const elsewhere = [];
   const notChecked = [];
   for (const name of started.lost) {

@@ -66,7 +66,7 @@ export async function localCode({ command, args, headersHelper, env, cwd, bases,
     const bytes = size > MAX_SCRIPT_BYTES ? null : await readFile(file).catch(() => null);
     found.set(`the file ${name}`, bytes ? createHash('sha256').update(bytes).digest('hex') : `size ${size}`);
   };
-  const valueOf = { CLAUDE_PLUGIN_ROOT: bases[0], CLAUDE_PROJECT_DIR: bases[0], HOME: home, USERPROFILE: home };
+  const valueOf = { CLAUDE_PLUGIN_ROOT: bases[0], CLAUDE_PROJECT_DIR: bases[0], HOME: home, USERPROFILE: home, CLAUDE_CONFIG_DIR: claudeDir(home) };
   /** With the folders that variables stand for. Any other variable counts when it is set or has a default. */
   const expand = (w) =>
     w

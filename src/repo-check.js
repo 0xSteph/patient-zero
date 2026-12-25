@@ -5,7 +5,7 @@ import { addCommand, addFile, DOWNLOAD_AND_RUN, emptyCapabilities } from './capa
 import { collect, holdsKeys } from './components.js';
 import { followImports, IN_PACKAGES, placesOf, pluginOf, startedFiles } from './follow.js';
 import { writtenByClaude } from './mods.js';
-import { copiesIn, ownerOf, pluginAround } from './owner.js';
+import { copiesIn, fromHome, ownerOf, pluginAround } from './owner.js';
 import { CODE_NAME, describeAll, relativeTo, submodulesOf, within } from './paths.js';
 import { checkContents, compile, scan, scanFiles } from './scanners/skills.js';
 import { clean, frontmatter, maskKeys } from './text.js';
@@ -203,8 +203,11 @@ async function readFrom(owner, iocs, root, { parts, texts, files, capabilities, 
     });
     return owner.plugin ? text : text.replace(OWN_PLUGIN, ' ');
   };
-  const commands = { autoruns: parts.autoruns.map((a) => ({ ...a, command: own(a.command) })), mcp: parts.mcp.map((m) => ({ ...m, command: own(m.command) })) };
-  const started = await startedFiles(owner.root, commands, { personal: owner.personal, places: owner.places });
+  const [autoruns, mcp] = await Promise.all([parts.autoruns, parts.mcp].map((list) => {
+    const named = list.map((c) => ({ ...c, command: own(c.command) }));
+    return owner.personal ? fromHome(named, owner.root) : named;
+  }));
+  const started = await startedFiles(owner.root, { autoruns, mcp }, { personal: owner.personal, places: owner.places });
   for (const [name, rel] of leaving) if (started.met.has(rel)) started.met.add(name);
   const isCopy = copiesIn(owner.places);
   const visit = ({ rel, sha256, text, code, secret }) => {
