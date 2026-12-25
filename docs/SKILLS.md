@@ -201,6 +201,8 @@ There is no such switch in your own settings. `disableAllHooks` stops mods, but 
 
 After you update patient-zero, run `install-guard` again. That adds events a newer version needs.
 
+**What you already have** is checked when you run `install-guard` for the first time, and approved if it passes, so that the first day is not all questions. The command lists what it approved, and what it left for you. Mods are always left for you. On later runs it lists what arrived since and asks once about all of it. Without a terminal it approves nothing then.
+
 **If you use `CLAUDE_CONFIG_DIR`**, for example for a second account, run `install-guard` in a terminal where it is set. The guard is then added to the settings in that folder, and looks there for your skills, plugins and MCP servers. Run it once for each folder you use, `~/.claude` included, and run `approve` in a terminal with the same setting. The folder must be a full path. It is written into the hook's own command, because the guard does not follow the variable itself: a project may be able to change it. With `--project` or `--managed`, one hook serves every account. It looks in the folder that was set when you ran the command, and tells you at the start of a session that uses another one. A scan reads the folder as well as `~/.claude`, when the variable is set where you start it.
 
 Install commands it reads: `skills`, `openskills`, `add-skill`, `gh skill`, `clawhub`, `claude plugin`, `claude mcp add` and `git clone` into a skills folder, also inside quotes that another shell will run, such as `bash -c "..."`. Copying, moving or linking a folder into a skills folder is checked for mods.
@@ -250,7 +252,7 @@ For MCP servers, the approval belongs to the place the server is configured in, 
 
 The guard also asks before a command changes Claude Code's own settings files.
 
-`revoke` also forgets everything you allowed in the last day, so nothing brings the approval back. An MCP server whose settings can't be found is remembered like a skill without files.
+`revoke` also forgets everything you allowed in the last day, and running `install-guard` again leaves out what you took back. Only a new yes from you brings the approval back. An MCP server whose settings can't be found is remembered like a skill without files.
 
 Claude cannot approve anything itself: `patient-zero approve`, `trust` and `install-guard --remove` need a terminal. Two things keep Claude away from the approvals. The guard stops commands that run these, or that change files in `~/.patient-zero`, also when the path is a pattern such as `~/.patient*`. And `install-guard` adds the rule `Edit(~/.patient-zero/**)` to `permissions.deny` in your settings, which Claude Code applies to its own tools for writing files. If you remove that rule, those tools can change the approvals, because the guard only looks at commands. Neither can stop a script that Claude writes and runs from changing that file.
 

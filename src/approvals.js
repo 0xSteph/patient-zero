@@ -29,7 +29,8 @@ export async function loadApprovals(home) {
   return approvalsIn(await readState(approvalsFile(home)));
 }
 
-const approvalsIn = (doc) => ({ approved: doc.approved ?? {}, trusted: Array.isArray(doc.trusted) ? doc.trusted : [...DEFAULT_TRUSTED] });
+/** `revoked` is what was taken back, by key. `guarded` lists the settings folders where install-guard has been run. */
+const approvalsIn = (doc) => ({ approved: doc.approved ?? {}, trusted: Array.isArray(doc.trusted) ? doc.trusted : [...DEFAULT_TRUSTED], revoked: doc.revoked ?? {}, guarded: Array.isArray(doc.guarded) ? doc.guarded : [] });
 
 /** Change the approvals file. `change` receives the current contents and edits them in place. */
 export function updateApprovals(home, change) {
@@ -37,6 +38,8 @@ export function updateApprovals(home, change) {
     const doc = approvalsIn(saved);
     const result = change(doc);
     for (const [key, approval] of Object.entries(doc.approved)) if (!stillCounts(approval)) delete doc.approved[key];
+    const back = new Set(Object.keys(doc.approved).map(anyVersion));
+    for (const key of Object.keys(doc.revoked)) if (back.has(anyVersion(key))) delete doc.revoked[key];
     return { doc: { version: 1, ...doc }, result };
   });
 }
@@ -56,6 +59,12 @@ export function keyFor(kind, id) {
   const where = kind === 'mcp' ? id : path.resolve(id);
   return `${kind}:${process.platform === 'win32' ? where.toLowerCase() : where}`;
 }
+
+/** plugins/cache/<marketplace>/<plugin>/<version>. The same plugin name from another marketplace is another plugin. */
+export const VERSION = /^(.*[\\/]plugins[\\/]cache[\\/][^\\/]+[\\/][^\\/]+[\\/])[^\\/]+(.*)$/s;
+
+/** A key that is the same for every version of a plugin. */
+export const anyVersion = (key) => key.replace(VERSION, '$1*$2');
 
 /**
  * Compare what was approved with what is there now.

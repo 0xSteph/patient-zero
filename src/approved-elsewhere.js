@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
-import { keyFor } from './approvals.js';
+import { keyFor, VERSION } from './approvals.js';
 import { relativeTo } from './paths.js';
 import { elsewhere, projectFolder, realPath } from './skill-finder.js';
 
@@ -8,9 +8,6 @@ import { elsewhere, projectFolder, realPath } from './skill-finder.js';
  * The same skill can be in more than one place: every version of a plugin has a folder of its own, and so has every
  * worktree of a repository. A yes for one of them is good for the others while every file is the same.
  */
-
-/** plugins/cache/<marketplace>/<plugin>/<version>. The same plugin name from another marketplace is another plugin. */
-const VERSION = /^(.*[\\/]plugins[\\/]cache[\\/][^\\/]+[\\/][^\\/]+[\\/])[^\\/]+(.*)$/s;
 
 /** The folder that holds all versions of the plugin a path is in, with a separator at the end, or null. */
 export const allVersions = (location) => VERSION.exec(location)?.[1] ?? null;

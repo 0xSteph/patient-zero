@@ -2,7 +2,7 @@ import { realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { opinionLines } from './ai-lines.js';
-import { forgetRecent, keyFor, loadApprovals, updateApprovals } from './approvals.js';
+import { anyVersion, forgetRecent, keyFor, loadApprovals, updateApprovals } from './approvals.js';
 import { allVersions } from './approved-elsewhere.js';
 import { claudeDir } from './claude-dir.js';
 import { collect } from './components.js';
@@ -101,7 +101,7 @@ export function needPerson(what) {
   if (!process.stdin.isTTY || !process.stdout.isTTY) throw new Error(`${what} needs a person. Run this in your own terminal.`);
 }
 
-async function askInTerminal(question) {
+export async function askInTerminal(question) {
   needPerson('approving');
   const rl = createInterface({ input: process.stdin, output: process.stdout });
   try {
@@ -120,7 +120,11 @@ export async function revoke(name, { home }) {
     const plugins = named.filter((k) => k.startsWith('plugin:')).map((k) => k.slice('plugin:'.length)).map((p) => allVersions(p) ?? p + path.sep);
     const within = (k) => plugins.some((p) => k.replace(/^\w+:/, '').startsWith(p)) || (plugins.length > 0 && k.startsWith(`mcp:plugin:plugin:${name.toLowerCase()}:`)) || (plugins.length > 0 && k.startsWith(`mcp:plugin:plugin:${name}:`));
     const all = new Set([...named, ...Object.keys(doc.approved).filter(within)]);
-    for (const k of all) delete doc.approved[k];
+    // Kept, because install-guard would otherwise approve it again as something that was there already.
+    for (const k of all) {
+      doc.revoked[k] = { name: doc.approved[k].name, at: new Date().toISOString() };
+      delete doc.approved[k];
+    }
     return all.size;
   });
 }
@@ -139,21 +143,31 @@ export async function setTrust(what, on, { home, cwd }) {
   return { value, kind: owner ? 'GitHub account' : 'folder' };
 }
 
+/** The place an approval is for, whether it was given as a skill or as a plugin. */
+const placeOf = (key) => anyVersion(key).replace(/^(?:plugin|skill|command):/, '');
+
 /**
  * What is already installed when the guard is added. Approve what passes, so day one is not all
  * prompts. Never a mod: it could undo the guard, so that takes a yes of its own, trusted or not.
+ * Nor what the person took back. When it runs again, what arrived in between needs a yes as well.
+ * @param {{ again?: boolean, confirm?: (names: string[]) => Promise<boolean> }} options `again` when there is a guard
+ *   already. `confirm` asks about everything that arrived since, at once
  */
-export async function approveExisting(iocs, { home, cwd, online = false }) {
-  const passed = [];
+export async function approveExisting(iocs, { home, cwd, online = false, again = false, confirm = async () => false }) {
+  let passed = [];
   const failed = [];
   const review = [];
-  const { approved, trusted } = await loadApprovals(home);
+  const revoked = [];
+  const { approved, trusted, revoked: takenBack, guarded } = await loadApprovals(home);
+  const first = !again && !guarded.includes(claudeDir(home));
+  const left = new Set(Object.keys(takenBack).map(placeOf));
   const add = (entry, name) => {
     if (approved[entry.key]) return;
     if (entry.blocked) failed.push({ name, reason: entry.blocked });
+    else if (left.has(placeOf(entry.key))) revoked.push(name);
     else if (entry.mods?.length > 0) review.push({ name, reason: `It changes Claude Code itself, with a mod (${clean(entry.mods[0], 60)}), and could switch this guard off. To review it: patient-zero approve <name>` });
     else if (entry.odd?.length > 0) review.push({ name, reason: entry.odd[0] });
-    else passed.push({ name, records: entry.records });
+    else passed.push({ name, records: Object.fromEntries(Object.entries(entry.records).filter(([key]) => !left.has(placeOf(key)))) });
   };
   const plugins = await installedPlugins(home, { cwd: home });
   for (const plugin of plugins) {
@@ -174,6 +188,12 @@ export async function approveExisting(iocs, { home, cwd, online = false }) {
     }
   }
   for (const s of await serversOnDisk({ home, cwd: home, plugins })) if (!s.plugin) add(await serverEntry(s, iocs, { online }), `${s.name} (MCP server)`);
-  await updateApprovals(home, (doc) => void Object.assign(doc.approved, ...passed.map((p) => p.records)));
-  return { passed: passed.map((p) => p.name), review, failed };
+  const names = passed.map((p) => p.name);
+  const waiting = first || names.length === 0 || (await confirm(names)) ? [] : names;
+  if (waiting.length > 0) passed = [];
+  await updateApprovals(home, (doc) => {
+    Object.assign(doc.approved, ...passed.map((p) => p.records));
+    doc.guarded = [...new Set([...doc.guarded, claudeDir(home)])];
+  });
+  return { passed: passed.map((p) => p.name), waiting, revoked, review, failed };
 }

@@ -61,6 +61,8 @@ npm install -g patient-zero
 patient-zero install-guard
 ```
 
+The first `install-guard` approves what you already have, if it passes the check, and lists it. When you run it again, for example after an update, it asks before it approves what arrived since, and leaves out what you took back.
+
 Before Claude Code loads a skill, runs one, installs one or calls an MCP server's tools, patient-zero checks it:
 
 | | |

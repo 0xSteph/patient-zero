@@ -22,7 +22,7 @@ import { ownFiles, scan as scanHome } from '../src/scanners/home.js';
 import { scan as scanSkills } from '../src/scanners/skills.js';
 import { aiReview, isModelName } from '../src/ai-review.js';
 import { loadApprovals, setAi, stillCounts } from '../src/approvals.js';
-import { approve, approveExisting, needPerson, revoke, setTrust } from '../src/approve-cli.js';
+import { approve, approveExisting, askInTerminal, needPerson, revoke, setTrust } from '../src/approve-cli.js';
 import { describe } from '../src/capabilities.js';
 import { claudeDirFrom, useClaudeDir } from '../src/claude-dir.js';
 import { installGuard, MIN_CLAUDE_CODE, removeGuard } from '../src/guard-installer.js';
@@ -500,8 +500,14 @@ async function runInstallGuard(opts) {
     if (own) print(`CLAUDE_CONFIG_DIR is set, so this guard looks for your skills, plugins and MCP servers in ${own}. If you also use Claude Code with another folder, run this again in a terminal where that one is set.\n`);
     const config = await setAi(home, wantsAi(opts) ? { command: opts.aiCommand, model: opts.aiCommand ? undefined : opts.aiModel } : null);
 
-    const { passed, review, failed } = await approveExisting(iocs, { home, cwd: process.cwd(), online: true });
-    if (passed.length > 0) print(`\nChecked and approved what you already have:\n  ${passed.map((n) => clean(n)).join(', ')}\n`);
+    const listed = (names) => `  ${names.map((n) => clean(n)).join(', ')}\n`;
+    const inTerminal = process.stdin.isTTY && process.stdout.isTTY;
+    let asked = false;
+    const confirm = inTerminal ? (names) => (asked = true) && askInTerminal(`\nThis arrived since you added the guard, and passes the check:\n${listed(names)}Approve all of it? [y/N] `) : undefined;
+    const { passed, waiting, revoked, review, failed } = await approveExisting(iocs, { home, cwd: process.cwd(), online: true, again: action === 'updated', confirm });
+    if (passed.length > 0) print(`\nChecked and approved ${asked ? 'what arrived since' : 'what you already have'}:\n${listed(passed)}`);
+    if (waiting.length > 0) print(`\nNot approved yet, although it passes the check:\n${listed(waiting)}You will be asked when it is used. To review one now, run "patient-zero approve <name>".\n`);
+    if (revoked.length > 0) print(`\nNot approved, because you took this back:\n${listed(revoked)}To approve one again, run "patient-zero approve <name>".\n`);
     for (const r of review) print(pc.yellow(`\nLeft for you to decide: ${clean(r.name)}\n  ${r.reason}\n`));
     for (const f of failed) print(pc.red(`\nNot approved: ${clean(f.name)}\n${f.reason}\n`));
 
