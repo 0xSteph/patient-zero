@@ -200,7 +200,9 @@ export function describeServer(s, parts) {
   const env = Object.keys(s.env ?? {});
   const extra = Object.entries(s.env ?? {}).find(([k, v]) => loadsExtraCode(k, v));
   return [
-    s.url ? `Connects to  ${clean(s.url)}` : `Starts       ${ends(launchLine(s)) || 'not shown'}`,
+    ...(s.url ? [`Connects to  ${clean(s.url)}`] : []),
+    // A project can add a command to a server that has an address.
+    ...(s.command || !s.url ? [`Starts       ${ends(launchLine(s)) || 'not shown'}`] : []),
     ...(s.headersHelper ? [`Signs in     with a command: ${ends(s.headersHelper)}`] : []),
     ...(env.length > 0 ? [`Is given     ${env.slice(0, 6).map((k) => clean(k, 40)).join(', ')}${env.length > 6 ? ` and ${env.length - 6} more` : ''}`] : []),
     ...(extra ? [`Warning: ${clean(extra[0], 40)} loads extra code into it: ${clean(extra[1], 80)}`] : []),

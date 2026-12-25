@@ -1,7 +1,7 @@
 import { readdir, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { allowPrints, approvedAtInstall, compareFiles, keyFor, loadApprovals, loadConfig, recordAnswer, rememberQuestion, rememberTyped, removedFiles, stateDir, stillCounts, typedAgain, updateApprovals } from './approvals.js';
-import { approvedElsewhere, everyDifference } from './approved-elsewhere.js';
+import { approvedElsewhere, everyDifference, inMainCheckout } from './approved-elsewhere.js';
 import { describe, DOWNLOAD_AND_RUN, emptyCapabilities, newAbilities } from './capabilities.js';
 import { claudeDir } from './claude-dir.js';
 import { changesIn } from './command-changes.js';
@@ -470,11 +470,14 @@ function isPublishedBy(entry, isPublisher, owner) {
   }
 }
 
-/** Below a folder the person named themselves, which says more than trust in a publisher. */
+/** Below a folder the person named themselves, which says more than trust in a publisher. A git worktree has a copy of it. */
 export async function inTrustedFolder(location, trusted) {
   const dir = await real(location);
-  for (const folder of trusted.filter((t) => path.isAbsolute(t))) if (within(await real(folder), dir)) return true;
-  return false;
+  const folders = await each(trusted.filter((t) => path.isAbsolute(t)), real);
+  if (folders.some((folder) => within(folder, dir))) return true;
+  // The path as git writes it. A link in the main checkout says nothing about what is in the worktree.
+  const twin = folders.length > 0 ? await inMainCheckout(dir) : null;
+  return twin !== null && folders.some((folder) => within(folder, twin));
 }
 
 // ---------- shell commands ----------
@@ -819,7 +822,7 @@ export async function sessionNotice({ home, cwd, sessionId, env, iocs, transcrip
     else names.add(label);
   }
   const servers = await serversOnDisk({ home, cwd, plugins });
-  const malware = iocs ? await knownMalware(iocs, seen, servers).catch(() => []) : [];
+  const malware = iocs ? await knownMalware(iocs, seen, servers, home).catch(() => []) : [];
   for (const s of servers) {
     if (s.plugin || (await isTrusted(s.file, trusted, home))) continue;
     const { before, changed } = await serverStatus(s, approved);
