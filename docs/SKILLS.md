@@ -244,7 +244,7 @@ For MCP servers, the approval belongs to the place the server is configured in, 
 
 - **Set up in files here** (`project`, `user`, `local`, `plugin`, and `agent` for one in the header of an agent file): you are asked, and your answer is remembered.
 - **`claudeai`, `sdk`, `managed`, `enterprise` and `dynamic`** are left alone. They come from your account, the app, your administrator or the command that started Claude Code. A project cannot add one, and there are no files here to check.
-- **Anything else**, such as a kind of source that is newer than this version: the server is looked for by its name. When it is not found, you are asked once per session.
+- **Anything else**, such as a kind of source that is newer than this version: the server is looked for by its name. When it is not found, you are asked once per session. If Claude Code names no source at all, only a server that is found here is checked.
 
 The guard also asks before a command changes Claude Code's own settings files.
 

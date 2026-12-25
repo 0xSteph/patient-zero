@@ -499,7 +499,7 @@ async function mcpTool(event, ctx) {
   const { name = event.tool_name.split('__')[1], source } = event.mcp_server ?? {};
   if (LEFT_ALONE.has(source)) return ALLOW;
   const servers = await calledServers(event, ctx);
-  // Before 2.1.332, Claude Code did not say where a server is from. One that is not set up here can be from the account.
+  // Without a source, one that is not set up here can just as well be from the account.
   if (servers.length === 0 && source === undefined) return ALLOW;
   if (servers.length === 0) return unseen(`${source}:${name}`, name, `patient-zero: the settings of the MCP server "${clean(name)}" could not be found, so there is nothing to show you.`, ctx);
   if (servers.flatMap(commandsOf).some((command) => DOWNLOAD_AND_RUN.test(command))) return block(`patient-zero blocked the MCP server "${clean(name)}": it downloads code and runs it. Tell the user to remove it from their settings.`);

@@ -124,7 +124,7 @@ test('guard: what the app, an account or an administrator set up is left alone; 
     assert.equal((await w.see(mcp('docs', 'something-new'))).decision, 'allow', 'once per session');
     // One that is found under its name is shown and remembered like any other.
     assert.match((await w.see(mcp('db', 'something-new'))).reason, /Starts +npx db@1\.0\.0/);
-    // Claude Code said nothing about where it is from, as versions before 2.1.332 do.
+    // An event that says nothing about where the server is from.
     assert.match((await w.see({ tool_name: 'mcp__db__q' })).reason, /Starts +npx db@1\.0\.0/);
     assert.equal((await w.see({ tool_name: 'mcp__claude_ai_Gmail__q' })).decision, 'allow');
   }));
