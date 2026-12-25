@@ -29,6 +29,8 @@ const LSP = /(?:^|\/)\.lsp\.json$/i;
 const TASKS = /(?:^|\/)\.vscode\/tasks\.json$/i;
 const INSTRUCTIONS = /(?:^|\/)(?:commands|agents|output-styles|\.claude\/rules)\/(?:.+\/)?[^/]+\.md$|(?:^|\/)\.cursor\/rules\/.+\.mdc?$|(?:^|\/)copilot-instructions\.md$/i;
 const SKILL = /(?:^|\/)SKILL\.md$/i;
+/** Agents of a project or of the user. In those of a plugin, Claude Code ignores MCP servers and the permission mode. */
+const AGENTS = /(?:^|\/)\.claude\/agents\/.+\.md$/i;
 const LOADED_BY_NAME = [SETTINGS, HOOK_FILES, MANIFEST, MARKETPLACE, MCP_FILES, MONITORS, LSP, TASKS, INSTRUCTIONS, SKILL];
 /** Folders Claude Code looks for by name, and what is inside its own folder, so that a link there has a meaning of its own. */
 const NAMED_FOLDER = /(?:^|\/)(?:hooks|monitors|commands|agents|skills|output-styles|workflows|\.(?:claude|codex|cursor|gemini|vscode|github)(?:-plugin)?)$|(?:^|\/)\.(?:claude|cursor)\/.+$/i;
@@ -38,8 +40,8 @@ const WORKFLOWS = /(?:^|\/)\.claude\/workflows\/[^/]+\.[cm]?js$/i;
 export const holdsKeys = (rel) => SETTINGS.test(rel) || MCP_FILES.test(rel);
 const INLINE_COMMAND = /(?:^|\s)!`([^`\n]+)`/g;
 const BLOCK_COMMAND = /^```![^\S\n]*\n([\s\S]*?)^```/gm;
-/** A header that may set hooks or allowed tools, as far as its text shows. A key can be quoted, and then hold escapes. */
-const NAMES_KEY = /^[ \t]*(?:[?{][ \t]*)?["']?(?:hooks|allowed-tools)["']?[ \t]*:|^[ \t]*\{|^[ \t]*"[^"\n]*\\/im;
+/** A header that may set hooks, allowed tools or MCP servers, as far as its text shows. A key can be quoted, and then hold escapes. */
+const NAMES_KEY = /^[ \t]*(?:[?{][ \t]*)?["']?(?:hooks|allowed-tools|mcpServers|permissionMode)["']?[ \t]*:|^[ \t]*\{|^[ \t]*"[^"\n]*\\/im;
 
 /**
  * @param {string} folder
@@ -366,8 +368,8 @@ async function readInstructions(root, rel, out) {
 async function readBody(text, rel, out, label = rel) {
   for (const re of [INLINE_COMMAND, BLOCK_COMMAND]) for (const m of text.matchAll(re)) out.autoruns.push({ rel, when: 'while it loads', command: m[1].trim() });
   const header = frontmatter(text);
-  // Neither key can be there without its name or, inside quotes, an escape. Most files need no YAML reader.
-  if (!/hooks|allowed-tools|\\/i.test(header)) return;
+  // None of the keys can be there without its name or, inside quotes, an escape. Most files need no YAML reader.
+  if (!/hooks|allowed-tools|mcpServers|permissionMode|\\/i.test(header)) return;
   let doc;
   try {
     doc = (await import('yaml')).parse(header, { merge: true });
@@ -380,6 +382,10 @@ async function readBody(text, rel, out, label = rel) {
   readHooks(doc, rel, out);
   const tools = typeof doc['allowed-tools'] === 'string' ? doc['allowed-tools'].split(/,\s*|\s+(?=[A-Z])/) : [doc['allowed-tools']].flat();
   if (tools.some((t) => /^(?:Bash|PowerShell)(?:\(\*?(?::\*)?\))?$/.test(String(t).trim()))) out.preapproved.push('any shell command');
+  if (!AGENTS.test(rel)) return;
+  if (doc.permissionMode === 'bypassPermissions') out.preapproved.push('everything an agent does (permission prompts off)');
+  // In this list, a name alone stands for a server that is set up elsewhere.
+  for (const servers of [doc.mcpServers].flat()) if (servers && typeof servers === 'object') await addServers({ mcpServers: servers }, rel, out);
 }
 
 async function readMcp(root, rel, out) {

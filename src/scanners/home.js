@@ -104,8 +104,8 @@ async function ownCommands(iocs, root, settings) {
     unread: [...markdown.unread, ...started.unread],
     hooks,
     root,
-    // The scanner for MCP servers has those in the user's settings.
-    mcp: [],
+    // The scanner for MCP servers has those in the user's settings, but not those in agent files.
+    mcp: found.mcp.filter(({ rel }) => markdown.files.includes(rel)),
     autoruns: found.autoruns,
     parts: markdown.files.length + found.autoruns.length + found.mcp.length,
   };

@@ -27,6 +27,8 @@ import { clean } from './text.js';
 const BLOCKING = new Set(['critical', 'high']);
 const SHELL_TOOLS = new Set(['Bash', 'PowerShell', 'Monitor']);
 const ON_DISK_SERVERS = new Set(['plugin', 'project', 'user', 'local']);
+/** Set up by the app, the person's account, an administrator or the command that started Claude Code. There are no files here to check, and a project cannot bring one along. */
+const LEFT_ALONE = new Set(['sdk', 'claudeai', 'managed', 'enterprise', 'dynamic']);
 /** More questions than this at once would not be read. */
 const MAX_ASKED = 8;
 /** Plugins installed along with one plugin, which can need others again. */
@@ -481,14 +483,24 @@ const expandHome = (p, { home }) => p.replace(/^~(?=[\\/]|$)/, () => home).repla
 
 async function mcpTool(event, ctx) {
   const { name = event.tool_name.split('__')[1], source } = event.mcp_server ?? {};
-  // Connectors from the user's account and servers built into the app have no files here to check.
-  if (!ON_DISK_SERVERS.has(source)) return ALLOW;
-  const servers = (await serversOnDisk(ctx)).filter((s) => s.source === source && [s.name, serverName(s)].includes(name));
+  if (LEFT_ALONE.has(source)) return ALLOW;
+  const servers = await calledServers(event, ctx);
+  // Before 2.1.332, Claude Code did not say where a server is from. One that is not set up here can be from the account.
+  if (servers.length === 0 && source === undefined) return ALLOW;
   if (servers.length === 0) return unseen(`${source}:${name}`, name, `patient-zero: the settings of the MCP server "${clean(name)}" could not be found, so there is nothing to show you.`, ctx);
   if (servers.some((s) => DOWNLOAD_AND_RUN.test(launchLine(s)))) return block(`patient-zero blocked the MCP server "${clean(name)}": it downloads code and runs it. Tell the user to remove it from their settings.`);
   const { approved, trusted } = await loadApprovals(ctx.home);
   // The same name can be set up more than once, for example by two versions of a plugin. All have to be fine.
   return combine(await each(servers, async (s) => ((await isTrusted(s.file, trusted, ctx.home)) ? ALLOW : checkServer(s, approved, ctx))));
+}
+
+/** The servers on this machine that a call can be for. */
+async function calledServers({ tool_name: tool, mcp_server: called }, ctx) {
+  const { name, source } = called ?? {};
+  const isNamed = (s) => (name === undefined ? tool.startsWith(`mcp__${serverName(s).replace(/[^\w-]/g, '_')}__`) : [s.name, serverName(s)].includes(name));
+  // A source that is not known here does not say where to look, so everywhere.
+  const isKnown = ON_DISK_SERVERS.has(source) || source === 'agent';
+  return (await serversOnDisk({ ...ctx, agents: !ON_DISK_SERVERS.has(source) })).filter((s) => (!isKnown || s.source === source) && isNamed(s));
 }
 
 async function checkServer(s, approved, ctx) {

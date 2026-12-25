@@ -2,13 +2,13 @@ import { createHash } from 'node:crypto';
 import { readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { keyFor } from './approvals.js';
-import { collect } from './components.js';
+import { collect, markdownBelow } from './components.js';
 import { parseJsonc } from './jsonc.js';
 import { launchedPackages, packagesOf } from './launchers.js';
 import { within } from './mods.js';
 import { loadsExtraCode } from './patterns.js';
 import { installedPlugins } from './plugin-finder.js';
-import { realPath } from './skill-finder.js';
+import { foldersBeside, realPath } from './skill-finder.js';
 import { clean } from './text.js';
 
 /**
@@ -25,9 +25,10 @@ const CREDENTIAL = /KEY|TOKEN|SECRET|PASS(?:WORD|WD)?\b|CREDENTIAL|AUTH/i;
 /**
  * Every MCP server configured in files on this machine that applies to this folder. `source` is what
  * Claude Code calls the place it is configured in, and `place` the folder it belongs to.
- * @param {{ home: string, cwd: string, plugins?: Array<{ name: string, path: string }> }} where `plugins` when they are known already
+ * @param {{ home: string, cwd: string, plugins?: Array<{ name: string, path: string }>, agents?: boolean }} where `plugins`
+ *   when they are known already. `agents` is false to leave out the agent files, which can be many
  */
-export async function serversOnDisk({ home, cwd, plugins }) {
+export async function serversOnDisk({ home, cwd, plugins, agents = true }) {
   const { extractMcpServers } = await import('./scanners/mcp.js');
   const out = [];
   const read = (file) => readFile(file, 'utf8').then(parseJsonc).catch(() => null);
@@ -50,6 +51,21 @@ export async function serversOnDisk({ home, cwd, plugins }) {
     if (dir === path.dirname(dir)) break;
   }
   for (const plugin of plugins ?? (await installedPlugins(home, { cwd }))) out.push(...(await pluginServers(plugin)));
+  if (agents) out.push(...(await agentServers({ home, cwd })));
+  return out;
+}
+
+/** The servers that agents of the user and of the project bring along, in the header of their own file. */
+async function agentServers({ home, cwd }) {
+  const folders = [home, ...(await foldersBeside({ home, cwd }))];
+  for (let dir = cwd, last; dir !== last; last = dir, dir = path.dirname(dir)) folders.push(dir);
+  const out = [];
+  for (const root of new Set(await Promise.all(folders.map(realPath)))) {
+    const { files } = await markdownBelow(root, ['.claude/agents']);
+    const { mcp } = files.length > 0 ? await collect(root, { only: files }) : { mcp: [] };
+    // Two agents can each have a server with the same name, so it belongs to the file.
+    for (const { server, rel } of mcp) out.push({ ...server, name: String(server.name), file: path.join(root, rel), source: 'agent', place: path.join(root, rel), bases: [root, cwd] });
+  }
   return out;
 }
 
