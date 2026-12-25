@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, realpath, rm, symlink } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, realpath, rm, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -13,6 +13,7 @@ import { loadApprovals, setAi, updateApprovals } from '../src/approvals.js';
 import { approve, approveExisting, setTrust } from '../src/approve-cli.js';
 import { plainPath } from '../src/command-paths.js';
 import { evaluate as evaluateClaude } from '../src/guard.js';
+import { asArgument } from '../src/text.js';
 import { BAD, FETCH_AND_RUN, gitIn, iocs, ROOT, SKILL, write } from './fixtures/guard-world.js';
 
 // What the guard for Codex shares with the one for Claude Code: how commands are read, what an approval
@@ -461,6 +462,8 @@ test('codex: running the command that a stop names allows what was stopped', () 
       'code/my-tidy-repo/SKILL.md': SKILL('tidy'),
       'code/my-tidy-repo/run.js': '1',
       'home/.codex/skills/-x/SKILL.md': SKILL('dash'),
+      'home/.codex/skills/#tag/SKILL.md': SKILL('tag'),
+      'home/.codex/skills/@été – $(id)/SKILL.md': SKILL('odd'),
       "home/.codex/skills/it's/SKILL.md": SKILL('its'),
     },
     async (w) => {
@@ -475,6 +478,8 @@ test('codex: running the command that a stop names allows what was stopped', () 
         [bash(`node "${path.join(w.dir, 'code/my-tidy-repo/run.js').replaceAll('\\', '/')}"`), null],
         [typed('$dash'), path.join(w.home, '.codex/skills/-x')],
         [typed('$its'), "it's"],
+        [typed('$tag'), '#tag'],
+        [typed('$odd'), '@été – $(id)'],
       ]) {
         const label = event.prompt ?? event.tool_input.command;
         const first = await w.see(event);
@@ -503,6 +508,24 @@ test('codex: a path that is approved covers an install from it too, and trust in
     assert.match((await w.see(use)).reason, /has changed since you approved it/);
     await setTrust('./skills', true, w);
     assert.equal((await w.see(use)).decision, 'allow');
+  }));
+
+test('codex: a folder is shown so that it can be found, and quoted where it is part of a command', () =>
+  world({ 'Jörg/été/skills/draft/SKILL.md': SKILL('draft'), 'Jörg/été/skills/draft/run.js': '1', 'Jörg/$(id)/SKILL.md': SKILL('cost'), 'Jörg/$(id)/run.js': '1' }, async (w) => {
+    const cwd = path.join(w.dir, 'Jörg/été');
+    const { reason } = await w.see({ ...bash('node skills/draft/run.js'), cwd });
+    assert.ok(reason.includes(`in a terminal, in ${cwd}, and wait for them:\n  patient-zero approve ./skills/draft`), reason);
+    assert.ok(reason.includes(`patient-zero trust ${asArgument(path.join(cwd, 'skills/draft'))}\n`), reason);
+    assert.match((await w.see({ ...bash("node '../$(id)/run.js'"), cwd })).reason, /patient-zero trust '[^'\n]*\$\(id\)'\n/);
+  }));
+
+test('codex: a name that cannot be shown gets no command', () =>
+  world({ 'a\u202eb/skills/x/SKILL.md': SKILL('x') }, async (w) => {
+    const { decision, reason } = await w.see(bash('npx skills add "../a\u202eb"'));
+    assert.equal(decision, 'block');
+    assert.match(reason, /No known threats were found/);
+    assert.doesNotMatch(reason, /patient-zero approve/);
+    assert.match(reason, /they can run the command themselves in a terminal/);
   }));
 
 test('codex: only the skills that Codex ships are trusted in the folder it keeps them in', () =>
@@ -740,6 +763,19 @@ test('codex plugin: the branch, commit or folder that the marketplace names is w
     await assert.rejects(w.approve('none@mkt'), /nothing to approve[\s\S]*could not be found/);
   }));
 
+test('codex: a clone from a server that only git can tell is one is approved by the name in the message', () =>
+  withRepository({}, async (w, { url }) => {
+    const bare = url.replace(/\.git$/, '');
+    await cp(path.join(w.dir, 'remote/fmt.git'), path.join(w.dir, 'remote/fmt'), { recursive: true });
+    const clone = (of) => w.see(bash(`git clone ${of} ~/.codex/skills/fmt`));
+    assert.deepEqual(namesIn((await clone(bare)).reason), [`git+${bare}`]);
+    assert.deepEqual(namesIn((await clone(`-b main ${bare}`)).reason), [`git+${bare}#main`]);
+    assert.equal(await w.approve(`git+${bare}#release`), 0, 'malicious');
+    assert.equal(await w.approve(`git+${bare}#main`), 1);
+    assert.equal((await clone(`-b main ${bare}`)).decision, 'allow');
+    assert.match((await clone(`-b release ${bare}`)).reason, /looks malicious/);
+  }));
+
 test('codex plugin: a marketplace entry can only point inside its own folder, and the first list is the one that counts', () =>
   world({
     ...market([{ name: 'in', source: './plugins/in' }, { name: 'out', source: { source: 'local', path: './../../../../skills' } }, { name: 'abs', source: '/etc' }]),
@@ -756,8 +792,33 @@ test('codex plugin: a marketplace entry can only point inside its own folder, an
 
 test('codex: installing into Claude Code from Codex is looked at with the marketplaces of Claude Code', () =>
   world({ 'home/.claude/plugins/marketplaces/mkt/.claude-plugin/marketplace.json': { name: 'mkt', plugins: [{ name: 'fmt', source: './fmt' }, { name: 'bad', source: './bad' }] }, 'home/.claude/plugins/marketplaces/mkt/fmt/skills/a/SKILL.md': SKILL('a'), 'home/.claude/plugins/marketplaces/mkt/bad/skills/a/SKILL.md': SKILL('a', BAD) }, async (w) => {
-    assert.match((await w.see(bash('claude plugin install fmt@mkt'))).reason, /checked the plugin "fmt@mkt"/);
+    const install = bash('claude plugin install fmt@mkt');
+    assert.match((await w.see(install)).reason, /checked the plugin "fmt@mkt"[\s\S]*patient-zero approve fmt@mkt/);
+    assert.equal(await w.approve('fmt@mkt'), 1);
+    assert.equal((await w.see(install)).decision, 'allow');
     assert.match((await w.see(bash('claude plugin install bad@mkt'))).reason, /looks malicious/);
+    assert.equal(await w.approve('bad@mkt'), 0);
+  }));
+
+test('codex: a plugin from a marketplace that only the command names has no name to approve', () =>
+  withRepository({}, async (w, { url }) => {
+    await write(path.join(w.dir, 'remote/fmt.git'), { '.claude-plugin/marketplace.json': { name: 'far', plugins: [{ name: 'p', source: './' }] } });
+    const git = gitIn(path.join(w.dir, 'remote/fmt.git'));
+    git('add', '-A');
+    git('commit', '-qm', 'marketplace');
+    const { decision, reason } = await w.see(bash(`claude plugin install p --marketplace ${url}`));
+    assert.equal(decision, 'block');
+    assert.match(reason, /they can run the command themselves in a terminal/);
+    assert.doesNotMatch(reason, /patient-zero approve/);
+  }));
+
+test('codex: an install from a folder with a space in its name is looked at and can be approved', () =>
+  world({ 'proj/my skills (old)/SKILL.md': SKILL('old'), 'proj/my bad skills/SKILL.md': SKILL('bad', BAD) }, async (w) => {
+    const add = (folder) => w.see(bash(`npx skills add "${folder}"`));
+    assert.deepEqual(namesIn((await add('./my skills (old)')).reason), ['./my skills (old)']);
+    assert.equal(await w.approve('./my skills (old)'), 1);
+    assert.equal((await add('./my skills (old)')).decision, 'allow');
+    assert.match((await add('./my bad skills')).reason, /looks malicious/);
   }));
 
 test('codex: an install covers the first use of the same files, but not other hooks next to them', () =>

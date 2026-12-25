@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import { mkdir, mkdtemp, readFile, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -393,6 +394,14 @@ test('codex: a linked skill has one approval, whichever folder it is reached thr
     assert.equal((await findSkills(['linked', 'shared'], d)).length, 1);
   }));
 
+test('codex: the first run lists a linked skill by the name that approve finds it by', () =>
+  withTree({ 'home/.codex/x': '', 'code/repo-x/SKILL.md': SKILL('Tidy.', 'name: tidy') }, async (d) => {
+    await mkdir(path.join(d.home, '.codex/skills'), { recursive: true });
+    await symlink(path.join(d.dir, 'code/repo-x'), path.join(d.home, '.codex/skills/linked'), 'junction');
+    assert.deepEqual((await approveExisting(iocs, { ...d, agent: 'codex' })).passed, ['linked']);
+    assert.equal((await findSkills(['linked'], d)).length, 1);
+  }));
+
 // ---------- installing the hooks ----------
 
 /** The example in https://learn.chatgpt.com/docs/hooks.md#config-shape, shortened. */
@@ -589,6 +598,27 @@ test('codex cli: --agent picks the file, says it is experimental, and refuses ot
     const other = await cli('--agent', 'cursor');
     assert.deepEqual([other.code, /Use claude or codex/.test(other.out)], [2, true]);
     assert.match((await cli('--help')).out, /codex \(experimental\)/);
+  }));
+
+/** On other systems this is a folder that only an administrator can write to. */
+test('codex cli: a machine-wide guard says which moved folder it does not look in, and lists nothing from there', { skip: process.platform !== 'win32' }, () =>
+  withTree({ 'home/.codex/skills/usual/SKILL.md': SKILL('Usual.', 'name: usual'), 'home/moved/skills/far/SKILL.md': SKILL('Far.', 'name: far'), 'machine/x': '', 'proj/x': '' }, async (d) => {
+    const install = async (...args) => {
+      const child = spawn(process.execPath, [path.join(ROOT, 'bin/cli.js'), 'install-guard', '--agent', 'codex', '--home', d.home, ...args], { cwd: d.cwd, env: { ...process.env, NO_COLOR: '1', ProgramData: path.join(d.dir, 'machine'), CODEX_HOME: path.join(d.home, 'moved'), CLAUDE_CONFIG_DIR: '' } });
+      let out = '';
+      for (const s of [child.stdout, child.stderr]) s.on('data', (c) => (out += c));
+      await once(child, 'close');
+      return out;
+    };
+    const machine = await install('--managed');
+    assert.match(machine, /CODEX_HOME is set, but a machine-wide guard is for every account[^\n]*moved\.\nTo cover that as well[^\n]*: patient-zero install-guard --agent codex\n/);
+    assert.match(machine, /approved what you already have:\n {2}usual\n/);
+    assert.match(machine, /Before you uninstall patient-zero, run: patient-zero install-guard --agent codex --managed --remove/);
+    assert.doesNotMatch(await readFile(path.join(d.dir, 'machine/OpenAI/Codex/hooks.json'), 'utf8'), /moved/);
+    const own = await install();
+    assert.match(own, /\n {2}far\n/);
+    assert.match(own, /run in a terminal where CODEX_HOME is set: patient-zero install-guard --agent codex --remove/);
+    assert.doesNotMatch(own, /machine-wide/);
   }));
 
 // ---------- what only one agent reads ----------

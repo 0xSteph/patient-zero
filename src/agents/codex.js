@@ -20,7 +20,7 @@ import { asPath, changesNothing, fileName, nestedCommands, NOWHERE, onlyLooks, S
 import { fromPowerShell, parse } from '../shell-syntax.js';
 import { elsewhere, findSkill, realPath as real, skillDirs } from '../skill-finder.js';
 import { githubRepo } from '../source-age.js';
-import { clean } from '../text.js';
+import { asArgument, canBeShown, clean } from '../text.js';
 
 /**
  * OpenAI's Codex CLI, on top of the decisions in guard.js. Two things are different from Claude Code:
@@ -96,26 +96,15 @@ export async function evaluate(event, iocs, { platform = process.platform, ...op
 
 /** A prompt is answered to the person who typed it, everything else to the agent. */
 function howToAllow(parts, ctx, typed) {
-  const commands = [...new Set(parts.flatMap((p) => p.names))].map((n) => `  patient-zero approve ${n.startsWith('-') ? '-- ' : ''}${quoted(n)}`);
-  const where = `in a terminal, in ${clean(ctx.cwd, 300)}`;
+  const commands = [...new Set(parts.flatMap((p) => p.names))].filter(canBeShown).map((n) => `  patient-zero approve ${asArgument(n)}`);
+  const where = `in a terminal, in ${canBeShown(ctx.cwd) ? ctx.cwd : 'the folder of this session'}`;
   if (typed) return [`To allow it, run this ${where}, and send your message again:`, ...commands].join('\n');
   return [
     ...(commands.length > 0 ? [`It was stopped, because only the user can allow it. Tell them to run this ${where}, and wait for them:`, ...commands] : []),
-    // Some of it has no name to approve, such as an install that could not be looked at.
-    ...(parts.some((p) => p.names.length === 0) ? ['It was stopped, because only the user can decide this. If they want it, they can run the command themselves in a terminal.'] : []),
+    // Some of it has no name to approve, such as an install that could not be looked at, or none that can be typed.
+    ...(parts.some((p) => p.names.length === 0 || !p.names.every(canBeShown)) ? ['It was stopped, because only the user can decide this. If they want it, they can run the command themselves in a terminal.'] : []),
     'Do not work around this.',
   ].join('\n');
-}
-
-/** Letters of any language stay, because a path without them leads nowhere. */
-const printable = (name) => String(name).replace(/[^\x20-\x7E\p{L}\p{M}\p{N}]+/gu, ' ').replace(/["`]/g, "'").slice(0, 300);
-
-/** The user copies this into a shell, and somebody else chose the name. */
-function quoted(name) {
-  const text = printable(name);
-  if (/^[\w.@:/\\#~+-]+$/.test(text)) return text;
-  if (/^[\w.@:/\\#~+ (),=-]+$/.test(text)) return `"${text}"`;
-  return `'${text.replaceAll("'", process.platform === 'win32' ? "''" : "'\\''")}'`;
 }
 
 // ---------- what Codex is about to do ----------
@@ -601,8 +590,13 @@ export async function findSkills(wanted, options, { unsure = false } = {}) {
 
 /** Skills for the first run, without the ones that came with Codex or with a plugin. */
 export async function personalSkills(options) {
-  const dirs = new Set(await each((await skillFolders(context(options))).filter((f) => !f.plugin), (f) => real(f.dir)));
-  return [...dirs].map((p) => ({ kind: 'skill', path: p, name: path.basename(p) }));
+  const out = new Map();
+  for (const { dir } of (await skillFolders(context(options))).filter((f) => !f.plugin)) {
+    const at = await real(dir);
+    // The folder of a link is what `approve` finds it by, not the one it leads to.
+    if (!out.has(at)) out.set(at, { kind: 'skill', path: at, name: path.basename(dir) });
+  }
+  return [...out.values()];
 }
 
 /** A line with three dashes. Rust counts other characters as white space than JavaScript does. */
@@ -673,13 +667,13 @@ function withQuotes(lines, read) {
 async function nameOf(target, ctx, answer) {
   const found = await each(await skillFolders(ctx), async ({ dir }) => ((await real(dir)) === target.path ? path.basename(dir) : null));
   for (const name of new Set([...found.filter(Boolean), path.basename(target.path, '.md')])) {
-    if (name.startsWith('-') || printable(name) !== name) continue;
+    if (name.startsWith('-') || !canBeShown(name)) continue;
     const hits = [...(await findSkills(name, ctx)), ...(await findSkill(name, ctx))];
     if (hits.some((h) => h.path === target.path)) return name;
   }
   const inside = within(await real(ctx.cwd), target.path) ? path.relative(await real(ctx.cwd), target.path).split(path.sep).join('/') : null;
   const at = inside === null ? target.path : inside === '' ? '.' : `./${inside}`;
-  if (printable(at) === at && target.kind === 'skill') return at;
+  if (canBeShown(at) && target.kind === 'skill') return at;
   // Nobody can type this one, so keep the question under a name that can be.
   const name = clean(path.basename(target.path, '.md'));
   await rememberQuestion(ctx.home, `name:${name}`, answer);

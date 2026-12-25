@@ -4,6 +4,32 @@ export function clean(s, max = 160) {
   return text.length > max ? `${text.slice(0, max - 3)}...` : text;
 }
 
+const MAX_SHOWN = 300;
+/**
+ * Can a message show this name or folder as it is? Letters of any language can, because without them it leads nowhere. What
+ * hides, turns text around, starts a new line or ends the quotes around it cannot.
+ */
+export const canBeShown = (name) => name.length <= MAX_SHOWN && !/["`\p{C}\p{Default_Ignorable_Code_Point}]|(?! )\p{Z}/u.test(name);
+
+/** For a list, where something has to stand for it. */
+export const shown = (name) => (canBeShown(name) ? name : clean(name, MAX_SHOWN));
+
+/**
+ * A name or folder as the one argument of a command that a person copies into a shell. Somebody else can have chosen it, so
+ * nothing in it may mean something there. Double quotes where they are enough, because cmd does not know the others.
+ * @returns {string|null} null for one that cannot be shown. There is no command for that.
+ */
+export function asArgument(name, platform = process.platform) {
+  if (!canBeShown(name)) return null;
+  if (/^[\p{L}\p{N}_.][\p{L}\p{M}\p{N}_.@:/#~+-]*$/u.test(name)) return name;
+  const windows = platform === 'win32';
+  // PowerShell takes curly quotes for straight ones.
+  const quoted = windows ? name.replace(/['\u2018-\u201b]/g, '$&$&') : name.replaceAll("'", "'\\''");
+  const plain = /^[\p{L}\p{M}\p{N}_.@:/\\#~+ (),='-]+$/u.test(name) && (windows || !name.includes('\\'));
+  // PowerShell drops this one when it has no quotes.
+  return (name.startsWith('-') ? '"--" ' : '') + (plain ? `"${name}"` : `'${quoted}'`);
+}
+
 const KEY_WORD = String.raw`[\w-]{0,40}(?:key|token|secret|passw(?:or)?d|pwd|auth|credential|cookie)[\w-]{0,40}`;
 const KEYS = [
   [/(\b[a-z][\w+.-]{0,20}:\/\/)[^\s/@"']{1,300}@/gi, '$1***@'],

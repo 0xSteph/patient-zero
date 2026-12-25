@@ -20,8 +20,10 @@ const MAX_LINK_BYTES = 4096;
  * a /.well-known skills index (which is how the surge.sh wave was delivered).
  */
 export function parseSource(source) {
-  if (!source || source.startsWith('-') || /[\s\0]/.test(source)) throw new Error(`not a skill source: ${source}`);
+  if (!source || source.startsWith('-') || source.includes('\0')) throw new Error(`not a skill source: ${source}`);
+  // The only kind that can have a space in it.
   if (/^(?:\.{1,2}(?:[\\/]|$)|[\\/~]|[A-Za-z]:[\\/])/.test(source)) return { type: 'local', path: source };
+  if (/\s/.test(source)) throw new Error(`not a skill source: ${source}`);
 
   const gh = source.match(/^(?:https?:\/\/)?(?:www\.)?github\.com\/([\w.-]+)\/([\w.-]+?)(?:\.git)?(?:\/(?:tree|blob)\/([^/?#]+)(?:\/[^?#]*)?)?\/?(?:[?#].*)?$/);
   if (gh) return { type: 'git', url: `https://github.com/${gh[1]}/${gh[2]}.git`, ref: gh[3] };
