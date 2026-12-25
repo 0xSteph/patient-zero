@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { copyFile, lstat, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { copyFile, lstat, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { parseJsonc } from './jsonc.js';
@@ -22,6 +22,9 @@ const PARTS = ['hooks', 'mcpServers', 'lspServers', 'monitors', 'experimental', 
 /** Those that start without being asked. */
 const STARTS = PARTS.slice(0, 5);
 const MAX_FILES = 20_000;
+const MAX_BYTES = 512 * 1024 * 1024;
+/** Git's own copies of files, by their hash. Nothing can start one of these. */
+const GIT_OBJECT = /(?:^|\/)\.git\/(?:[\w./-]*\/)?objects\/(?:[0-9a-f]{2}\/[0-9a-f]{38,62}|pack\/[\w-]+\.\w+)$/;
 
 /** Where `claude plugin marketplace add <value>` gets its files: `owner/repo@ref`, or any address with `#ref`. */
 export function marketplaceSource(value) {
@@ -75,7 +78,7 @@ export function entrySource({ entry: { source }, root, bare }) {
   if (typeof source === 'string') {
     const dir = path.resolve(root, !/^\.|[\\/]/.test(source) && typeof bare === 'string' ? bare : '.', source);
     if (!within(root, dir)) throw new Error('its folder is outside the marketplace');
-    return { type: 'local', path: dir };
+    return { type: 'local', path: dir, inside: root };
   }
   const text = (key) => (typeof source?.[key] === 'string' ? source[key] : undefined);
   if (source?.source === 'npm') return { type: 'other', from: `the npm package ${text('package') ?? ''}`, npm: [text('package'), text('version')].filter(Boolean).join('@') };
@@ -110,14 +113,15 @@ export async function asLoaded({ dir, revision, cleanup }, { entry, root }) {
   const parts = PARTS.filter((key) => entry[key] !== undefined);
   // A manifest that cannot be read is an error, and has to stay one.
   const broken = own === null && (there || (await lstat(path.join(from, MANIFEST)).catch(() => null)));
-  if (parts.length === 0 || broken) return { dir, added: false, needs, cleanup };
+  if (broken || (parts.length === 0 && !(await sharesFiles(from, base)))) return { dir, added: false, needs, cleanup };
 
   const manifest = { name: entry.name, ...own };
   for (const key of parts) {
     if (own?.[key] === undefined) manifest[key] = entry[key];
     else manifest[key] = /^(?:lspServers|experimental)$/.test(key) ? { ...entry[key], ...own[key] } : [own[key], entry[key]].flat();
   }
-  // On a copy: these can be the user's own files, and the manifest can be a link.
+  // A copy, because these can be the user's own files, and because Claude Code installs one too: with what
+  // links lead to elsewhere in the marketplace, and without the rest of it.
   const tmp = await realPath(await mkdtemp(path.join(tmpdir(), 'p0-plugin-')));
   const copy = path.join(tmp, 'src');
   const removeCopy = () => {
@@ -125,12 +129,14 @@ export async function asLoaded({ dir, revision, cleanup }, { entry, root }) {
     return rm(tmp, { recursive: true, force: true });
   };
   try {
-    const links = await copyInto(copy, from, base);
-    links.delete(MANIFEST);
-    rememberClone(copy, { links, submodules: submodulesOf(from) });
-    await mkdir(path.join(copy, '.claude-plugin'), { recursive: true });
-    await writeFile(path.join(copy, MANIFEST), JSON.stringify(manifest));
-    return { dir: copy, added: true, needs, cleanup: async () => void (await Promise.all([removeCopy(), cleanup()])) };
+    const { links, submodules } = await copyInto(copy, from, base);
+    if (parts.length > 0) {
+      links.delete(MANIFEST);
+      await mkdir(path.join(copy, '.claude-plugin'), { recursive: true });
+      await writeFile(path.join(copy, MANIFEST), JSON.stringify(manifest));
+    }
+    rememberClone(copy, { links, submodules, ignoresCase: await stat(path.join(tmp, 'SRC')).then(() => true, () => false) });
+    return { dir: copy, added: parts.length > 0, needs, cleanup: async () => void (await Promise.all([removeCopy(), cleanup()])) };
   } catch (err) {
     await removeCopy();
     throw err;
@@ -156,33 +162,82 @@ function dependency(d) {
   return plugin && { plugin, marketplace: marketplace ?? d?.marketplace };
 }
 
-/**
- * Copy a folder, with what its links lead to inside `root`.
- * @returns {Promise<Map<string, string>>} the links that were not followed, in the form rememberClone takes
- */
-async function copyInto(target, dir, root) {
-  const start = relativeTo(root, dir);
-  const lost = new Map();
-  let left = MAX_FILES;
-  const queue = [''];
-  while (queue.length > 0) {
-    const rel = queue.pop();
-    await mkdir(path.join(target, rel), { recursive: true });
-    for (const e of await readdir(onDisk(root, path.posix.join(start, rel)), { withFileTypes: true })) {
-      if (e.name === '.git') continue;
-      left -= 1;
-      if (left < 0) throw new Error(`it has more than ${MAX_FILES} files`);
-      const name = path.posix.join(rel, e.name);
-      const place = path.posix.join(start, name);
-      const found = isLink(root, place, e) ? await follow(root, place) : { target: onDisk(root, place), info: e };
-      if (found.why) {
-        lost.set(name, '');
-        await writeFile(path.join(target, name), '');
-      } else if (found.info.isDirectory()) queue.push(name);
-      else if (found.info.isFile()) await copyFile(found.target, path.join(target, name));
+/** Does a link in the folder `from` lead to something elsewhere in `base`? */
+async function sharesFiles(from, base) {
+  if (from === base) return false;
+  const queue = [from];
+  for (let seen = 0; queue.length > 0 && seen < MAX_FILES; ) {
+    const dir = queue.pop();
+    for (const e of await readdir(dir, { withFileTypes: true }).catch(() => [])) {
+      seen += 1;
+      const full = path.join(dir, e.name);
+      const place = relativeTo(base, full);
+      if (isLink(base, place, e)) {
+        const found = await lookInside(base, place);
+        if (found && !within(from, found.target)) return true;
+      } else if (e.isDirectory() && e.name !== '.git' && e.name !== 'node_modules') queue.push(full);
     }
   }
-  return lost;
+  return false;
+}
+
+/**
+ * Copy a folder, with what its links lead to inside `root`. Every folder and file is copied once: a link to
+ * one that is there already stays a link, so that links in a circle do not go on for ever.
+ * @returns {Promise<{ links: Map<string, string>, submodules: string[] }>} for rememberClone
+ */
+async function copyInto(target, dir, root) {
+  const places = new Map();
+  const links = new Map();
+  const submodules = [];
+  const elsewhere = submodulesOf(root);
+  const ahead = [];
+  let left = MAX_FILES;
+  let bytes = MAX_BYTES;
+
+  const keepLink = async (name, to) => {
+    links.set(name, to);
+    await writeFile(path.join(target, name), '');
+  };
+  const linkTo = (name, full) => keepLink(name, path.posix.relative(path.posix.dirname(name), places.get(full)) || '.');
+  const copyOne = async (name, full) => {
+    bytes -= (await stat(full)).size;
+    if (bytes < 0) throw new Error(`it is larger than ${MAX_BYTES / 1024 / 1024} MB`);
+    places.set(full, name);
+    await copyFile(full, path.join(target, name));
+  };
+  const copyFolder = async (first, start) => {
+    const queue = [[first, start]];
+    while (queue.length > 0) {
+      const [name, full] = queue.pop();
+      places.set(full, name);
+      if (elsewhere.includes(relativeTo(root, full))) submodules.push(name);
+      await mkdir(path.join(target, name), { recursive: true });
+      for (const e of await readdir(full, { withFileTypes: true })) {
+        const [inside, below] = [path.posix.join(name, e.name), path.join(full, e.name)];
+        const place = relativeTo(root, below);
+        if (GIT_OBJECT.test(place)) continue;
+        left -= 1;
+        if (left < 0) throw new Error(`it has more than ${MAX_FILES} files`);
+        if (isLink(root, place, e)) ahead.push([inside, place]);
+        else if (places.has(below)) await linkTo(inside, below);
+        else if (e.isDirectory()) queue.push([inside, below]);
+        else if (e.isFile()) await copyOne(inside, below);
+      }
+    }
+  };
+
+  // Its own files first, so that they keep their places and the links are what refers to them.
+  await copyFolder('', dir);
+  for (let i = 0; i < ahead.length; i += 1) {
+    const [name, place] = ahead[i];
+    const found = await follow(root, place);
+    if (found.why) await keepLink(name, '');
+    else if (places.has(found.target)) await linkTo(name, found.target);
+    else if (found.info.isDirectory()) await copyFolder(name, found.target);
+    else await copyOne(name, found.target);
+  }
+  return { links, submodules };
 }
 
 const readJson = (file) => readFile(file, 'utf8').then(parseJsonc).then((doc) => (doc && typeof doc === 'object' ? doc : null), () => null);

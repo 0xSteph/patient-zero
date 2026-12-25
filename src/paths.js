@@ -20,6 +20,7 @@ const NOT_FOLLOWED = {
   missing: 'a link to nothing',
   secret: 'a link to a file that can hold secrets',
   around: 'a link to a folder it is in',
+  unclear: 'a link under another spelling of its name',
 };
 /** One thing that was not read, for a person. */
 export const describeUnread = ({ rel, why }) => (why ? `${rel} (${NOT_FOLLOWED[why] ?? why})` : rel);
@@ -32,7 +33,15 @@ export function describeAll(unread) {
 }
 
 /** Could hold the user's own secrets. Never sent to a model, and never read under another name. */
-const PRIVATE = /(?:^|\/)(?:\.env(?:\.(?!example|sample|template)[\w.-]+)?|\.npmrc|\.netrc|\.pypirc|\.git-credentials|credentials(?:\.json)?|id_(?:rsa|ed25519|ecdsa|dsa))$|\.(?:pem|key|p12|pfx|kdbx)$/i;
+const PRIVATE = new RegExp(
+  [
+    String.raw`(?:^|/)(?:\.env(?:\.(?!example|sample|template)[\w.-]+)?|\.envrc|(?!example|sample|template)[\w-][\w.-]*\.env)$`,
+    String.raw`(?:^|/)(?:\.npmrc|[._]netrc|\.pypirc|\.git-credentials|\.htpasswd|credentials(?:\.json)?|kubeconfig|\.kube/config|\.docker/config\.json)$`,
+    String.raw`(?:^|/)(?:secrets?\.(?:ya?ml|json|toml)|(?:client_secret|service[-_]account)[\w.-]*\.json|id_(?:rsa|ed25519|ecdsa|dsa))$`,
+    String.raw`\.(?:pem|key|p12|pfx|kdbx|tfvars|tfvars\.json)$`,
+  ].join('|'),
+  'i',
+);
 export const holdsSecrets = (rel) => PRIVATE.test(rel);
 
 export function within(dir, p) {
@@ -55,6 +64,7 @@ function isRemote(p, root) {
   const share = path.parse(root).root.toLowerCase();
   return share.length <= 3 || !p.toLowerCase().startsWith(share);
 }
+/** Windows takes both slashes, also in a link that git wrote down on another system. */
 const inParts = (p) => p.split(process.platform === 'win32' ? /[\\/]+/ : /\/+/).filter((part) => part !== '' && part !== '.');
 const MAX_HOPS = 40;
 
@@ -105,10 +115,14 @@ export async function locate(from, p) {
  */
 const clones = new Map();
 /**
- * @param {{ links: Map<string, string>, submodules: string[] }} clone where each link leads, or '' for one that is
- *   not to be followed. `submodules` are folders that git takes from other repositories
+ * @param {{ links: Map<string, string>, submodules: string[], ignoresCase?: boolean }} clone where each link leads,
+ *   or '' for one that is not to be followed. `submodules` are folders that git takes from other repositories.
+ *   `ignoresCase` when the disk finds run.sh under the name Run.sh too, and then the small file with it
  */
-export const rememberClone = (root, clone) => void clones.set(root, clone);
+export function rememberClone(root, { links, submodules, ignoresCase = false }) {
+  const fold = ignoresCase ? (name) => name.normalize('NFC').toLowerCase() : (name) => name;
+  clones.set(root, { links: new Map([...links].map(([name, to]) => [fold(name), to])), submodules, fold });
+}
 export function forgetClone(root) {
   for (const dir of [...clones.keys()]) if (within(root, dir)) clones.delete(dir);
 }
@@ -118,41 +132,42 @@ function cloneAt(root) {
   if (clones.size === 0 || clones.has(root)) return clones.get(root);
   const top = [...clones.keys()].find((dir) => within(dir, root));
   if (top === undefined) return undefined;
-  const { links, submodules } = clones.get(top);
-  const start = `${relativeTo(top, root)}/`;
-  const inside = (name) => name.startsWith(start);
+  const { links, submodules, fold } = clones.get(top);
+  const start = `${fold(relativeTo(top, root))}/`;
+  const depth = start.split('/').length - 1;
   const part = {
-    links: new Map([...links].filter(([name]) => inside(name)).map(([name, to]) => [name.slice(start.length), to])),
-    submodules: submodules.filter(inside).map((name) => name.slice(start.length)),
+    links: new Map([...links].filter(([name]) => name.startsWith(start)).map(([name, to]) => [name.slice(start.length), to])),
+    submodules: submodules.filter((name) => fold(name).startsWith(start)).map((name) => name.split('/').slice(depth).join('/')),
+    fold,
   };
   clones.set(root, part);
   return part;
 }
-const storedLinks = (root) => {
-  const links = cloneAt(root)?.links;
-  return links?.size > 0 ? links : undefined;
-};
+/** Where the stored link with this name leads, for each name in `root`. Nothing when there are no such links. */
+function storedLinks(root) {
+  const clone = cloneAt(root);
+  return clone?.links.size > 0 ? (name) => clone.links.get(clone.fold(name)) : undefined;
+}
 export const submodulesOf = (root) => cloneAt(root)?.submodules ?? [];
 
 /** Where `rel` is once every stored link in it is followed, or null when that leaves the folder. */
-function resolveStored(links, rel) {
-  let ahead = rel.split('/');
+function resolveStored(leadsTo, rel) {
+  let ahead = inParts(rel);
   const at = [];
   for (let hops = 0; ahead.length > 0; ) {
     const part = ahead.shift();
-    if (part === '' || part === '.') continue;
     if (part === '..') {
       if (at.length === 0) return null;
       at.pop();
       continue;
     }
     at.push(part);
-    const to = links.get(at.join('/'));
+    const to = leadsTo(at.join('/'));
     if (to === undefined) continue;
     hops += 1;
     if (hops > MAX_HOPS || to === '' || /^(?:[\\/]|[A-Za-z]:)/.test(to)) return null;
     at.pop();
-    ahead = [...to.split('/'), ...ahead];
+    ahead = [...inParts(to), ...ahead];
   }
   return at.join('/');
 }
@@ -169,7 +184,7 @@ export function isLink(root, rel, entry) {
   const links = storedLinks(root);
   if (!links) return false;
   const dir = resolveStored(links, path.posix.dirname(rel));
-  return links.has(dir ? `${dir}/${entry.name}` : entry.name);
+  return links(dir ? `${dir}/${entry.name}` : entry.name) !== undefined;
 }
 
 /**
@@ -181,17 +196,15 @@ export function isLink(root, rel, entry) {
  */
 export async function follow(root, rel) {
   const links = path.isAbsolute(rel) ? undefined : storedLinks(root);
-  let target;
-  if (links) {
-    const at = resolveStored(links, rel);
-    if (at === null) return { why: 'outside' };
-    target = path.join(root, at);
-  } else {
-    target = await locate(root, rel);
-    if (target === null) return { why: 'network' };
-    if (target === undefined) return { why: 'missing' };
-    if (!within(root, target)) return { why: 'outside', target };
-  }
+  const at = links ? resolveStored(links, rel) : rel;
+  if (at === null) return { why: 'outside' };
+  // Also behind a stored link: what a system makes of a name is not left to the names alone.
+  const target = await locate(root, at);
+  if (target === null) return { why: 'network' };
+  if (target === undefined) return { why: 'missing' };
+  if (!within(root, target)) return { why: 'outside', target };
+  // Found under a spelling this does not know. The small file that git wrote is not what the agent will open.
+  if (links && at !== '' && links(relativeTo(root, target)) !== undefined) return { why: 'unclear' };
   const info = await stat(target).catch(() => null);
   if (!info?.isFile() && !info?.isDirectory()) return { why: 'missing' };
   if (holdsSecrets(relativeTo(root, target)) && !holdsSecrets(rel)) return { why: 'secret' };
@@ -220,7 +233,7 @@ export const CODE_NAME = /\.(?:[cm]?[jt]sx?|py|sh|bash|zsh|ps1|psm1|bat|cmd|vbs|
  *   `partly` means that something behind the link can change without changing any of them
  */
 export async function markLink(root, rel, { why, target }, words = new Set()) {
-  const text = await readlink(path.join(root, rel)).catch(() => storedLinks(root)?.get(rel) ?? '');
+  const text = await readlink(path.join(root, rel)).catch(() => storedLinks(root)?.(rel) ?? '');
   const itself = [rel, sha256(`${why} ${text}`)];
   if (why !== 'outside' || !target) return { marks: [itself], partly: false };
 

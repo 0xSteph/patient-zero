@@ -34,14 +34,18 @@ export function parseSource(source) {
 /**
  * Download a skill source into a temporary folder without running anything from it.
  * @param {string|{ type: string, url?: string, ref?: string, sha?: string, path?: string }} source as text, or
- *   already parsed. `sha` is an exact commit and goes before `ref`; `path` is a folder in the repository.
+ *   already parsed. `inside` is the folder a local one belongs to. `sha` is an exact commit and goes before `ref`; `path` is a folder in the repository.
  * @returns {Promise<{ dir: string, revision: string|null, cleanup: () => Promise<void> }>}
  */
 export async function fetchSource(source, { cwd = process.cwd(), execFn = execProgram, fetchFn = fetch } = {}) {
   const parsed = typeof source === 'string' ? parseSource(source) : source;
   if (parsed.type === 'local') {
+    // A plugin's folder in a marketplace can be a link, which git may have written down as a small file.
+    const linked = parsed.inside && (await lookInside(await realpath(parsed.inside), path.relative(parsed.inside, parsed.path).split(path.sep).join('/')));
+    if (linked?.info.isDirectory()) return { dir: linked.target, revision: null, cleanup: async () => {} };
     const dir = path.resolve(cwd, parsed.path.replace(/^~(?=[\\/]|$)/, process.env.HOME ?? process.env.USERPROFILE ?? '~'));
-    if (!(await stat(dir)).isDirectory()) throw new Error(`${parsed.path} is not a folder`);
+    const name = parsed.inside ? path.relative(parsed.inside, parsed.path) : parsed.path;
+    if (!(await stat(dir).catch(() => null))?.isDirectory()) throw new Error(`${name} is not a folder`);
     return { dir, revision: null, cleanup: async () => {} };
   }
 
@@ -107,7 +111,9 @@ async function notInFiles(dir, execFn) {
     const small = await stat(file).then((s) => s.isFile() && s.size <= 4096, () => false);
     links.set(name, small ? await readFile(file, 'utf8') : '');
   }
-  return { links, submodules };
+  // Asked of the disk and not of the system, because both kinds exist on each.
+  const ignoresCase = await stat(path.join(dir, '.GIT')).then(() => true, () => false);
+  return { links, submodules, ignoresCase };
 }
 
 /** Download every skill a site lists in its well-known index. */

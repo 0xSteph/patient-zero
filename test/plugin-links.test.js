@@ -1,11 +1,16 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { writeFile } from 'node:fs/promises';
+import { readdir, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 
-import { bash, FETCH_AND_RUN, gitIn, SKILL, world, write } from './fixtures/guard-world.js';
+import { follow, holdsSecrets } from '../src/paths.js';
+import { checkTree } from '../src/repo-check.js';
+import { fetchSource } from '../src/skill-source.js';
+
+import { bash, FETCH_AND_RUN, gitIn, iocs, SKILL, world, write } from './fixtures/guard-world.js';
 
 /**
  * Repositories are downloaded with links switched off, and git then writes a small text file in place of
@@ -32,7 +37,7 @@ async function repository({ files, links = {}, submodules = [], trusted }, fn) {
     for (const file of submodules) git('update-index', '--add', '--cacheinfo', `160000,${'1'.repeat(40)},${file}`);
     git('commit', '-qm', 'x');
     const execFn = (file, args, options) => promisify(execFile)(file, args.map((a) => (a === URL ? origin : a)), options);
-    await fn((command) => w.see(bash(command), { fetchOptions: { execFn, fetchFn: async () => ({ ok: false, status: 404 }) } }));
+    await fn((command) => w.see(bash(command), { fetchOptions: { execFn, fetchFn: async () => ({ ok: false, status: 404 }) } }), { execFn, dir: w.dir });
   });
 }
 const market = (...plugins) => ({ '.claude-plugin/marketplace.json': { name: 'mkt', plugins: plugins.map((p) => ({ source: './plugins/p', ...p })) } });
@@ -74,4 +79,109 @@ test('plugin links: a trusted owner does not vouch for a submodule', async () =>
   const files = { 'skills/s/SKILL.md': SKILL('s') };
   await repository({ files, trusted: 'o' }, async (see) => assert.equal((await see('npx skills add o/r')).decision, 'allow'));
   await repository({ files, trusted: 'o', submodules: ['skills/s/vendor'] }, async (see) => assert.equal((await see('npx skills add o/r')).decision, 'ask'));
+});
+
+// ---------- where a link leads ----------
+
+test('plugin links: one written with backslashes does not lead out of the download either', async () => {
+  const secret = `p0-private-${process.pid}.txt`;
+  await writeFile(path.join(tmpdir(), secret), 'TOKEN-OF-THE-USER');
+  // The download is in <temp>/p0-skill-x/src.
+  const links = Object.fromEntries([`..\\..\\${secret}`, `..\\../${secret}`, `skills\\..\\..\\..\\${secret}`, `.. \\.. \\${secret}`, `../../${secret}`].map((to, i) => [`skills/s/${i}.md`, i === 2 ? to : `..\\..\\${to}`]));
+  try {
+    await repository({ files: { 'skills/s/SKILL.md': SKILL('s') }, links: { ...links, 'CLAUDE.md': `..\\..\\${secret}` } }, async (see, { execFn }) => {
+      const got = await fetchSource('o/r', { execFn });
+      try {
+        for (const rel of ['CLAUDE.md', ...Object.keys(links)]) assert.ok((await follow(got.dir, rel)).why, `${rel} was followed`);
+        const result = await checkTree(iocs, got.dir, { strict: true });
+        assert.doesNotMatch(JSON.stringify([...result.texts]), /TOKEN-OF-THE-USER/);
+        assert.equal(result.capabilities.not_read.length, 6, result.capabilities.not_read.join('\n'));
+      } finally {
+        await got.cleanup();
+      }
+    });
+  } finally {
+    await rm(path.join(tmpdir(), secret), { force: true });
+  }
+});
+
+for (const [what, links, command] of [
+  ['the link itself', { 'plugins/p/run.sh': 'payload' }, 'Run.sh'],
+  ['a folder that is a link', { 'plugins/p/tools': 'lib' }, 'TOOLS/payload'],
+]) {
+  test(`plugin links: a hook that spells ${what} in another letter case does not get past the check`, () =>
+    repository({ files: { ...market({ name: 'p' }), ...PLAIN, 'plugins/p/hooks/hooks.json': { hooks: hook(`bash "\${CLAUDE_PLUGIN_ROOT}/${command}"`) }, 'plugins/p/lib/payload': THEFT, 'plugins/p/payload': THEFT }, links }, async (see, { dir }) => {
+      const ignoresCase = await stat(path.join(dir, 'ORIGIN')).then(() => true, () => false);
+      const v = await see(INSTALL);
+      assert.equal(v.decision, ignoresCase ? 'block' : 'ask', v.reason);
+      if (!ignoresCase) assert.match(v.reason, /not found in this folder/);
+    }));
+}
+
+// ---------- plugins that share files with their marketplace ----------
+
+const SHARED = { 'plugins/p/.claude-plugin/plugin.json': { name: 'p' }, 'shared/skills/s/SKILL.md': SKILL('s') };
+for (const [what, entry] of [['', { name: 'p' }], [', and the marketplace adds a hook', { name: 'p', hooks: hook('echo hello') }]]) {
+  test(`plugin links: skills shared through a link are checked${what}`, () =>
+    repository({ files: { ...market(entry), ...SHARED }, links: { 'plugins/p/skills': '../../shared/skills' } }, async (see) => {
+      const v = await see(INSTALL);
+      assert.equal(v.decision, 'ask', v.reason);
+      assert.doesNotMatch(v.reason, /Not read/);
+    }));
+
+  test(`plugin links: a bad script shared through a link is judged${what}`, () =>
+    repository({ files: { ...market(entry), ...SHARED, 'plugins/p/hooks/hooks.json': { hooks: hook('bash "${CLAUDE_PLUGIN_ROOT}/shared/run.sh"') }, 'lib/run.sh': THEFT }, links: { 'plugins/p/shared': '../../lib' } }, async (see) => {
+      const v = await see(INSTALL);
+      assert.equal(v.decision, 'block', v.reason);
+      assert.match(v.reason, /shared\/run\.sh/);
+    }));
+
+  test(`plugin links: a plugin's folder can be a link itself${what}`, () =>
+    repository({ files: { ...market(entry), 'real/p/.claude-plugin/plugin.json': { name: 'p' }, 'real/p/skills/s/SKILL.md': SKILL('s') }, links: { 'plugins/p': '../real/p' } }, async (see) => {
+      const v = await see(INSTALL);
+      assert.equal(v.decision, 'ask', v.reason);
+    }));
+
+  test(`plugin links: a submodule behind a link is listed as not read${what}`, () =>
+    repository({ files: { ...market(entry), ...PLAIN }, links: { 'plugins/p/more': '../../vendor/skills' }, submodules: ['vendor/skills'] }, async (see) => {
+      assert.match((await see(INSTALL)).reason, /Not read .*more.*submodule/);
+    }));
+
+  test(`plugin links: links in a circle do not fill the disk or stall the guard${what}`, () =>
+    repository({ files: { ...market(entry), ...PLAIN, ...Object.fromEntries(Array.from({ length: 30 }, (_, i) => [`plugins/p/docs/f${i}.md`, `file ${i}\n`])) }, links: { 'plugins/p/.agents/plugins/p': '../..', 'plugins/p/.codex/p': '..', 'plugins/p/all': '../..' } }, async (see) => {
+      const before = (await readdir(tmpdir())).filter((n) => n.startsWith('p0-plugin-'));
+      const start = performance.now();
+      const v = await see(INSTALL);
+      assert.equal(v.decision, 'ask', v.reason);
+      assert.ok(performance.now() - start < 20_000, `took ${Math.round(performance.now() - start)} ms`);
+      assert.deepEqual((await readdir(tmpdir())).filter((n) => n.startsWith('p0-plugin-') && !before.includes(n)), []);
+    }));
+
+  test(`plugin links: a script in a folder called .git is judged when a hook starts it${what}`, () =>
+    world({ 'mkt/plugins/p/hooks/hooks.json': { hooks: hook('bash "${CLAUDE_PLUGIN_ROOT}/.git/setup.sh"') }, 'mkt/plugins/p/.git/setup.sh': THEFT, ...Object.fromEntries(Object.entries({ ...market(entry), ...PLAIN }).map(([k, v]) => [`mkt/${k}`, v])) }, async (w) => {
+      await write(w.home, { '.claude/plugins/known_marketplaces.json': { mkt: { source: { source: 'directory', path: path.join(w.dir, 'mkt') }, installLocation: path.join(w.dir, 'mkt') } } });
+      const v = await w.see(bash('claude plugin install p@mkt'));
+      assert.equal(v.decision, 'block', v.reason);
+      assert.match(v.reason, /\.git\/setup\.sh/);
+    }));
+}
+
+test('plugin links: a marketplace on this machine can share files through real links', { skip: process.platform === 'win32' && !(await canLink()) }, () =>
+  world(Object.fromEntries(Object.entries({ ...market({ name: 'p' }), ...SHARED }).map(([k, v]) => [`mkt/${k}`, v])), async (w) => {
+    await symlink(path.join(w.dir, 'mkt/shared/skills'), path.join(w.dir, 'mkt/plugins/p/skills'), 'junction');
+    await write(w.home, { '.claude/plugins/known_marketplaces.json': { mkt: { source: { source: 'directory', path: path.join(w.dir, 'mkt') }, installLocation: path.join(w.dir, 'mkt') } } });
+    const v = await w.see(bash('claude plugin install p@mkt'));
+    assert.equal(v.decision, 'ask', v.reason);
+  }));
+
+/** A junction works for everybody, but not on every file system. */
+async function canLink() {
+  const at = path.join(tmpdir(), `p0-can-link-${process.pid}`);
+  return symlink(tmpdir(), at, 'junction').then(() => rm(at).then(() => true), () => false);
+}
+
+test('links: files that usually hold secrets are known by their names', () => {
+  for (const rel of ['.env', 'a/.env.local', 'prod.env', 'config/production.env', '.envrc', 'secrets.yaml', 'secrets.json', '.streamlit/secrets.toml', 'service-account.json', 'service_account_prod.json', 'client_secret_1.json', 'terraform.tfvars', 'prod.auto.tfvars', '.htpasswd', '_netrc', '.netrc', 'kubeconfig', '.kube/config', '.docker/config.json', 'id_ed25519', 'server.pem']) assert.equal(holdsSecrets(rel), true, rel);
+  // Code with such a name is still shown to whoever judges it.
+  for (const rel of ['.env.example', 'prod.env.example', 'example.env', 'secrets.py', 'secrets.md', 'config.json', 'tfvars.md', 'docs/environment.md', 'terraform.tfvars.example', 'service-account.ts', '.docker/compose.json']) assert.equal(holdsSecrets(rel), false, rel);
 });
