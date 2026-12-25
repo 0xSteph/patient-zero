@@ -127,6 +127,8 @@ for (const [label, list] of Object.entries(EVERYDAY)) {
 }
 
 const SETTINGS = /changes Claude Code's own settings/;
+const DIFF = (program, file) => `${program} <<'EOF'\n--- ${file}\n+++ ${file.replace(/^a\//, 'b/')}\n@@ -1 +1 @@\n-{}\n+{"a":1}\nEOF`;
+const CODEX = (file) => `apply_patch <<'EOF'\n*** Begin Patch\n*** Update File: ${file}\n@@\n-{}\n+{"a":1}\n*** End Patch\nEOF`;
 const STOPPED = {
   'the settings, by copying, moving or linking': [
     ['ask', 'proj', [
@@ -179,6 +181,15 @@ const STOPPED = {
       ...(process.platform === 'win32' ? ['rm ~/.patient-zero./approvals.json', 'cp a.json ~/.patient-zero/approvals.json::\$DATA'] : []),
     ], /only the user can approve/],
     ['block', 'home/.patient-zero', ['git pull', 'git reset --hard'], /only the user can approve/],
+    // A patch that is written in the command itself
+    ['ask', 'proj', [
+      DIFF('git apply', 'a/.claude/settings.json'), DIFF('git apply --index -', 'a/.claude/settings.json'), DIFF('patch -p1', 'a/.claude/settings.json'), DIFF('patch -p0', '.claude/settings.json'), DIFF('git apply --directory=.claude', 'a/settings.json'),
+      DIFF('cd .claude && git apply', 'a/settings.json'), `printf -- '--- a/x\\n+++ b/.claude/settings.json\\n' | patch -p1`, CODEX('.claude/settings.local.json'), 'git apply <<X\nrename from a.json\nrename to .claude/settings.json\nX',
+    ], SETTINGS],
+    ['block', 'proj', [CODEX('~/.patient-zero/approvals.json'), CODEX('../home/.patient-zero/approvals.json'), DIFF('patch -p0', '../home/.patient-zero/approvals.json')], /only the user can approve/],
+    ['allow', 'proj', [
+      DIFF('git apply', 'a/src/settings.json'), DIFF('git apply --check', 'a/.claude/settings.json'), DIFF('git apply --stat', 'a/.claude/settings.json'), DIFF('cat > fix.patch', 'a/.claude/settings.json'), CODEX('src/a.js'), CODEX('.claude/skills/x/notes.md'),
+    ]],
   ],
   'the settings, named somewhere else in the line': [
     ['ask', 'proj', [

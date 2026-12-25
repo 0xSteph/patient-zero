@@ -342,6 +342,54 @@ function withPiped(command, words) {
   return words.map((w) => (w.text.includes(stands) ? { ...w, text: w.text.replaceAll(stands, '{}'), path: w.path.replaceAll(stands, '{}') } : w));
 }
 
+/** Programs that change the files which a patch names. The first is the one of Codex. */
+const PATCHES = /^(?:apply_?patch|g?patch)$/;
+/** Say what a patch would do, and do not do it. */
+const ONLY_TRIES = /^--(?:check|dry-run|stat|numstat|summary)$/;
+/** A line in a diff that names a file it changes. A date can stand behind it. */
+const DIFFED = /^(---|\+{3}|(?:rename|copy) to) (?:"(.*)"|([^\t]*))/;
+
+/**
+ * The files that a patch for Codex names. It allows blanks around such a line (codex-rs/apply-patch/src/streaming_parser.rs).
+ * This also takes one that Codex would refuse, or would read as text, since a file missed here is a way past the guard.
+ */
+export function patchedFiles(text) {
+  const out = [];
+  for (const line of text.replaceAll('\u0085', ' ').split('\n')) {
+    const [, file] = /^\*{3}\s*(?:(?:add|update|delete)\s+file|move\s+to)\b\s*:?(.*)$/is.exec(line.trim()) ?? [];
+    if (file?.trim()) out.push(file.trim());
+  }
+  return out;
+}
+
+/** The files that a diff names, as they are written and without the `a/` or `b/` in front, which is how git takes them. */
+export function diffedFiles(text, asWritten = true) {
+  const out = [];
+  for (const line of text.split('\n')) {
+    const [, how, quoted, plain = quoted] = DIFFED.exec(line) ?? [];
+    const file = plain?.trim();
+    if (!file || file === '/dev/null') continue;
+    if (asWritten || how.endsWith('to')) out.push(file);
+    if (!how.endsWith('to')) out.push(file.replace(/^[^\\/]+[\\/]+/, ''));
+  }
+  return out;
+}
+
+const inGit = (words) => programName(words[0]?.text ?? '') === 'git' && words.some((w) => /^(?:apply|am)$/.test(w.text));
+/** Does a command change what a patch names? */
+export const appliesPatch = (words) => (PATCHES.test(programName(words[0]?.text ?? '')) || inGit(words)) && !words.some((w) => ONLY_TRIES.test(w.text));
+
+/** The files a patch changes, when its text is in the command itself. */
+function patchedBy(words, texts) {
+  if (!appliesPatch(words)) return [];
+  const all = [...texts, ...words.slice(1).map((w) => w.text)].filter((text) => /\*{3}|---|\+{3}|rename to/.test(text)).flatMap((text) => [text, text.replace(/\\n|`n/g, '\n')]);
+  const at = words.findIndex((w) => /^(?:-d|-C|--directory)$/.test(w.text));
+  const dir = words[at === -1 ? words.length : at + 1]?.path ?? words.map((w) => /^(?:--directory=|-d)(.+)$/.exec(w.path)?.[1]).find(Boolean);
+  const asWritten = !inGit(words) || words.some((w) => w.text === '-p0');
+  const files = new Set(all.flatMap((text) => [...patchedFiles(text), ...diffedFiles(text, asWritten)]));
+  return [...files].map((file) => (dir ? under(dir, file) : file));
+}
+
 /**
  * Everything one command changes.
  * @param {import('./shell-syntax.js').Command} command
@@ -352,6 +400,7 @@ function withPiped(command, words) {
 export function changesOf(command, { texts = [], written = new Map() } = {}) {
   const out = write(command.output.filter((w) => !NOWHERE.test(w.text)).map(asPath));
   const own = startedBy(command);
+  out.push(...write(patchedBy(own, [...texts, ...command.input.filter((w) => w.given).map((w) => w.text)])));
   const words = withPiped(command, own).map((w) => ({ ...w, path: asPath(w) }));
   if (words.length === 0) return out;
   const [first, ...args] = words;

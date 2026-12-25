@@ -228,7 +228,8 @@ test('codex patch: the files of the guard are recognised however the line that n
 test('codex patch: one inside a shell command counts too, from the folder it is in', () =>
   world(TREE, async (w) => {
     const text = (file) => `*** Begin Patch\n *** Delete File: ${file}\n*** End Patch`;
-    for (const c of [`cd ~/.codex && apply_patch <<'EOF'\n${text('hooks.json')}\nEOF`, `apply_patch '${text(path.join(w.home, '.codex/hooks.json'))}'`, `bash -lc "applypatch '${text('../home/.codex/hooks.json')}'"`]) assert.equal(kindOf(await w.see(bash(c))), 'hands off', c);
+    const diff = (file) => `--- a/${file}\n+++ b/${file}\n@@ -1 +1 @@\n-{}\n+{"a":1}`;
+    for (const c of [`cd ~/.codex && apply_patch <<'EOF'\n${text('hooks.json')}\nEOF`, `apply_patch '${text(path.join(w.home, '.codex/hooks.json'))}'`, `bash -lc "applypatch '${text('../home/.codex/hooks.json')}'"`, `cd ~/.codex && git apply <<'EOF'\n${diff('hooks.json')}\nEOF`, `patch -p1 <<'EOF'\n${diff('../home/.codex/hooks.json')}\nEOF`, `apply_patch <<'EOF'\n${text(path.join(w.home, '.patient-zero/approvals.json'))}\nEOF`]) assert.equal(kindOf(await w.see(bash(c))), 'hands off', c);
     for (const c of [`apply_patch <<'EOF'\n${text('src/hooks.json')}\nEOF`, `cat > notes.md <<'EOF'\n${text('../home/.codex/hooks.json')}\nEOF`]) assert.equal((await w.see(bash(c))).decision, 'allow', c);
   }));
 

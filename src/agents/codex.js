@@ -11,7 +11,8 @@ import { lookAgain } from '../later-lookup.js';
 import { commandsOf, ofPlugin, pluginServers, serverStatus } from '../mcp-servers.js';
 import { within } from '../mods.js';
 import { entriesIn } from '../plugin-source.js';
-import { changesNothing, fileName, nestedCommands, onlyLooks, SHELL, withoutWrapper } from '../shell-commands.js';
+import { appliesPatch, diffedFiles, patchedFiles } from '../program-effects.js';
+import { changesNothing, fileName, nestedCommands, onlyLooks, SHELL, startedBy, withoutWrapper } from '../shell-commands.js';
 import { fromPowerShell, parse } from '../shell-syntax.js';
 import { elsewhere, findSkill, realPath as real, skillDirs } from '../skill-finder.js';
 import { githubRepo } from '../source-age.js';
@@ -200,9 +201,10 @@ function onlyPlaces(command) {
 
 /** Codex runs `apply_patch` out of a shell command itself, so what such a patch names is written to as well. */
 function patchedIn(command) {
-  if (!/apply_?patch/i.test(command.text)) return [];
-  const texts = nestedCommands(command).flatMap((s) => s.commands).flatMap((c) => [...c.words, ...c.input].map((w) => w.text)).filter((t) => t.includes('***'));
-  const files = new Set(texts.flatMap((t) => [...patched(t), ...patched(t.replace(/\\n|`n/g, '\n'))]));
+  const all = nestedCommands(command).flatMap((s) => s.commands);
+  if (!all.some((c) => appliesPatch(startedBy(c)))) return [];
+  const texts = all.flatMap((c) => [...c.words, ...c.input].map((w) => w.text)).filter((t) => /\*{3}|^(?:---|\+{3}|rename) /m.test(t));
+  const files = new Set(texts.flatMap((t) => [t, t.replace(/\\n|`n/g, '\n')]).flatMap((t) => [...patchedFiles(t), ...diffedFiles(t)]));
   return files.size === 0 ? [] : [{ words: [], input: [], output: [...files].map((text) => ({ text, path: text, inner: [] })), op: '' }];
 }
 
@@ -258,25 +260,12 @@ const ownConfigs = async ({ codexHome }) => (await readdir(codexHome).catch(() =
 /** A folder can be a link, and a command can use either name. */
 const withReal = async (files) => [...new Set([...files, ...(await each(files, async (f) => path.join(await real(path.dirname(f)), path.basename(f))))])];
 
-/**
- * The files a patch names. Codex allows blanks around such a line (codex-rs/apply-patch/src/streaming_parser.rs).
- * This also takes one that Codex would refuse, or would read as text, since a file missed here is a way past the guard.
- */
-function patched(text) {
-  const out = [];
-  for (const line of text.replaceAll('\u0085', ' ').split('\n')) {
-    const [, file] = /^\*{3}\s*(?:(?:add|update|delete)\s+file|move\s+to)\b\s*:?(.*)$/is.exec(line.trim()) ?? [];
-    if (file?.trim()) out.push(file.trim());
-  }
-  return out;
-}
-
 /** The names a file goes by: as given, and with links followed on the way to it and at the end. */
 const namesFor = async (file) => [...new Set([...(await withReal([file])), await real(file)])];
 
 /** Only the files a patch names matter here. Skills written this way are checked when they are used. */
 async function patch(text, ctx) {
-  const files = patched(text).filter((f) => !f.includes('\0')).map((f) => path.resolve(ctx.cwd, plainPath(f))).filter((f) => !elsewhere(f, ctx.cwd));
+  const files = patchedFiles(text).filter((f) => !f.includes('\0')).map((f) => path.resolve(ctx.cwd, plainPath(f))).filter((f) => !elsewhere(f, ctx.cwd));
   if (files.length === 0) return ALLOW;
   // Windows and macOS do not care about letter case.
   const lower = (list) => list.map((f) => f.toLowerCase());
