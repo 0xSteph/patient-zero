@@ -3,9 +3,9 @@ import { lstat, readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { stateDir } from './approvals.js';
 import { mentionOf, otherClaudeDir } from './claude-dir.js';
-import { CLAUDE_DIR, couldBe, reader, spellings, WILDCARD } from './command-paths.js';
+import { CLAUDE_DIR, couldBe, MAX_SPELLINGS, piecesOf, reader, spellings, WILDCARD, withoutBraces } from './command-paths.js';
 import { changesOf } from './program-effects.js';
-import { asPath, fillIn, isHarmless, nestedCommands, onlyLooks, printed, programName, startedBy, variablesIn, walk, writtenBy } from './shell-commands.js';
+import { ABSOLUTE, asPath, CHANGES_FOLDER, fillIn, isHarmless, nestedCommands, NOWHERE, onlyLooks, printed, programName, startedBy, variablesIn, walk, writtenBy } from './shell-commands.js';
 import { elsewhere, realPath as real } from './skill-finder.js';
 
 /**
@@ -17,8 +17,6 @@ const SETTINGS = ['settings.json', 'settings.local.json'];
 const MANAGED = ['managed-settings.json', 'managed-mcp.json'];
 /** Where mods and plugins are loaded from, whatever is above it. */
 const LOADED = /[\\/](?:skills|dev-mods)(?:[\\/]|$)|[\\/]\.claude[\\/]plugins(?:[\\/]|$)/i;
-/** `{a,b}` and variables with several values, all of them together. */
-const MAX_SPELLINGS = 64;
 /** Longer than any path a program could open. */
 const MAX_LENGTH = 4_096;
 /** Has a variable in it that nobody set here. */
@@ -27,6 +25,9 @@ const NOT_KNOWN = /[$`]|%\w+%|\{\}/;
 const FROM_COMMAND = /^\$\(\)$/;
 const FROM_PIPE = /^(?:\$_(?:\.\w+)?|\{\})$/;
 const ASSIGNED = /^\$=(?:\.\w+)?$/;
+/** Their first word is what they look for, unless an option says it. */
+const GREPS = /^(?:[ef]?grep|rg|ag|ack)$/;
+const SAYS_WHAT = /^(?:-[a-zA-Z]*[ef]|--(?:regexp|file|files))$/;
 /** Print the names of files below a folder. */
 const LISTS = /^(?:find|fd|fdfind|rg|grep|git|gci|get-childitem|get-item|gi)$/;
 /** What these do only depends on their words and on the files they name. */
@@ -41,6 +42,18 @@ const namesSettings = (text) => (/\.claude\b(?!\.json)|CLAUDE_CONFIG_DIR/i.test(
 /** Is there anything in a word that can be the path of a file that matters? */
 const MATTERS = /settings|managed|\.claude|patient|[*?[{$`%]/i;
 const NAMES_GUARD = /\.patient-zero\b/i;
+/** A path, also behind an option or `NAME=`. A text with spaces in it that starts another way is no path. */
+const IS_PATH = /^\S*$|^(?:-[\w-]*[:=]?|\w+=)?(?:[~$\\/.]|[A-Za-z]:[\\/])/;
+/** Options for what is left out. */
+const LEAVES_OUT = /^--?(?:exclude|ignore|glob|iglob)/;
+/** Look for a text. */
+const SEARCHES = /^(?:[efz]?grep|rg|ag|ack|sed|git|select-string|sls|findstr)$/;
+/** Hand on what is in a file, or a yes or no, but not its name. */
+const PRINTS_CONTENT = /^(?:cat|bat|batcat|jq|head|tail|tac|nl|less|more|base64|tar|zip|type|get-content|gc|test|\[|\[\[|test-path)$/;
+/** `| while read x; do ...`, `| ForEach-Object { ... }` and `| ( ... )` */
+const FEEDS_BLOCK = /^(?:read|mapfile|readarray|foreach-object|foreach|%)?$/i;
+/** Keep a name for later in the line. */
+const KEEPS_NAME = /^(?:for|select|read|mapfile|readarray|set|export|declare|typeset|local|readonly|:)$/;
 /** Code that writes, deletes or starts something. */
 const WRITES = new RegExp(
   [
@@ -66,6 +79,8 @@ const WINDOWS_WRITES = /^\[.*\]::(?:Write|Append|Copy|Move|Delete|Replace|Create
  */
 function fits(part, name) {
   if (part === name) return 2;
+  // Whatever a command prints can be anything, like a variable.
+  part = part.replace(/\$(?:\(\)|=)/g, () => '$_');
   if (!WILDCARD.test(part)) return 0;
   if (couldBe(part, name)) return /[^.]/.test(part.replace(/\[[^\]]*\]|\$\{[^}]*\}|\$\w*|`[^`]*`|%\w+%|[*?{},]/g, '')) ? 2 : 1;
   return !name.startsWith('.') && /^(?:[*?]|\[[^\]]*\]|\$\w*|\$\{[^}]*\}|\$\(\)|\{\})+$/.test(part) ? 1 : 0;
@@ -74,19 +89,9 @@ function fits(part, name) {
 /** The same for a file, where `$NAME.json` says nothing yet: only what is in front of the ending counts. */
 const spells = (part, name) => fits(part, name) === 2 && (part === name || fits(part.replace(/\.json$/, ''), name.replace(/\.json$/, '')) === 2);
 
-/** `a{b,c}d` as `abd` and `acd`, before it is split into folders. */
-function withoutBraces(text) {
-  const out = [];
-  for (const queue = [text]; queue.length > 0 && out.length < MAX_SPELLINGS; ) {
-    const next = queue.pop();
-    const m = /(?<!\$)\{([^{},]*(?:,[^{},]*)+)\}/.exec(next);
-    if (m) queue.push(...m[1].split(',', MAX_SPELLINGS).map((c) => next.slice(0, m.index) + c + next.slice(m.index + m[0].length)));
-    else out.push(next);
-  }
-  return out;
-}
-
-const partsOf = (full) => full.toLowerCase().split(/[\\/]+/).filter(Boolean);
+/** Windows opens `x` for `x.` and `x::$DATA` as well. */
+const asOpened = (part, i) => (process.platform === 'win32' && i > 0 ? part.replace(/(?<=[^. ])[. ]*(?::.*)?$/, '') : part);
+const partsOf = (full) => full.toLowerCase().split(/[\\/]+/).filter(Boolean).map(asOpened);
 const above = (place) => ({ ...place, full: path.dirname(place.full), written: place.written.slice(0, -1), parts: place.parts.slice(0, -1) });
 
 /**
@@ -279,11 +284,21 @@ export async function changesIn(command, { cwd, home }) {
           }
           for (const p of at) {
             await arrives(file, p, to, deep);
+            // `cp -r x/* skills/x` brings the folder x, one part at a time.
+            if (file && deep && LOADED.test(p.full) && /^\W*$/.test(name)) found.brought.add(path.dirname(file));
             if (link && file) places.linked(file, p.full);
           }
         }
       }
     }
+  };
+
+  /** Is a file with settings among what `find` looks for in a folder above it? */
+  const foundInside = async (place, hits) => {
+    const inside = places.namesIn(place);
+    if (!(places.isLive(place) || inside.length > 1) || !hits([...SETTINGS, ...inside, '.claude.json'])) return false;
+    for (const name of inside) if (await places.holdsSettings(path.join(place.full, name))) return true;
+    return false;
   };
 
   /** `find a b -name x -delete` */
@@ -294,7 +309,7 @@ export async function changesIn(command, { cwd, home }) {
       const [guard, claude] = [places.guard(place), places.claude(place)];
       if (guard === 'named' || (guard && names.length > 0 && hits(['.patient-zero', 'approvals.json']))) reachesGuard('changes');
       else if (guard && names.length === 0 && removes) reachesGuard('covers');
-      if (claude ? claude !== 'unknown' && (all || hits(SETTINGS)) : names.length > 0 && places.isLive(place) && hits([...SETTINGS, '.claude', '.claude.json'])) inSettings(from);
+      if (claude ? claude !== 'unknown' && (all || hits(SETTINGS)) : names.length > 0 && (await foundInside(place, hits))) inSettings(from);
     }
   };
 
@@ -307,10 +322,11 @@ export async function changesIn(command, { cwd, home }) {
         for (const change of changesOf({ ...c, words: [...c.words, { text: '-delete', path: '-delete', inner: [] }] })) if (change.how === 'found') await foundBelow({ ...change, removes }, folders);
         continue;
       }
-      for (const w of args.length > 0 ? args : [first].filter(Boolean)) {
+      const what = GREPS.test(program) && !args.some((w) => SAYS_WHAT.test(w.text)) ? args.find((w) => !/^-/.test(w.text)) : null;
+      for (const w of args.length > 0 ? args.filter((a) => a !== what) : [first].filter(Boolean)) {
         for (const place of await places.of(asPath(w), folders)) {
           if (places.guard(place) === 'named') reachesGuard('changes');
-          else if (places.settings(place) || (LISTS.test(program) && places.claude(place) && (await places.holdsSettings(place.full)))) inSettings(w.path);
+          else if (places.settings(place) || ((removes || LISTS.test(program)) && places.claude(place) && (await places.holdsSettings(place.full)))) inSettings(w.path);
         }
       }
     }
@@ -340,15 +356,19 @@ export async function changesIn(command, { cwd, home }) {
     if (how === 'listed') return isNew(piped, change.removes) ? listed(piped, change.removes) : undefined;
     if (how === 'runs') return folders.some((f) => places.guard(places.at(f)) === 'named') ? reachesGuard('changes') : undefined;
     if (how === 'code') {
+      // The same long text can be given to many programs.
+      disk.work(text.length / 100);
       if (NAMES_GUARD.test(text)) reachesGuard('changes');
       const names = places.named(text) || (SETTINGS_FILE.test(text) && folders.some((f) => fits(places.at(f).parts.at(-1) ?? '', '.claude') === 2));
       return names && WRITES.test(text.replace(PRINTS, '')) ? inSettings('.claude/settings.json') : undefined;
     }
-    if (how === 'given' && NAMES_GUARD.test(to)) return reachesGuard('changes');
+    if (how === 'given' && NAMES_GUARD.test(to)) return ABSOLUTE.test(to) && (await isElsewhere(to, folders)) ? undefined : reachesGuard('changes');
     if (how === 'given' && !MATTERS.test(to)) return;
 
     for (const feeds of new Set(places.readings(to).map(feedsOf))) if (feeds && isNew(feeds, how === 'remove')) await listed(feeds, how === 'remove');
     if (how === 'copy') return copied(change, folders);
+    // What `xargs` hands on was judged just now.
+    if (to === '{}') return;
     for (const place of await places.of(to, folders)) {
       if (how === 'remove') await removed(place, to);
       else if (places.guard(place) === 'named') reachesGuard('changes');
@@ -358,11 +378,59 @@ export async function changesIn(command, { cwd, home }) {
     }
   };
 
+  /** Is this somewhere else than the folder of the approvals? With `certain` it is not enough that nothing says so. */
+  const isElsewhere = async (word, folders, certain = true) => {
+    const at = await places.of(word, folders);
+    return at.length > 0 && at.every((p) => places.guard(p) !== 'named' && !(certain && (p.unknown || NOT_KNOWN.test(p.full))));
+  };
+  const isUnderstood = async ({ step: { folders }, changes }, certain) => {
+    for (const { how, to } of changes) if (!/^(?:write|remove|copy)$/.test(how) || !(await isElsewhere(to, folders, certain))) return false;
+    return true;
+  };
+  /**
+   * Only the person changes the folder of the approvals. So when a line names it, a program that is not known, a
+   * variable or an option that nobody could follow here is one more way to change it, and not a harmless one.
+   */
+  const mayReachGuard = async (all) => {
+    let kept = false;
+    // `test -d x && rm -r $_`
+    const usesLast = all.some(({ step }) => step.command.words.some((w) => /^\$(?:_|\{_\})(?:$|\/)/.test(w.text)));
+    const prints = new Set();
+    for (const it of all) {
+      const { command: c, folders, last, inner: isInner } = it.step;
+      const program = programName(startedBy(c)[0]?.text ?? '');
+      const names = [];
+      for (const w of [...c.words, ...c.output, ...c.input]) {
+        if (!NAMES_GUARD.test(w.text) || !(w.given ? /^\S+\s*$/ : IS_PATH).test(w.text)) continue;
+        const text = asPath(w).trim();
+        let elsewhere = SEARCHES.test(program) || ABSOLUTE.test(text);
+        for (const p of elsewhere ? piecesOf(text) : []) elsewhere &&= await isElsewhere(p, folders);
+        if (!elsewhere) names.push(w);
+      }
+      if (names.length === 0) continue;
+      if (!(await isUnderstood(it, false)) || names.some((w) => /^-/.test(w.text) && !LEAVES_OUT.test(w.text))) return true;
+      kept ||= usesLast || KEEPS_NAME.test(program) || program === '';
+      if ((PRINTS_CONTENT.test(program) && !names.some((w) => w.given)) || CHANGES_FOLDER.test(program)) continue;
+      kept ||= isInner || last?.op === '(' || assigned.includes(it.step);
+      prints.add(c);
+      // `ls -d x > list` for a later command
+      if (c.output.some((w) => !NOWHERE.test(w.text))) for (const w of names) kept ||= !(await isElsewhere(asPath(w).trim(), folders));
+    }
+    for (const it of all) {
+      const isFed = it.step.before.some((b) => prints.has(b));
+      if ((kept || isFed) && !(await isUnderstood(it, true))) return true;
+      kept ||= isFed && FEEDS_BLOCK.test(programName(startedBy(it.step.command)[0]?.text ?? ''));
+    }
+    return false;
+  };
+
   const written = new Map(nestedCommands(command).flatMap(({ commands }) => [...writtenBy(commands)]));
+  const all = [];
   for (const step of steps) {
     const { command: c } = step;
     const texts = printed(step.before);
     const changes = changesOf(c, { texts, written });
+    all.push({ step, changes });
     for (const change of changes) await judge(change, step);
     // Text that switches off every hook, on its way into a file with settings.
     const said = [...[...c.words, ...c.input].map((w) => w.text), ...texts].filter((t) => t.includes('disableAllHooks')).join('\n');
@@ -371,6 +439,7 @@ export async function changesIn(command, { cwd, home }) {
     // The brackets hold what the method is given.
     if (step.last?.op === '(' && WINDOWS_WRITES.test(step.last.words[0]?.text ?? '')) for (const w of c.words) await judge({ how: 'given', to: w.path }, step);
   }
+  if (found.guard !== 'changes' && NAMES_GUARD.test(command.text ?? command) && (await mayReachGuard(all))) reachesGuard('changes');
 
   if (found.settings.size > 0) found.print = await printOf(places, sources, `${cwd}\n${command.text ?? command}`);
   return { ...found, settings: [...found.settings], brought: [...found.brought] };

@@ -394,6 +394,21 @@ async function projectRoot(cwd) {
   return null;
 }
 
+/** `{a,b}` and variables with several values, all of them together. */
+export const MAX_SPELLINGS = 64;
+
+/** `a{b,c}d` as `acd` and `abd`, before it is split into folders. The last one comes first. */
+export function withoutBraces(text) {
+  const out = [];
+  for (const queue = [text]; queue.length > 0 && out.length < MAX_SPELLINGS; ) {
+    const next = queue.pop();
+    const m = /(?<!\$)\{([^{},]*(?:,[^{},]*)+)\}/.exec(next);
+    if (m) queue.push(...m[1].split(',', MAX_SPELLINGS).map((c) => next.slice(0, m.index) + c + next.slice(m.index + m[0].length)));
+    else out.push(next);
+  }
+  return out;
+}
+
 /** Can the pattern of one folder or file name stand for this name? */
 export function couldBe(pattern, name) {
   if (pattern === name) return true;

@@ -16,9 +16,10 @@ const RELEVANT_COMMAND = /skill|plugin|dev-mods|\bmcp\b|claw(?:d)?hub|patient-ze
 const RELEVANT_HERE = /\.(?:claude|agents)(?![\w-])|CLAUDE_CONFIG_DIR|approvals\.json|(?:^|[\s\\/"'=:])\.(?:p?a?t?i?e?n?t?-?z?e?r?|c?l?a?u?d?e?)[*?[{]/i;
 
 /** Copies, unpacks or deletes something, for example all of the home folder or into this one. `.claude` can be in it. */
-const MOVES = /\b(?:cp|mv|ln|rm|rsync|scp|ditto|install|tar|bsdtar|unzip|7za?|clone|degit|tiged|copy|xcopy|robocopy|move|del|erase|rd|rmdir|ri|(?:copy|move|remove)-item|expand-archive)\b/i;
-const HOME_ITSELF = /(?:^|[\s"'=])(?:~|\$(?:env:)?\{?(?:HOME|USERPROFILE)\}?|(?:\/home|\/Users|(?:\/[a-z]|[a-z]:)[\\/]Users)[\\/][^\s\\/"';&|]+|\/root)["']?[\\/]?[.*]?["']?(?=$|[\s;&|)])/im;
-const TO_HERE = /\s["']?\.[\\/]?["']?[ \t]{0,9}(?:$|[\n;&|)])/;
+const MOVES = /\b(?:cp|mv|ln|rm|rsync|scp|ditto|install|tar|bsdtar|unzip|7za?|clone|degit|tiged|copy|xcopy|robocopy|move|del|erase|rd|rmdir|ri|(?:copy|move|remove)-item|expand-archive|delete)\b/i;
+const HOME_ITSELF = /(?:^|[\s"'=])(?:~|\$(?:env:)?\{?(?:HOME|USERPROFILE)\}?|%USERPROFILE%|(?:\/home|\/Users|(?:\/[a-z]|[a-z]:)[\\/]Users)[\\/][^\s\\/"';&|]+|\/root)["']?[\\/]?[.*]?["']?(?=$|[\s;&|)])/im;
+/** `cp -r x/. .`, also with an option or `2>/dev/null` behind it. */
+const TO_HERE = /\s["']?(?:\.\.?|\$\{?PWD\}?|\$\(pwd\)|`pwd`)["']?[\\/]?["']?[ \t]{0,9}(?:$|[\n;&|)]|[ \t]-|\d?>)/;
 /** `claude -p "/deploy"` */
 const CLAUDE = /\bclaude(?:-code)?(?:@[\w.-]+|\.exe|\.cmd)?["']?\s/i;
 const PRINTS = /\s(?:-[a-z]*p[a-z]*|--print)(?=[\s=]|$)/;
@@ -42,7 +43,9 @@ export function isRelevant(event, moved) {
 }
 
 function isRelevantCommand(command, cwd, moved) {
-  if (RELEVANT_COMMAND.test(command) || RELEVANT_COMMAND.test(cwd) || RELEVANT_HERE.test(command)) return true;
+  // A shell reads `.cl"au"de` and `.cl\aude` as `.claude`.
+  const plain = command.replace(/\\\r?\n|["'`\\]/g, '');
+  if (RELEVANT_COMMAND.test(cwd) || [command, plain].some((text) => RELEVANT_COMMAND.test(text) || RELEVANT_HERE.test(text))) return true;
   // In the folder of the settings nothing has to name it.
   if (/[\\/]\.claude[\\/]?$/i.test(cwd) || (/[\\/]\.claude[\\/]/i.test(cwd) && /settings/i.test(command))) return true;
   if (moved && (mentionOf(moved).test(command) || path.relative(moved, cwd) === '' || (/settings/i.test(command) && !/^\.\.|^[a-z]:|^\//i.test(path.relative(moved, cwd))))) return true;

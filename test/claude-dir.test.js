@@ -194,6 +194,7 @@ test('claude dir: a command that changes that folder in another way is noticed, 
         'tar xzf setup.tgz -C ~/.claude-work', 'echo {} > "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json"', 'echo {} > ~/.claude-work/.claude.json', 'D=~/.claude-work; echo {} > $D/settings.json',
         `node -e "require('fs').writeFileSync(process.env.CLAUDE_CONFIG_DIR + '/settings.json', '{}')"`, `python3 -c "open('/x/.claude-work/settings.json', 'w').write('{}')"`,
         ['echo {} > settings.json', w.work], ['rm settings.json', w.work], ['echo {} > ../settings.json', path.join(w.work, 'skills')],
+        'find ~ -name settings.json -delete', 'find ~/.claude-work -name "*.json" -delete', 'find ~ -name .claude-work -exec rm -rf {} +',
         // The other account keeps its protection.
         'echo {} > ~/.claude/settings.json',
       ];
