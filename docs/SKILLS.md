@@ -301,7 +301,10 @@ This was written from the [Codex docs](https://learn.chatgpt.com/docs/hooks) and
 |---|---|
 | `UserPromptSubmit` | Skills you name in a message, as `$name` or as a link to a `SKILL.md` |
 | `PreToolUse` | Reading or running an installed skill, commands that install skills, plugins and MCP servers, MCP tool calls, and changes to the guard's own files |
-| `SessionStart` | Lists plugins and MCP servers you have not approved |
+| `PostToolUse` | After a call to an MCP server, its package is looked up again, at most once a day. Codex does not wait for it |
+| `SessionStart` | Lists plugins and MCP servers you have not approved, and known malware, also when you approved it before it was found out |
+
+If you use `CLAUDE_CONFIG_DIR`, run this in a terminal where it is set. The guard then protects the Claude Code settings in that folder.
 
 Install commands it reads: the same as for Claude Code, plus `codex plugin`, `codex mcp add` and the script behind Codex's `$skill-installer`.
 
@@ -314,7 +317,7 @@ The rules, the way commands are read, what an approval covers and the [second op
 - **It looks where Codex looks:** `~/.codex/skills`, `~/.agents/skills`, `.agents/skills` and `.codex/skills` in the project and the folders above it, `/etc/codex/skills` (`%ProgramData%\OpenAI\Codex\skills` on Windows) and installed plugins. Plugins to install are looked up in the marketplaces in `config.toml`, and in one that the project or your home folder has.
 - **The skills that come with Codex are trusted from the start,** and still checked for threats. They are recognised by their name in `~/.codex/skills/.system`. You are asked about any other skill in there, and commands and patches that write to that folder are stopped.
 - **Mods don't run in Codex.** They are part of Claude Code. The question still warns about one, because an approval counts there too, and the guard never approves one by itself.
-- **Commands that change the settings of Codex or Claude Code are stopped,** such as writing to `config.toml` or `.claude/settings.json` in a shell. You can run them yourself. Reading them, `git add`, `git diff` and a commit message that names them are fine. Patches to `config.toml` are stopped only when they switch off hooks, and patches to the settings of Claude Code are not stopped. For the rest, the sandbox and approvals of Codex apply.
+- **Commands that change the settings of Codex or Claude Code are stopped,** such as writing to `config.toml` or `.claude/settings.json` in a shell. You can run them yourself. Reading them, `git add`, `git diff` and a commit message that names them are fine. Patches to `config.toml` are stopped only when they switch off hooks, and patches to the settings of Claude Code are not stopped, unless they are written in a shell command. For the rest, the sandbox and approvals of Codex apply.
 - **The second opinion is one setting for both agents.** Installing for Codex leaves it as it is, unless you add `--ai` or `--no-ai`. It still runs through Claude Code, unless you name a program of your own with `--ai-command`.
 
 **What it does not cover:**
