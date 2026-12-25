@@ -17,6 +17,7 @@ jobs:
     name: publish to npm
     needs: package
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     permissions:
       contents: read
       id-token: write  # npm trusted publishing: no token to store, leak or expire

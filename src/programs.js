@@ -22,9 +22,5 @@ export function findProgram(name, { platform = process.platform, env = process.e
   throw Object.assign(new Error(`${name} was not found`), { code: 'ENOENT' });
 }
 
-/**
- * execFile with a program from PATH and never from the current folder. npm and pnpm are .cmd files on
- * Windows, which only a shell can start. cmd.exe looks them up itself, and safe-start.js keeps it out
- * of the current folder.
- */
-export const execProgram = async (name, args, options) => execFileAsync(options?.shell ? name : findProgram(name), args, options);
+/** execFile with a program from PATH and never from the current folder. */
+export const execProgram = async (name, args, options) => execFileAsync(findProgram(name), args, options);

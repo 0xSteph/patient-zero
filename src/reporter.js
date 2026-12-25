@@ -1,4 +1,5 @@
 import pc from 'picocolors';
+import { describeAi } from './ai-lines.js';
 import { describe, warnings } from './capabilities.js';
 import { clean } from './text.js';
 
@@ -23,7 +24,10 @@ const SEVERITY_STYLES = {
  *   durationMs: number,
  *   iocSource: string,
  *   iocAgeMs: number,
- * }} args
+ *   mods?: Array<{ name: string|null, path: string }>,
+ *   notChecked?: string[],
+ *   source?: string,
+ * }} args `source` is the folder or address that was checked
  * @returns {string} the rendered text (write to stdout via the caller)
  */
 export function renderTerminal(args) {
@@ -32,12 +36,14 @@ export function renderTerminal(args) {
   const header = pc.bold(`patient-zero v${packageVersion()}`);
   lines.push('');
   lines.push(header);
+  if (args.source) lines.push(`Checked      ${printable(args.source)}`);
   lines.push('');
 
   // 1. Destructive-failsafe banner FIRST if any finding is in a destructive-failsafe family.
   const failsafeFindings = findings.filter((f) => {
     const fam = iocs.attack_families?.[f.indicator.attack_family];
-    return fam?.destructive_failsafe === true;
+    // Low is for an example in a test, which nobody installed.
+    return fam?.destructive_failsafe === true && f.indicator.severity !== 'low';
   });
   if (failsafeFindings.length > 0) {
     const families = new Set(failsafeFindings.map((f) => iocs.attack_families[f.indicator.attack_family].display_name));
@@ -55,7 +61,7 @@ export function renderTerminal(args) {
     // Never print a green tick over a scan that did not finish.
     const unread = args.capabilities?.not_read.length ?? 0;
     // A green tick above a warning is what people would remember.
-    const worries = args.sourceAge?.hold || (args.capabilities && warnings(args.capabilities).length > 0);
+    const worries = args.sourceAge?.hold || args.mods?.length > 0 || (args.capabilities && warnings(args.capabilities).length > 0);
     lines.push(
       errors.length > 0
         ? `${pc.yellow('⚠️ ')} Nothing found, but the scan is incomplete. See the errors below.`
@@ -84,6 +90,15 @@ export function renderTerminal(args) {
     }
   }
 
+  if (args.mods?.length > 0) {
+    lines.push(pc.bold('Changes Claude Code itself'));
+    lines.push(pc.dim('──────────────────────────'));
+    for (const mod of args.mods) lines.push(`  ${mod.name ? `Plugin "${clean(mod.name)}"  ` : ''}${printable(mod.path)}`);
+    lines.push(pc.yellow('  These are mods: code that runs inside Claude Code with all your rights. A mod is not proof of malware,'));
+    lines.push(pc.yellow('  but it can approve actions for you and switch off protection. Remove any you do not recognise.'));
+    lines.push('');
+  }
+
   if (args.capabilities) {
     lines.push(pc.bold('What it can do'));
     lines.push(pc.dim('──────────────'));
@@ -96,6 +111,13 @@ export function renderTerminal(args) {
     lines.push(pc.bold('AI second opinion'));
     lines.push(pc.dim('─────────────────'));
     for (const line of describeAi(args.ai)) lines.push(`  ${line}`);
+    lines.push('');
+  }
+
+  if (args.notChecked?.length > 0) {
+    lines.push(pc.bold('Not checked'));
+    lines.push(pc.dim('───────────'));
+    for (const what of args.notChecked) lines.push(pc.yellow(`  ${printable(what)}`));
     lines.push('');
   }
 
@@ -114,16 +136,6 @@ export function renderTerminal(args) {
 
   lines.push('');
   return lines.join('\n');
-}
-
-/** What the AI did, worded so that silence is never taken for approval. */
-export function describeAi({ findings, sent, total, held, error }) {
-  if (error) return [`No opinion: ${error}. This is not a pass.`];
-  const kept = held.length > 0 ? ` ${held.length} that could hold secrets ${held.length === 1 ? 'was' : 'were'} not sent.` : '';
-  return [
-    findings.length > 0 ? `It raised ${findings.length} concern${findings.length === 1 ? '' : 's'}, listed above. It can be wrong.` : 'It raised no concerns. That does not mean this is safe.',
-    `It read ${sent} of ${total} files.${kept}${sent + held.length < total ? ' The rest were over the size limit.' : ''}`,
-  ];
 }
 
 function renderFinding(finding, repeated) {
@@ -158,7 +170,7 @@ function renderArtifact(finding) {
   const { indicator: ind, artifact: art } = finding;
   switch (ind.type) {
     case 'package':
-      return `${pc.bold('Package:')} ${printable(art.name)}@${printable(art.version)} in ${printable(art.lockfile)}`;
+      return `${pc.bold('Package:')} ${printable(art.name)}@${printable(art.version)} in ${printable(art.lockfile)}${art.claimed ? `, where the entry says ${printable(art.claimed)}` : ''}`;
     case 'file':
       return `${pc.bold('File:')} ${printable(art.path)}`;
     case 'process':
@@ -202,6 +214,8 @@ function renderScanLine(scanned, skipped) {
   }
   if (scanned.skills_found != null) parts.push(`${scanned.skills_found} agent skills`);
   if (scanned.agent_parts_found) parts.push(`${scanned.agent_parts_found} other agent parts`);
+  if (scanned.installed_plugins != null) parts.push(`${scanned.installed_plugins} installed plugins`);
+  if (scanned.own_hooks != null) parts.push(`${scanned.own_hooks} hooks of your own`);
   if (scanned.processes_checked != null) parts.push(`${scanned.processes_checked} processes`);
   if (scanned.configs_found != null) parts.push(`${scanned.configs_found} MCP configs`);
   if (scanned.repos_checked != null) parts.push(`${scanned.repos_checked} repos`);
@@ -254,10 +268,13 @@ export function renderJson(args) {
         attack_family_count: args.iocs.attack_family_count,
         indicator_count: args.iocs.indicator_count,
       },
+      ...(args.source ? { source: args.source } : {}),
       scanned: args.scanned,
       skipped: args.skipped,
       errors: args.errors,
+      not_checked: args.notChecked ?? [],
       ...(args.capabilities ? { capabilities: args.capabilities } : {}),
+      ...(args.mods ? { mods: args.mods } : {}),
       ...(args.ai ? { ai: { read: args.ai.sent, total: args.ai.total, held_back: args.ai.held.length, error: args.ai.error ?? null, concerns: args.ai.findings.length } } : {}),
       ...(args.sourceAge ? { source_age: args.sourceAge } : {}),
       findings: args.findings.map((f) => ({

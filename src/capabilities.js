@@ -1,4 +1,5 @@
-import { ENV_DUMP, NETWORK, reverseShell, runsDecoded, runsDownload, runsSavedDownload } from './patterns.js';
+import { strongestFirst } from './allowed-rules.js';
+import { ENV_DUMP, ENV_TAKEN, NETWORK, reverseShell, runsDecoded, runsDownload, runsSavedDownload } from './patterns.js';
 import { clean, joinLines } from './text.js';
 
 /**
@@ -44,7 +45,7 @@ export const DOWNLOAD_AND_RUN = {
 };
 
 export function emptyCapabilities() {
-  return { scripts: {}, starts: [], reads: [], contacts: [], runs_downloads: false, redirects_packages: [], installs_packages: false, preapproved: [], not_read: [] };
+  return { mods: [], scripts: {}, starts: [], reads: [], contacts: [], runs_downloads: false, redirects_packages: [], installs_packages: false, preapproved: [], marketplaces: [], turns_on: [], not_read: [], not_opened: [] };
 }
 
 /**
@@ -74,9 +75,9 @@ function addText(cap, text, code) {
   const body = lines.join('\n');
   if (DOWNLOAD_AND_RUN.test(body)) cap.runs_downloads = true;
   if (INSTALLS.test(body)) cap.installs_packages = true;
-  if (code && ENV_DUMP.test(body)) push(cap.reads, 'all your environment variables');
-
   const networked = code && NETWORK.test(body);
+  if (code && (networked ? ENV_TAKEN : ENV_DUMP).test(body)) push(cap.reads, 'all your environment variables');
+
   for (const line of lines) {
     const negated = NEGATED.test(line);
     if (code ? networked : PROSE_NETWORK.test(line) && !negated) {
@@ -97,19 +98,24 @@ const push = (list, value) => {
 /** Combinations worth stopping at, even when no single part is unusual. */
 export function warnings(cap) {
   const out = [];
+  if (cap.mods?.length > 0) out.push('A mod runs inside Claude Code with all your rights. It can approve actions for you and switch off protection such as patient-zero.');
   if (cap.reads.length > 0 && (cap.contacts.length > 0 || cap.runs_downloads)) out.push('It can read credentials and also reach the internet.');
   if (cap.runs_downloads) out.push('It downloads code and runs it straight away.');
   if (cap.redirects_packages.length > 0) out.push('It changes where your packages are downloaded from.');
+  if (cap.not_read.some((f) => /(?:^|\/)SKILL\.md \(/i.test(f))) out.push('Its main instructions were not read, so nothing here says what it tells the agent to do.');
   if (cap.not_read.some((f) => /\.(?:pyc|exe|dll|so|dylib|node|wasm|scr|msi|jar)$/i.test(f))) out.push('It contains compiled code that cannot be read.');
   return out;
 }
 
-const list = (values, max = 4) => values.slice(0, max).map((v) => clean(v, 60)).join(', ') + (values.length > max ? ` and ${values.length - max} more` : '');
+const list = (values, max = 4, length = 60) => values.slice(0, max).map((v) => clean(v, length)).join(', ') + (values.length > max ? ` and ${values.length - max} more` : '');
 
 /** The summary as plain lines. Built only from facts we extracted, never from the skill's own wording. */
 export function describe(cap) {
   const scripts = Object.values(cap.scripts).reduce((a, b) => a + b, 0);
+  const shops = cap.marketplaces?.length > 0 && `the marketplace${cap.marketplaces.length === 1 ? '' : 's'} ${list(cap.marketplaces, 3, 120)}`;
+  const plugins = cap.turns_on?.length > 0 && list(cap.turns_on);
   const rows = [
+    ['Changes', cap.mods?.length > 0 && `Claude Code itself, with a mod: ${list(cap.mods, 3)}`],
     ['Runs', scripts > 0 && `${scripts} script${scripts === 1 ? '' : 's'} (${Object.keys(cap.scripts).join(', ')})`],
     ['Starts', cap.starts.length > 0 && `by itself: ${list(cap.starts)}`],
     ['Reads', cap.reads.length > 0 && list(cap.reads, 6)],
@@ -117,8 +123,11 @@ export function describe(cap) {
     ['Downloads', cap.runs_downloads && 'code and runs it'],
     ['Installs', cap.installs_packages && 'extra packages'],
     ['Redirects', cap.redirects_packages.length > 0 && `package downloads to ${list(cap.redirects_packages)}`],
-    ['Pre-approved', cap.preapproved.length > 0 && list(cap.preapproved)],
-    ['Not read', cap.not_read.length > 0 && `${cap.not_read.length} file${cap.not_read.length === 1 ? '' : 's'} (${list(cap.not_read, 3)})`],
+    ['Pre-approved', cap.preapproved.length > 0 && list(strongestFirst(cap.preapproved))],
+    ['Adds', shops && `${shops}${plugins ? ` and turns on ${plugins}` : ''}`],
+    ['Turns on', !shops && plugins],
+    ['Not read', cap.not_read.length > 0 && `${cap.not_read.length} file${cap.not_read.length === 1 ? '' : 's'} (${list(cap.not_read, 3, 120)})`],
+    ['Not opened', cap.not_opened?.length > 0 && list(cap.not_opened)],
   ].filter(([, v]) => v);
   if (rows.length === 0) rows.push(['Contains', 'instructions only']);
   return [...rows.map(([k, v]) => `${k.padEnd(13)}${v}`), ...warnings(cap).map((w) => `Warning: ${w}`)];
@@ -126,10 +135,11 @@ export function describe(cap) {
 
 /** What a changed skill can do now that it could not do when it was approved. */
 export function newAbilities(before, now) {
-  const added = (key) => now[key].filter((v) => !(before[key] ?? []).includes(v));
+  const added = (key) => (now[key] ?? []).filter((v) => !(before[key] ?? []).includes(v));
   const count = (cap) => Object.values(cap.scripts ?? {}).reduce((a, b) => a + b, 0);
   const more = count(now) - count(before);
   return [
+    added('mods').length > 0 && `changes Claude Code itself, with a mod: ${list(added('mods'), 3)}`,
     more > 0 && `has ${more} more script${more === 1 ? '' : 's'}`,
     added('starts').length > 0 && `starts by itself: ${list(added('starts'))}`,
     added('reads').length > 0 && `reads ${list(added('reads'))}`,
@@ -137,7 +147,9 @@ export function newAbilities(before, now) {
     now.runs_downloads && !before.runs_downloads && 'downloads code and runs it',
     now.installs_packages && !before.installs_packages && 'installs extra packages',
     added('redirects_packages').length > 0 && `redirects package downloads to ${list(added('redirects_packages'))}`,
-    added('preapproved').length > 0 && `pre-approves ${list(added('preapproved'))}`,
-    added('not_read').length > 0 && `has files that could not be read (${list(added('not_read'), 3)})`,
+    added('preapproved').length > 0 && `pre-approves ${list(strongestFirst(added('preapproved')))}`,
+    added('marketplaces').length > 0 && `adds the marketplace ${list(added('marketplaces'), 3, 120)}`,
+    added('turns_on').length > 0 && `turns on ${list(added('turns_on'))}`,
+    added('not_read').length > 0 && `has files that could not be read (${list(added('not_read'), 3, 120)})`,
   ].filter(Boolean);
 }

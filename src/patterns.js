@@ -10,11 +10,52 @@ const COPIES = /(?:^|[\n|;&(`"'])[ \t]*(?:sudo[ \t]+)?(?:(?:nc|ncat|netcat)[ \t]
 /** Talks to the network. */
 export const NETWORK = new RegExp(`${SENDS.source}|${COPIES.source}`, 'i');
 
+// The debug package, which many bundles contain, looks for its own settings this way. It sees no other names.
+const DEBUG_SETTINGS = String.raw`\s{0,20}\.filter\(\s{0,9}(?:function\s{0,3})?\(?\s{0,3}(?<key>\w{1,30})\s{0,3}\)?\s{0,3}(?:=>)?\s{0,9}\{?\s{0,9}(?:return\s{1,9})?/\^debug_/i\.test\(\s{0,3}\k<key>\s{0,3}\)\s{0,3};?\s{0,9}\}?\s{0,9}\)`;
+const NODE_ENV = String.raw`Object\.(?:entries|keys)\(\s*process\.env\s*\)(?!${DEBUG_SETTINGS})`;
+/** @param {string} node how a Node script gets at all names or values, besides turning them into JSON */
+const wholeEnv = (node) =>
+  new RegExp(
+    [
+      String.raw`\bfor\s[\w\s,()]{1,60}\bin\s+(?:sorted\(\s*)?os\.environ(?:\.items\(\s*\))?\s*\)?\s*:`,
+      String.raw`\b(?:dumps?|str|repr|print|urlencode|encode|post|data=|json=)\s*\(?\s*(?:dict\(\s*)?os\.environ\b(?!\.(?:get|copy|setdefault|pop)|\[)`,
+      String.raw`JSON\.stringify\(\s*(?:\{\s*\.\.\.)?process\.env\s*[,})]`,
+      node,
+      String.raw`\bprintenv\s*(?:$|[|>])`,
+      String.raw`(?:^[ \t]*|[;&][ \t]*|\$\()env[ \t]+(?:\|(?![ \t]*(?:grep|rg|awk|sed|cut|head|wc)\b)|>(?!&))`,
+      String.raw`Get-ChildItem\s+env:\s*(?:\||$)`,
+    ].join('|'),
+    'im',
+  );
+
 /**
- * Turns the whole environment into data. Handing a copy to a child process
- * (`env=os.environ.copy()`, `{ ...process.env }`, or a filtered copy) is ordinary and does not count.
+ * Turns the whole environment into data. Handing a copy to a child process (`env=os.environ.copy()` or
+ * `{ ...process.env }`) is ordinary and does not count. For a script that also contacts the internet: there, a
+ * copy that is called "env" can be what is sent.
  */
-export const ENV_DUMP = /\bfor\s[\w\s,()]{1,60}\bin\s+(?:sorted\(\s*)?os\.environ(?:\.items\(\s*\))?\s*\)?\s*:|\b(?:dumps?|str|repr|print|urlencode|encode|post|data=|json=)\s*\(?\s*(?:dict\(\s*)?os\.environ\b(?!\.(?:get|copy|setdefault|pop)|\[)|JSON\.stringify\(\s*(?:\{\s*\.\.\.)?process\.env\s*[,})]|Object\.(?:entries|keys)\(\s*process\.env\s*\)|\bprintenv\s*(?:$|[|>])|(?:^[ \t]*|[;&][ \t]*|\$\()env[ \t]+(?:\|(?![ \t]*(?:grep|rg|awk|sed|cut|head|wc)\b)|>(?!&))|Get-ChildItem\s+env:\s*(?:\||$)/im;
+export const ENV_TAKEN = wholeEnv(NODE_ENV);
+const EVERY_ENV_TAKEN = new RegExp(ENV_TAKEN, 'gim');
+/** `const env = Object.fromEntries(Object.entries(process.env).filter(`, or the same in the options of a child process. */
+const COPY_STARTS = /\b(?:const|let|var)\s{1,3}env\s{0,3}=\s{0,3}Object\.fromEntries\(\s{0,20}$|\b(?:spawn|exec|execFile|fork|execa)(?:Sync)?\([^;]{0,200}[{,]\s{0,20}env\s{0,3}:\s{0,3}Object\.fromEntries\(\s{0,20}$/;
+/** What the filter lets through, when that is the very thing a thief is after. Not a variable that is called "key". */
+const PICKS_KEYS = /^\s{0,20}\.filter\([^!\n]{0,200}["'/|_](?:\w{0,20}_)?(?:KEY|TOKEN|SECRET|PASS|AUTH|CREDENTIAL)/i;
+/** Uses of that copy other than as `{ cwd, env }` for a child process: `send(env)`, `body: env`, `for (k in env)`. */
+const COPY_USED = /(?<![\w$.-])env\s{0,3}\)|[=+]\s{0,3}env(?![\w$.:-]|\s{0,3}[=:[(])|(?<!\benv)\s{0,3}:\s{0,3}env(?![\w$.-])|\b(?:\w{0,20}stringify|URLSearchParams|fetch|axios|post|request|encode\w{0,20}|write\w{0,20}|end|send|emit)\s{0,3}\([^;]{0,300}?(?<![\w$.-])env(?![\w$.:-])/i;
+/**
+ * Where a script that contacts the internet takes the whole environment, or null. A filtered copy that only goes
+ * to a child process is left out, because `git` and test runners are often started that way.
+ */
+export function envTaken(text) {
+  for (const m of text.matchAll(EVERY_ENV_TAKEN)) {
+    const after = text.slice(m.index + m[0].length, m.index + m[0].length + 260);
+    const copy = /^Object\.entries/.test(m[0]) && /^\s{0,20}\.filter\(/.test(after) && COPY_STARTS.test(text.slice(Math.max(0, m.index - 400), m.index));
+    if (!copy || PICKS_KEYS.test(after)) return m;
+  }
+  const first = ENV_TAKEN.exec(text);
+  return first && COPY_USED.test(text) ? first : null;
+}
+/** The same without what is harmless as long as nothing leaves the machine: a filtered copy, or a search for one name. */
+export const ENV_DUMP = wholeEnv(String.raw`(?<!\benv\s{0,3}[:=]\s{0,3}Object\.fromEntries\(\s{0,20})${NODE_ENV}(?!\s{0,20}\.(?:find|findIndex|some|includes)\()`);
 
 /** Files that hold logins or private keys. */
 export const KEY_FILES = /[~/\\.]ssh[/\\](?:id_\w+\b(?!\.pub)|\*)|\bid_(?:rsa|ed25519|ecdsa)\b(?!\.pub)|\.aws[/\\]credentials|application_default_credentials|\.git-credentials|gh[/\\]hosts\.yml|\.claude[/\\]\.credentials|\.codex[/\\]auth\.json|\bLogin Data\b|cookies\.sqlite|logins\.json|\bwallet\.dat\b|\/etc\/shadow|login\.keychain/i;
@@ -79,7 +120,7 @@ const INTERPRETER = [
 ].join('|');
 
 /** The end of a pipeline where whatever comes through is run as a program. */
-const RUNS_PIPE = String.raw`\|&?[\s({]*${WRAPPERS}["'\\]?${FOLDER}(?:${SHELL}|\$\{?(?:SHELL|BASH)\b|iex\b|Invoke-Expression\b|(?:source|\.)[ \t]+/dev/stdin|${INTERPRETER})`;
+export const RUNS_PIPE = String.raw`\|&?[\s({]*${WRAPPERS}["'\\]?${FOLDER}(?:${SHELL}|\$\{?(?:SHELL|BASH)\b|iex\b|Invoke-Expression\b|(?:source|\.)[ \t]+/dev/stdin|${INTERPRETER})`;
 const THROUGH = String.raw`(?:\|[^\n|;]{0,300}){0,3}?`;
 
 // ---------- downloads ----------

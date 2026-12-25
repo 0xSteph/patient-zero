@@ -62,7 +62,7 @@ export function renderMarkdown(args) {
   }
 
   if (findings.length === 0) {
-    lines.push(errors?.length ? '## ⚠️ Nothing found, but the scan is incomplete' : '## ✅ No known threats found');
+    lines.push(errors?.length ? '## ⚠️ Nothing found, but the scan is incomplete' : args.mods?.length > 0 ? '## ⚠️ No known threats found, but read the warning below' : '## ✅ No known threats found');
     lines.push('');
   } else {
     lines.push('## Findings');
@@ -86,6 +86,17 @@ export function renderMarkdown(args) {
     }
   }
 
+  if (args.mods?.length > 0) {
+    lines.push('## Changes Claude Code itself');
+    lines.push('');
+    lines.push('Mods run inside Claude Code with all your rights. One is not proof of malware, but it can approve actions and switch off protection. Remove any you do not recognise.');
+    lines.push('');
+    for (const mod of args.mods) lines.push(`- \`${mod.path.replace(/[\x00-\x1f`]/g, '?')}\``);
+    lines.push('');
+  }
+
+  // Findings say something was found, not that everything was looked at.
+  if (findings.length > 0 && errors?.length) lines.push('**This scan is incomplete. See the errors below.**', '');
   lines.push('## Scanner summary');
   lines.push('');
   lines.push('| Scanner | Counted |');
@@ -93,6 +104,8 @@ export function renderMarkdown(args) {
   if (scanned.lockfiles_found != null) lines.push(`| Lockfiles | ${scanned.lockfiles_found} |`);
   if (scanned.packages_checked != null) lines.push(`| Packages | ${scanned.packages_checked}${scanned.packages_checked_osv ? ' (live OSV.dev)' : ''} |`);
   if (scanned.skills_found != null) lines.push(`| Agent skills | ${scanned.skills_found} |`);
+  if (scanned.installed_plugins != null) lines.push(`| Installed plugins | ${scanned.installed_plugins} |`);
+  if (scanned.own_hooks != null) lines.push(`| Hooks of your own | ${scanned.own_hooks} |`);
   if (scanned.configs_found != null) lines.push(`| MCP configs | ${scanned.configs_found} |`);
   if (scanned.paths_checked != null) lines.push(`| Local paths | ${scanned.paths_checked} |`);
   if (scanned.processes_checked != null) lines.push(`| Processes | ${scanned.processes_checked} |`);
@@ -101,6 +114,12 @@ export function renderMarkdown(args) {
 
   if (skipped?.length) {
     lines.push(`**Skipped:** ${skipped.join(', ')}`);
+    lines.push('');
+  }
+  if (args.notChecked?.length) {
+    lines.push('## Not checked');
+    lines.push('');
+    for (const what of args.notChecked) lines.push(`- ${what}`);
     lines.push('');
   }
   if (errors?.length) {
@@ -146,7 +165,7 @@ function describeArtifact(finding) {
   const a = finding.artifact;
   switch (finding.indicator.type) {
     case 'package':
-      return `\`${a.name}@${a.version}\` in \`${a.lockfile}\``;
+      return `\`${a.name}@${a.version}\` in \`${a.lockfile}\`${a.claimed ? `, where the entry says \`${a.claimed}\`` : ''}`;
     case 'file':
       return `\`${a.path}\``;
     case 'process':

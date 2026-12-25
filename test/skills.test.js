@@ -195,6 +195,10 @@ for (const [command, expected] of [
   ['cd /tmp && bunx skills i "a/b" && echo ok', ['a/b']],
   ['npx add-skill a/b', ['a/b']],
   ['npx skills add a/b; npx skills add c/d', ['a/b', 'c/d']],
+  // Not known, and that is no reason to say nothing.
+  ['echo a/b | xargs npx skills add -g -y > log', ['{}']],
+  ['xargs -n1 npx skills add <<< a/b', ['{}']],
+  ['ls | xargs npx skills list', []],
   ['npx skills list', []],
   ['grep -r skills add', ['add'].slice(1)],
   ['npm test', []],

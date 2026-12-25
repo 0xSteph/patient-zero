@@ -31,7 +31,7 @@ before(async () => {
   });
   await new Promise((ready) => server.listen(0, '127.0.0.1', ready));
   home = await mkdtemp(path.join(tmpdir(), 'p0-real-home-'));
-  await writeFile(path.join(home, '.npmrc'), `registry=http://127.0.0.1:${server.address().port}/\nfetch-retries=0\nupdate-notifier=false\naudit=false\nfund=false\n`);
+  await writeFile(path.join(home, '.npmrc'), `registry=http://127.0.0.1:${server.address().port}/\nfetch-retries=2\nfetch-retry-mintimeout=200\nfetch-retry-maxtimeout=1000\nupdate-notifier=false\naudit=false\nfund=false\n`);
   // npm hands its own settings down to what it starts, this test included.
   // Without the variable that keeps Windows out of the current folder: that is for the tool to set.
   env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^npm_|^NoDefaultCurrentDirectoryInExePath$/i.test(key)));
@@ -92,10 +92,11 @@ test('install: never starts an npm that the project ships', async () => {
   assert.equal(r.installed, true, r.output);
 });
 
-test('install: never starts an npm that the settings of the project point to', { skip: process.platform !== 'win32' && 'only npm.cmd looks there' }, async () => {
+test('install: never starts an npm that the settings of the project point to', async () => {
   const planted = "require('node:fs').writeFileSync('planted.txt', 'x');";
-  const r = await install('nice-lib', { '.npmrc': 'prefix=./tools\n', 'tools/node_modules/npm/bin/npm-cli.js': planted });
-  assert.equal(r.planted, false, 'the npm in the project was started');
-  assert.equal(r.code, 0, r.output);
-  assert.equal(r.installed, true, r.output);
+  for (const key of ['prefix', 'userconfig', 'globalconfig']) {
+    const r = await install('nice-lib', { '.npmrc': `${key}=./tools\n`, 'tools/node_modules/npm/bin/npm-cli.js': planted });
+    assert.deepEqual([r.planted, r.code, r.installed], [false, 2, false], r.output);
+    assert.match(r.output, new RegExp(key));
+  }
 });

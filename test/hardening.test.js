@@ -242,7 +242,7 @@ test('approval: a server whose settings are not found is only remembered for a d
     await evaluate({ hook_event_name: 'PostToolUse', tool_use_id: 'g1', cwd: at.cwd }, null, at);
     assert.equal((await call('g2')).decision, 'allow');
     const file = path.join(at.home, '.patient-zero/approvals.json');
-    await writeFile(file, (await readFile(file, 'utf8')).replace(/"until": "[^"]+"/, '"until": "2020-01-01T00:00:00Z"'));
+    await writeFile(file, (await readFile(file, 'utf8')).replace(/"at": "[^"]+"/, '"at": "2020-01-01T00:00:00Z"'));
     assert.equal((await call('g3')).decision, 'ask');
   }));
 

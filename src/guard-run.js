@@ -1,5 +1,6 @@
 import { homedir, userInfo } from 'node:os';
 import path from 'node:path';
+import { mentionOf, useClaudeDir } from './claude-dir.js';
 
 /**
  * Entry point for the Claude Code hooks. Everything heavy is loaded only when an event needs it,
@@ -7,22 +8,100 @@ import path from 'node:path';
  */
 
 const DEADLINE_MS = 150_000;
-const RELEVANT_COMMAND = /skill|plugin|\bmcp\b|claw(?:d)?hub|patient-zero|\bp0\b|\.claude[\\/]+settings|\.claude\.json|managed-settings|disableAllHooks/i;
+const RELEVANT_COMMAND = /skill|plugin|dev-mods|\bmcp\b|claw(?:d)?hub|patient-zero|\bp0\b|managed-(?:settings|[*?[{$])|disableAllHooks/i;
+/** Only looked for in the command, since a worktree can lie below .claude. The folder of the machine-wide settings is called claude-code. */
+const RELEVANT_HERE = /\.(?:claude|agents)(?![\w-])|CLAUDE_CONFIG_DIR|approvals\.json|(?:etc|files|support)[\\/]+claude-?code(?![\w-])/i;
+/** Hidden folders that matter. A command can also spell their names in parts. */
+const FOLDERS = ['.claude', '.agents', '.patient-zero'];
 
-/** Cheap test run on every event, so ordinary commands pay almost nothing. */
-export function isRelevant(event) {
+/** Copies, unpacks or deletes something, for example all of the home folder or into this one. `.claude` can be in it. The last ones do that with files that something else found. */
+const MOVES = /\b(?:g?cp|cpi|g?mv|mi|ln|mklink|rm|unlink|shred|trash|rimraf|rsync|scp|ditto|install|(?:bsd|g)?tar|unzip|7z[az]?|clone|worktree|submodule|download|degit|tiged|giget|copy|xcopy|robocopy|move|del|erase|rd|rmdir|ri|ren|rni|rename|(?:copy|move|remove|rename)-item|expand-archive|delete|exec(?:dir)?|xargs)\b/i;
+/** `~`, and also `~/.`, `~//` and `~/x/..` */
+const HOME_ITSELF = /(?:^|[\s"'=]|\s-\w)(?:~|\$(?:env:)?\{?(?:HOME|USERPROFILE)\}?|%USERPROFILE%|(?:\/home|\/Users|(?:\/[a-z]|[a-z]:)[\\/]Users)[\\/][^\s\\/"';&|]+|\/root)["']?(?:[\\/]+(?:\.|(?!\.\.?[\\/])[^\s\\/;&|]+[\\/]+\.\.)(?=[\\/\s;&|)"']|$))*[\\/]*[.*]?["']?(?=$|[\s;&|)<>])/im;
+/** `cp -r x/. .` and `../..`, also with an option or `2>/dev/null` behind it. */
+const TO_HERE = /\s["']?(?:\.\.?|\$\{?PWD\}?|\$\(pwd\)|`pwd`)["']?(?:[\\/]+\.\.?(?![^\s\\/;&|)"']))*[\\/]*["']?[ \t]{0,9}(?:$|[\n;&|)]|[ \t]-|\d?>)/;
+/** `cd` alone leads home. */
+const GOES_HOME = /(?:^|[\n;&|(])[ \t]{0,9}cd[ \t]{0,9}(?=$|[\n;&|)])/;
+/** For a command that starts below the folder of the settings. */
+const SETTINGS_ABOVE = /settings|(?<![\w.])\.\.(?![\w.])/i;
+/** `claude -p "/deploy"` */
+const CLAUDE = /\bclaude(?:-code)?(?:@[\w.-]+|\.exe|\.cmd)?["']?[\s;]/i;
+const PRINTS = /\s(?:-[a-z]*p[a-z]*|--print)(?=[\s=;&|()<>]|$)/;
+const TYPED = /(?:^|["'\s=])\/[a-z]/i;
+
+/** Letters as numbers, as in `$'\x2eclaude'`. That is rare, so there is no need to know what they spell. */
+const ESCAPED = /\$'(?:[^'\\]|\\[^xu0-7])*\\[xu0-7]/i;
+/** The start of a name: behind a space, a slash, a quote and the like, or behind an option such as `-t.claude`. */
+const STARTS = String.raw`(?:^|[^\w.)\]}*?]|\s-\w+)`;
+/** Where a word ends. */
+const ENDS = String.raw`(?=["']*(?:[\s;&|)<>]|$))`;
+
+/** A name of which something else spells a part: a pattern, a variable or a command. */
+function inParts(name) {
+  const letters = [...name].map((c) => c.replace(/\W/, '\\$&'));
+  const maybe = (from, to) => letters.slice(from, to).map((c) => `${c}?`).join('');
+  const start = letters[0] + maybe(1);
+  return new RegExp(
+    [
+      `${STARTS}${start}[*?[{$\`]`, // `.cl*`, `.cl$X`
+      `${STARTS}${letters[0]}${letters[1]}${maybe(2)}${ENDS}`, // `$(echo .cl)aude`
+      `=\\s{0,3}["']?(?:[^\\s;&|"'=]{0,200}[\\\\/])?${start}${ENDS}`, // `X=.cl`, `X=~/.cl`
+      `(?:[)}\`*?\\]]|\\$\\w+["'])["']*${maybe(0, -3)}${letters.slice(-3).join('')}(?![\\w-])`, // `${X}aude`, `*aude`
+    ].join('|'),
+    'im'
+  );
+}
+const IN_PARTS = FOLDERS.map(inParts);
+
+/**
+ * A command as it is written, and as a shell reads it: `.cl"au"de` and `.cl\aude` are `.claude`. The second one keeps every
+ * backslash, because PowerShell and Windows have it in a path.
+ */
+function readings(command) {
+  const plain = command.replace(/\\\r?\n/g, '').replace(/["'`]/g, '');
+  return [command, plain, plain.replace(/\\/g, '')];
+}
+
+/**
+ * Cheap test run on every event, so ordinary commands pay almost nothing. Everything that command-changes.js knows has to pass it.
+ * @param {Object} event
+ * @param {string|null} [moved] Claude Code's folder when that is not ~/.claude
+ * @param {string} [home]
+ */
+export function isRelevant(event, moved, home) {
   switch (event?.hook_event_name ?? 'PreToolUse') {
     case 'UserPromptExpansion':
     case 'PreSkillShellCommand':
     case 'PostToolUse':
+    case 'PostToolUseFailure':
     case 'SessionStart':
       return true;
     case 'PreToolUse':
       if (event?.tool_name === 'Skill' || event?.tool_name?.startsWith('mcp__')) return true;
-      return ['Bash', 'PowerShell'].includes(event?.tool_name) && RELEVANT_COMMAND.test(`${event.tool_input?.command ?? ''}\n${event.cwd ?? ''}`);
+      return ['Bash', 'PowerShell', 'Monitor'].includes(event?.tool_name) && isRelevantCommand(String(event.tool_input?.command ?? ''), String(event.cwd ?? ''), moved, home);
     default:
       return false;
   }
+}
+
+function isRelevantCommand(command, cwd, moved, home) {
+  const texts = readings(command);
+  const has = (...patterns) => patterns.some((re) => texts.some((text) => re.test(text)));
+  if (RELEVANT_COMMAND.test(cwd) || ESCAPED.test(command) || has(RELEVANT_COMMAND, RELEVANT_HERE, ...IN_PARTS)) return true;
+  // In the folder of the settings nothing has to name it, and below it they are one or more folders up.
+  if (/[\\/](?:\.claude|claude-?code)[\\/]?$/i.test(cwd) || (/[\\/]\.claude[\\/]/i.test(cwd) && has(SETTINGS_ABOVE))) return true;
+  if (moved && (has(mentionOf(moved), inParts(path.basename(moved)), /settings/i) || path.relative(moved, cwd) === '' || (!/^\.\.|^[a-z]:|^\//i.test(path.relative(moved, cwd)) && has(SETTINGS_ABOVE)))) return true;
+  if (has(MOVES) && (HOME_ITSELF.test(cwd) || has(HOME_ITSELF, TO_HERE, GOES_HOME) || leadsUp(texts[1], cwd, home))) return true;
+  return has(CLAUDE) && has(PRINTS) && has(TYPED);
+}
+
+/** Whether a word of the command, the end of `-o../..` too, is the home folder, a folder above this one or, by its full name or as `../name`, this one. */
+function leadsUp(command, cwd, home) {
+  const from = (dir, word) => path.relative(dir, path.resolve(cwd, word));
+  if (home && from(home, cwd) === '') return true;
+  // `cd` to where it is already says nothing, and it is in front of many commands.
+  const words = command.replace(/\bcd[ \t]+([^\s;&|()<>]+)/g, (all, to) => (from(cwd, to) === '' ? '' : all)).split(/[\s;&|()<>=*]+|(?<=\s-\w)/);
+  return words.some((word) => (home && from(home, word) === '') || (/\.\.|^\/|^\\\w|^[a-z]:/i.test(word) && !/^\.\.(?:[\\/]|$)|^[a-z]:|^\//i.test(path.relative(path.resolve(cwd, word), cwd))));
 }
 
 /** The account's real home folder. HOME can be changed by a project's settings; this cannot. */
@@ -44,26 +123,34 @@ export async function runGuard(args = []) {
   } catch {
     process.exit(0); // not a hook call
   }
-  if (!isRelevant(event)) process.exit(0);
+  // These come from the hook's own command line in the user's settings. The first two are for tests.
+  const home = args.includes('--home') ? args[args.indexOf('--home') + 1] : realHome();
+  const offline = args.includes('--offline');
+  const moved = args.includes('--claude-dir') ? args[args.indexOf('--claude-dir') + 1] : null;
+  if (!isRelevant(event, moved, home)) process.exit(0);
+  useClaudeDir(home, moved);
 
   const finish = (code, stream, text) => (text ? stream.write(text, () => process.exit(code)) : process.exit(code));
   // Decide before Claude Code gives up waiting: older versions let the call through on a timeout.
+  const deadline = Date.now() + DEADLINE_MS;
   setTimeout(() => finish(2, process.stderr, 'patient-zero ran out of time checking this, so it was stopped. Tell the user.\n'), DEADLINE_MS);
 
-  // These come from the hook's own command line in the user's settings, for tests.
-  const home = args.includes('--home') ? args[args.indexOf('--home') + 1] : realHome();
-  const offline = args.includes('--offline');
   const name = event.hook_event_name ?? 'PreToolUse';
   try {
     const guard = await import('./guard.js');
+    const lists = { offline, ignoreEnv: true, cacheDir: path.join(home, '.patient-zero/cache') };
     if (name === 'SessionStart') {
-      const notice = await guard.sessionNotice({ home, cwd: event.cwd ?? process.cwd() }).catch(() => null);
+      // Whatever list is here already. A new session does not wait for a newer one.
+      const { iocs } = await (await import('./ioc-loader.js')).loadIocs({ ...lists, fetchFn: async () => Promise.reject(new Error('not now')) });
+      const notice = await guard.sessionNotice({ home, cwd: event.cwd ?? process.cwd(), sessionId: event.session_id, env: process.env, iocs, transcript: event.transcript_path }).catch(() => null);
       return finish(0, process.stdout, notice && JSON.stringify({ systemMessage: notice }));
     }
-    const needsRules = name !== 'PostToolUse';
+    const needsRules = !name.startsWith('PostToolUse');
     // The usual cache folder is named by an environment variable, which a project could point at its own files.
-    const { iocs } = needsRules ? await (await import('./ioc-loader.js')).loadIocs({ offline, ignoreEnv: true, cacheDir: path.join(home, '.patient-zero/cache') }) : { iocs: null };
-    const { decision, reason } = await guard.evaluate(event, iocs, { home, online: !offline });
+    const { iocs } = needsRules ? await (await import('./ioc-loader.js')).loadIocs({ ...lists, atOnce: true }) : { iocs: null };
+    const { decision, reason } = await guard.evaluate(event, iocs, { home, deadline, online: !offline });
+    // Claude Code does not wait for this event, so this is the time to use a slow network.
+    if (!needsRules && !offline) await (await import('./ioc-loader.js')).refreshIocs({ cacheDir: lists.cacheDir });
     // A typed command is answered to the person, and this form shows them the reason without the hook's file path.
     if (decision === 'block' && name === 'UserPromptExpansion') return finish(0, process.stdout, JSON.stringify({ decision: 'block', reason }));
     if (decision === 'block') return finish(2, process.stderr, `${reason}\n`);

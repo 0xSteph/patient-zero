@@ -1,6 +1,6 @@
 {
   "name": "patient-zero",
-  "version": "0.4.2",
+  "version": "0.5.0",
   "description": "Scans Node, Python, and AI-agent configs for indicators of compromise from npm and PyPI supply-chain attacks.",
   "type": "module",
   "bin": {
@@ -24,6 +24,7 @@
   ],
   "scripts": {
     "test": "node --test",
+    "test:fast": "node scripts/quick-tests.mjs",
     "aggregator": "node aggregator/build.js",
     "render-attacks": "node aggregator/render-attacks.js",
     "start": "node bin/cli.js"

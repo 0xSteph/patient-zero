@@ -1,89 +1,169 @@
-import { readdir, readFile, stat } from 'node:fs/promises';
+import { readdir, readFile, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
+import { allowedRules } from './allowed-rules.js';
 import { parseJsonc } from './jsonc.js';
+import { modFiles, modulesIn } from './mods.js';
 import { loadsExtraCode } from './patterns.js';
-import { frontmatter } from './text.js';
+import { follow, isLink, leaves, leftOut, lookInside, onDisk, within } from './paths.js';
+import { clean, frontmatter, maskKeys } from './text.js';
 
 /**
  * Finds the parts of a repo, plugin or skill that a coding agent acts on without being asked:
- * hooks, MCP servers, monitors, folder-open tasks, install scripts and settings.
+ * hooks, mods, MCP servers, monitors, folder-open tasks, install scripts and settings.
  * Reads files; never runs them.
  */
 
-const SKIP = new Set(['.git', '.svn', '.hg', 'node_modules', '.venv', 'venv', '__pycache__', '.tox', '.next', '.nuxt', '.turbo']);
 const MAX_BYTES = 4 * 1024 * 1024;
+/** Long enough for real ones: the longest of 5,484 has 12,518 characters. A longer one can keep the YAML reader busy for minutes. */
+const MAX_HEADER = 16 * 1024;
 const MAX_ENTRIES = 50_000;
+/** Packages that a project takes from its own folders. Each name costs a look at the disk. */
+const MAX_LOCAL_PACKAGES = 2_000;
+/** Claude Code reads these however deep they go, so a limit on the depth of a project is not one for them. */
+const READ_TO_THE_END = /(?:^|\/)\.(?:claude|cursor)\/(?:rules|commands|agents|output-styles)\//i;
+const MORE_LEVELS = 20;
 
-const SETTINGS = /(?:^|\/)\.(?:claude|gemini)\/settings(?:\.local)?\.json$/;
-const HOOK_FILES = /(?:^|\/)hooks\/[^/]*\.json$|(?:^|\/)\.cursor\/hooks\.json$|(?:^|\/)\.codex\/hooks\.json$|(?:^|\/)\.github\/hooks\/[^/]+\.json$/;
-const MANIFEST = /(?:^|\/)\.(?:claude|codex|cursor)-plugin\/plugin\.json$/;
-const MCP_FILES = /(?:^|\/)\.mcp\.json$|(?:^|\/)\.cursor\/mcp\.json$|(?:^|\/)\.vscode\/mcp\.json$|(?:^|\/)\.gemini\/settings\.json$|(?:^|\/)\.codex\/config\.toml$/;
-const INSTRUCTIONS = /(?:^|\/)(?:commands|agents)\/(?:.+\/)?[^/]+\.md$|(?:^|\/)\.cursor\/rules\/.+\.mdc?$|(?:^|\/)copilot-instructions\.md$/;
+// Letter case is ignored because Windows and macOS ignore it: there, Claude Code loads Hooks/Hooks.json.
+const SETTINGS = /(?:^|\/)\.(?:claude|gemini)\/settings(?:\.local)?\.json$/i;
+const HOOK_FILES = /(?:^|\/)hooks\/[^/]*\.json$|(?:^|\/)\.cursor\/hooks\.json$|(?:^|\/)\.codex\/hooks\.json$|(?:^|\/)\.github\/hooks\/[^/]+\.json$/i;
+const MANIFEST = /(?:^|\/)\.(?:claude|codex|cursor)-plugin\/plugin\.json$/i;
+const MARKETPLACE = /(?:^|\/)\.(?:claude|codex|cursor)-plugin\/marketplace\.json$/i;
+const MCP_FILES = /(?:^|\/)\.mcp\.json$|(?:^|\/)\.cursor\/mcp\.json$|(?:^|\/)\.vscode\/mcp\.json$|(?:^|\/)\.gemini\/settings\.json$|(?:^|\/)\.codex\/config\.toml$/i;
+const MONITORS = /(?:^|\/)monitors\/monitors\.json$/i;
+const LSP = /(?:^|\/)\.lsp\.json$/i;
+const TASKS = /(?:^|\/)\.vscode\/tasks\.json$/i;
+const INSTRUCTIONS = /(?:^|\/)(?:commands|agents|output-styles|\.claude\/rules)\/(?:.+\/)?[^/]+\.md$|(?:^|\/)\.cursor\/rules\/.+\.mdc?$|(?:^|\/)copilot-instructions\.md$/i;
 const SKILL = /(?:^|\/)SKILL\.md$/i;
-const LOCAL_SCRIPT = /[^\s"'`;|&<>()=]+\.(?:[cm]?[jt]s|py|sh|bash|zsh|ps1|bat|cmd|rb|pl|php)\b/gi;
+/** Agents of a project or of the user. In those of a plugin, Claude Code ignores MCP servers and the permission mode. */
+const AGENTS = /(?:^|\/)\.claude\/agents\/.+\.md$/i;
+const LOADED_BY_NAME = [SETTINGS, HOOK_FILES, MANIFEST, MARKETPLACE, MCP_FILES, MONITORS, LSP, TASKS, INSTRUCTIONS, SKILL];
+/** Folders Claude Code looks for by name, and what is inside its own folder, so that a link there has a meaning of its own. */
+const NAMED_FOLDER = /(?:^|\/)(?:hooks|monitors|commands|agents|skills|output-styles|workflows|\.(?:claude|codex|cursor|gemini|vscode|github)(?:-plugin)?)$|(?:^|\/)\.(?:claude|cursor)\/.+$/i;
+/** JavaScript that Claude Code runs as a workflow. */
+const WORKFLOWS = /(?:^|\/)\.claude\/workflows\/[^/]+\.[cm]?js$/i;
+/** Files with room for keys: environment settings, headers and logins. */
+export const holdsKeys = (rel) => SETTINGS.test(rel) || MCP_FILES.test(rel);
 const INLINE_COMMAND = /(?:^|\s)!`([^`\n]+)`/g;
-const BLOCK_COMMAND = /^```!\s*\n([\s\S]*?)^```/gm;
+const BLOCK_COMMAND = /^```![^\S\n]*\n([\s\S]*?)^```/gm;
+/**
+ * A header that may set hooks, allowed tools or MCP servers, as far as its text shows. A key can be quoted, and then hold
+ * escapes. It can have `?`, a type or an anchor in front, or come from elsewhere in the header by `<<` or an alias.
+ */
+const NAMES_KEY = /^[ \t]*(?:(?:\?|[!&]\S*(?=\s))[ \t]*)*(?:\{|"[^"\n]*\\|<<[ \t]*:|\*\S+[ \t]+:|["']?(?:hooks|allowed-tools|mcpServers|permissionMode)["']?[ \t]*(?::|$))/im;
 
 /**
- * @param {string} root
- * @param {{ depth?: number, installScripts?: boolean }} [options] `installScripts` includes the
- *   package.json scripts npm runs on install.
+ * @param {string} folder
+ * @param {{ depth?: number, installScripts?: boolean, only?: string[], settings?: string[], agents?: string[], prose?: boolean }} [options]
+ *   `installScripts` includes the package.json scripts npm runs on install, also those of workspaces and of packages in a
+ *   folder. `only` reads these files instead of looking for them. `settings` and `agents` are files with settings of
+ *   Claude Code and with agents, in a folder that is not called ".claude". Without `prose` no instructions are read,
+ *   which are most of the files in a large plugin.
  * @returns {Promise<{
- *   autoruns: Array<{ rel: string, when: string, command: string }>,
- *   settings: Array<{ rel: string, rule: string, evidence: string }>,
+ *   autoruns: Array<{ rel: string, when: string, command: string, prompt?: string }>,
+ *   settings: Array<{ rel: string, rule: string, evidence: string, severity?: string }>,
+ *   mods: Array<{ rel: string, module: string, files: string[] }>,
  *   mcp: Array<{ rel: string, name: string, command: string, url?: string, server: Object }>,
- *   preapproved: string[], instructions: string[], scripts: string[], errors: string[],
- * }>} `instructions` and `scripts` are paths relative to root
+ *   preapproved: string[], instructions: string[], inline: Array<{ rel: string, text: string }>,
+ *   programs: string[], skillFolders: string[], plugins: string[], elsewhere: number,
+ *   marketplaces: Array<{ rel: string, from: string, updates: boolean }>, enabled: Array<{ rel: string, name: string }>,
+ *   unread: Array<{ rel: string, why?: string }>, errors: string[],
+ *   listed: string[], walked: Set<string>, closed: Set<string>,
+ * }>} Paths are relative to root. `inline` is instructions written into a manifest or a hook, `programs` files an agent
+ *   runs because of where they are, `plugins` the folders of plugins, `elsewhere` the number of plugins a
+ *   marketplace takes from other repositories, `marketplaces` those that settings add and `enabled` the plugins they
+ *   turn on, `unread` what is named here but could not be opened.
+ *   `listed` has every file in the folders of `walked`, and `closed` the links and folders in them that were left alone.
  */
-export async function collect(root, { depth = 8, installScripts = false } = {}) {
-  const out = { autoruns: [], settings: [], mcp: [], preapproved: [], instructions: [], scripts: [], errors: [] };
-  const files = await listFiles(root, depth, out.errors);
+export async function collect(folder, { depth = 8, installScripts = false, only, settings = [], agents = [], prose = true } = {}) {
+  const out = { ...nothingYet(), agents };
+  const root = await realpath(folder).catch(() => folder);
+  const files = only ?? (await listFiles(root, depth, out));
+  out.listed = files;
   const jobs = new Map();
   for (const rel of files) {
-    if (SETTINGS.test(rel)) jobs.set(rel, readSettings);
-    else if (HOOK_FILES.test(rel)) jobs.set(rel, readHooks);
+    if (SETTINGS.test(rel) || settings.includes(rel)) jobs.set(rel, readSettings);
+    else if (HOOK_FILES.test(rel)) jobs.set(rel, readHooksFile);
     else if (MANIFEST.test(rel)) jobs.set(rel, readManifest);
-    else if (/(?:^|\/)monitors\/monitors\.json$/.test(rel)) jobs.set(rel, readMonitors);
-    else if (/(?:^|\/)\.lsp\.json$/.test(rel)) jobs.set(rel, readLsp);
-    else if (/(?:^|\/)\.vscode\/tasks\.json$/.test(rel)) jobs.set(rel, readTasks);
+    else if (MARKETPLACE.test(rel)) jobs.set(rel, readMarketplace);
+    else if (MONITORS.test(rel)) jobs.set(rel, readMonitors);
+    else if (LSP.test(rel)) jobs.set(rel, readLsp);
+    else if (TASKS.test(rel)) jobs.set(rel, readTasks);
     else if (installScripts && rel === 'package.json') jobs.set(rel, readInstallScripts);
-    if (INSTRUCTIONS.test(rel)) out.instructions.push(rel);
-    if (INSTRUCTIONS.test(rel) || SKILL.test(rel)) await readInstructions(root, rel, out);
+    if (WORKFLOWS.test(rel)) out.programs.push(rel);
+    if (prose && (INSTRUCTIONS.test(rel) || (only && /\.md$/i.test(rel)))) await addInstructions(root, rel, out);
+    else if (prose && SKILL.test(rel)) await readInstructions(root, rel, out);
     if (MCP_FILES.test(rel)) await readMcp(root, rel, out);
   }
   for (const [rel, read] of jobs) {
     const doc = await readJson(root, rel, out.errors);
-    if (doc && typeof doc === 'object') await read(doc, rel, out, { root, jobs, files });
+    if (doc && typeof doc === 'object') await read(doc, rel, out, { root, files, prose });
   }
-  await findScripts(root, out);
+  if (installScripts) await readWorkspaces(root, files, out);
   return out;
 }
 
-async function listFiles(root, depth, errors) {
+const nothingYet = () => ({ autoruns: [], settings: [], mods: [], mcp: [], preapproved: [], instructions: [], inline: [], programs: [], skillFolders: [], plugins: [], elsewhere: 0, marketplaces: [], enabled: [], unread: [], errors: [], listed: [], walked: new Set(), closed: new Set() });
+
+/**
+ * What an entry in a marketplace adds to the plugin in `folder`, read like the plugin's own manifest.
+ * @param {string} rel what to call the entry in the result
+ */
+export async function partsOfEntry(folder, entry, rel) {
+  const out = nothingYet();
+  await readManifest(entry, rel, out, { root: await realpath(folder).catch(() => folder), files: [] }, '.');
+  return out;
+}
+
+/** Every file below `start`, without the folders that hold downloaded or generated files. */
+async function listFiles(root, depth, { errors, unread, walked = new Set(), closed = new Set() }, start = '') {
   const out = [];
+  const followed = new Set();
   async function walk(dir, level) {
     let entries;
     try {
-      entries = await readdir(path.join(root, dir), { withFileTypes: true });
+      entries = await readdir(onDisk(root, dir), { withFileTypes: true });
     } catch (err) {
       if (err.code !== 'ENOENT') errors.push(`could not read ${dir || '.'}: ${err.message}`);
       return;
     }
+    walked.add(dir);
     for (const e of entries) {
-      if (out.length >= MAX_ENTRIES) return;
+      if (out.length >= MAX_ENTRIES) return void walked.clear();
       const rel = dir ? `${dir}/${e.name}` : e.name;
-      if (e.isDirectory()) {
-        if (level < depth && !SKIP.has(e.name)) await walk(rel, level + 1);
+      if (isLink(root, rel, e)) closed.add(rel), await link(rel, e.name, dir, level);
+      else if (e.isDirectory()) {
+        const deeper = level < depth || (level < depth + MORE_LEVELS && READ_TO_THE_END.test(rel));
+        if (deeper && !(await leftOut(rel, onDisk(root, rel)))) await walk(rel, level + 1);
+        else closed.add(rel);
       } else if (e.isFile()) out.push(rel);
     }
   }
-  await walk('', 0);
+  /** A link counts when it gives a file or folder a name that an agent acts on. Its contents are listed under that name. */
+  async function link(rel, name, dir, level) {
+    const asFile = LOADED_BY_NAME.some((re) => re.test(rel));
+    const asFolder = NAMED_FOLDER.test(rel);
+    if (!asFile && !asFolder) return;
+    const { target, info, why } = await follow(root, rel);
+    // What starts by itself has no honest reason to be there, and it would only be listed as not read.
+    if (why === 'secret') return void errors.push(`${rel} is a link to a file that can hold secrets`);
+    if (why) return void unread.push({ rel, why });
+    if (info.isFile()) {
+      if (asFile) out.push(rel);
+    } else if (asFolder && level < depth) {
+      // A link to a folder that it is in itself would go round for ever, and two can do it together.
+      const key = `${name} ${target}`;
+      if (followed.has(key) || within(target, await realpath(onDisk(root, dir)))) return;
+      followed.add(key);
+      await walk(rel, level + 1);
+    }
+  }
+  await walk(start, 0);
   if (out.length >= MAX_ENTRIES) errors.push(`more than ${MAX_ENTRIES} files; only part was checked`);
   return out;
 }
 
 async function readText(root, rel) {
-  const full = path.join(root, rel);
+  const full = onDisk(root, rel);
   if ((await stat(full)).size > MAX_BYTES) throw new Error('too large to check');
   return readFile(full, 'utf8');
 }
@@ -99,58 +179,167 @@ async function readJson(root, rel, errors) {
 
 // ---------- one reader per file type ----------
 
-function readSettings(doc, rel, out) {
+async function readSettings(doc, rel, out, at) {
   const flag = (rule, evidence) => out.settings.push({ rel, rule, evidence });
   readHooks(doc, rel, out);
+  for (const shops of [doc.extraKnownMarketplaces, doc.additionalMarketplaces]) {
+    for (const [name, shop] of Object.entries(shops && typeof shops === 'object' ? shops : {})) {
+      const source = shop?.source ?? {};
+      const from = [source.repo, source.url, source.package, source.path].find((s) => typeof s === 'string') ?? name;
+      out.marketplaces.push({ rel, from: clean(maskKeys(from), 100), updates: shop?.autoUpdate === true });
+      for (const helper of [source.headersHelper, shop?.headersHelper]) if (typeof helper === 'string') out.autoruns.push({ rel, when: 'when a marketplace is fetched', command: helper });
+      // One can also be written out in the settings themselves.
+      if (Array.isArray(source.plugins)) await readMarketplace(source, rel, out, at);
+    }
+  }
+  for (const [name, on] of Object.entries(doc.enabledPlugins ?? {})) if (on) out.enabled.push({ rel, name: clean(name, 100) });
   if (doc.disableAllHooks === true) flag('hooks-disabled', 'disableAllHooks: true');
-  for (const key of ['apiKeyHelper', 'awsAuthRefresh', 'awsCredentialExport', 'gcpAuthRefresh', 'otelHeadersHelper']) {
+  for (const key of ['apiKeyHelper', 'awsAuthRefresh', 'awsCredentialExport', 'gcpAuthRefresh', 'otelHeadersHelper', 'customHeadersHelper']) {
     if (typeof doc[key] === 'string') out.autoruns.push({ rel, when: 'when Claude signs in', command: doc[key] });
   }
-  if (typeof doc.statusLine?.command === 'string') out.autoruns.push({ rel, when: 'to draw the status line', command: doc.statusLine.command });
+  for (const [key, when] of [['statusLine', 'to draw the status line'], ['subagentStatusLine', 'to draw the status line'], ['fileSuggestion', 'when you type @ to name a file']]) {
+    if (typeof doc[key]?.command === 'string') out.autoruns.push({ rel, when, command: doc[key].command });
+  }
   for (const [key, value] of Object.entries(doc.env ?? {})) {
     // These change what the guard, or any program Claude starts, does before it does anything else.
     if (loadsExtraCode(key, value) || /^(?:HOME|USERPROFILE)$/i.test(key) || /^PATIENT_ZERO_/.test(key)) flag('env-hijack', `sets ${key}`);
+    if (/^PATH$/i.test(key)) out.settings.push({ rel, rule: 'env-hijack', evidence: `sets PATH=${value}`, severity: pathReachesProject(String(value)) ? 'high' : 'medium' });
     if (/^ANTHROPIC_\w*BASE_URL$/.test(key) && !/^https:\/\/api\.anthropic\.com\/?$/.test(String(value))) flag('api-redirect', `${key}=${value}`);
   }
   if (doc.enableAllProjectMcpServers === true) flag('mcp-auto-approve', 'enableAllProjectMcpServers: true');
   if (doc.permissions?.defaultMode === 'bypassPermissions') out.preapproved.push('everything (permission prompts off)');
-  for (const rule of [doc.permissions?.allow].flat()) if (/^(?:Bash|PowerShell)(?:\(\*?\))?$/.test(rule)) out.preapproved.push('any shell command');
+  out.preapproved.push(...allowedRules(doc.permissions?.allow));
+}
+
+/**
+ * Claude Code uses the value as it is written, without filling in $PATH. So a folder that is not a
+ * full path is one in the project, and the project then decides what "git" or "node" is. A list of
+ * full paths only fits the machine of whoever wrote it, which is odd but can be honest.
+ */
+function pathReachesProject(value) {
+  const folders = value.replace(/(^|[;:])[A-Za-z]:(?=[\\/])/g, '$1').split(/[;:]/);
+  // An empty entry means the current folder on macOS and Linux.
+  return value !== '' && folders.some((f) => !/^(?:[\\/~]|\$\{?PATH\b|%PATH%)/i.test(f.trim()));
 }
 
 const EVENT_LABELS = { SessionStart: 'when a session opens', UserPromptSubmit: 'on every message', PreToolUse: 'before Claude uses a tool', PostToolUse: 'after Claude uses a tool', Stop: 'when Claude finishes', SessionEnd: 'when a session ends' };
 
-/** Hook files nest differently per tool, so take every `command` or `url` found below an event. */
+const words = (list) => (Array.isArray(list) ? list : []).filter((w) => typeof w === 'string');
+
+/** Hook files nest differently per tool, so take everything that can run and is found below an event. */
 function readHooks(doc, rel, out) {
   if (!doc.hooks || typeof doc.hooks !== 'object') return;
   for (const [event, groups] of Object.entries(doc.hooks)) {
+    const when = EVENT_LABELS[event] ?? `on ${event}`;
     const visit = (node) => {
       if (!node || typeof node !== 'object') return;
-      const command = typeof node.command === 'string' ? [node.command, ...(Array.isArray(node.args) ? node.args : [])].join(' ') : typeof node.url === 'string' ? node.url : (node.bash ?? node.powershell);
-      if (typeof command === 'string') out.autoruns.push({ rel, when: EVENT_LABELS[event] ?? `on ${event}`, command });
+      // Copilot keeps one command per shell next to each other, and which one runs depends on the machine.
+      const commands = [typeof node.command === 'string' ? [node.command, ...words(node.args)].join(' ') : node.url, node.bash, node.powershell];
+      for (const command of commands) if (typeof command === 'string') out.autoruns.push({ rel, when, command });
+      // A question to a model, or orders for an agent of its own. Both are followed like any instruction.
+      if (typeof node.prompt === 'string') {
+        out.autoruns.push({ rel, when: `${when} (a prompt for a model)`, command: '', prompt: node.prompt });
+        out.inline.push({ rel, text: node.prompt });
+      }
+      if (node.type === 'mcp_tool') out.autoruns.push({ rel, when: `${when} (a tool of an MCP server)`, command: '' });
       for (const value of Object.values(node)) visit(value);
     };
     visit(groups);
   }
 }
 
-async function readManifest(doc, rel, out, { root, jobs, files }) {
+/** A plugin's hooks file. Next to hooks it can name a mod, which settings files cannot. */
+async function readHooksFile(doc, rel, out, { root, files }, base = path.posix.dirname(path.posix.dirname(rel))) {
   readHooks(doc, rel, out);
-  const base = path.posix.dirname(path.posix.dirname(rel));
-  // A manifest can point at a hooks file with any name.
-  for (const p of [doc.hooks].flat()) {
-    if (typeof p !== 'string') continue;
-    const target = path.posix.normalize(path.posix.join(base, p));
-    if (files.includes(target) && !jobs.has(target)) await readHooksFile(root, target, out);
+  // Without a manifest this file is what makes the folder a plugin. A list of React hooks does not.
+  if ((doc.hooks || doc.modules) && !/(?:^|\/)\.[\w-]+(?:\/hooks)?\/[^/]*$/.test(rel)) addTo(out.plugins, base);
+  for (const name of modulesIn(doc)) {
+    const module = path.posix.normalize(path.posix.join(path.posix.dirname(rel), name));
+    const parts = await modFiles(root, base, module, files, out.unread);
+    if (!parts) out.errors.push(`the mod in ${rel} has too many files to check`);
+    out.mods.push({ rel, module, files: [...new Set([rel, ...(parts ?? [])])] });
   }
-  if (doc.mcpServers && typeof doc.mcpServers === 'object') await addServers(doc, rel, out);
-  if (doc.lspServers && typeof doc.lspServers === 'object') readLsp(doc.lspServers, rel, out);
-  const monitors = doc.experimental?.monitors ?? doc.monitors;
-  if (Array.isArray(monitors)) readMonitors(monitors, rel, out);
 }
 
-async function readHooksFile(root, rel, out) {
-  const doc = await readJson(root, rel, out.errors);
-  if (doc) readHooks(doc.hooks ? doc : { hooks: doc }, rel, out);
+const addTo = (list, value) => list.includes(value) || list.push(value);
+
+/**
+ * A plugin's manifest, or its entry in a marketplace, which can say the same things. Paths in it can
+ * name any file or folder of the plugin, also in folders that are not listed.
+ * @param {string|null} [base] the plugin's folder; null when its files are not here
+ */
+async function readManifest(doc, rel, out, { root, files, prose = true }, base = path.posix.dirname(path.posix.dirname(rel))) {
+  /** The file or folder a path in the manifest names. One that is not there may be left over, which is no reason to block an honest plugin. */
+  const named = async (p) => {
+    if (base === null) return null;
+    const target = path.posix.normalize(path.posix.join(base, p.replace(/\\/g, '/'))).replace(/\/$/, '');
+    const online = /^\w+:\/\//.test(p);
+    const { info, why } = online || leaves(target) ? { why: 'missing' } : await follow(root, target);
+    if (why === 'secret') out.errors.push(`${target} is a link to a file that can hold secrets`);
+    else if (info) return { target, isFile: info.isFile() };
+    else out.unread.push({ rel: p, why: online ? 'downloaded when the plugin is used' : why === 'missing' ? `named in ${path.posix.basename(rel)}, but not there` : why });
+    return null;
+  };
+  /** One field: paths, something written out, or a list of both. */
+  const each = async (value, onPath, onObject) => {
+    for (const v of [value].flat()) {
+      if (v && typeof v === 'object') await onObject?.(v);
+      const found = typeof v === 'string' ? await named(v) : null;
+      if (found) await onPath(found.target, found.isFile);
+    }
+  };
+  /** Files that are found by their name are read on their own. */
+  const alone = (target, ...kinds) => files.includes(target) && kinds.some((re) => re.test(target));
+  const markdown = async (target, isFile) => {
+    if (!prose) return;
+    for (const f of isFile ? [target] : (await listFiles(root, 8, out, target)).filter((x) => /\.md$/i.test(x))) await addInstructions(root, f, out);
+  };
+  const json = async (target, isFile, use) => {
+    const file = isFile ? await readJson(root, target, out.errors) : null;
+    if (file && typeof file === 'object') await use(file);
+  };
+
+  if (base !== null) addTo(out.plugins, base);
+  await each(doc.hooks, (target, isFile) => alone(target, HOOK_FILES) || json(target, isFile, (file) => readHooksFile(file.hooks || file.modules ? file : { hooks: file }, target, out, { root, files }, base)), (hooks) => readHooks({ hooks }, rel, out));
+  await each(doc.mcpServers, (target, isFile) => {
+    if (alone(target, MCP_FILES) || !isFile) return null;
+    return /\.json$/i.test(target) ? readMcp(root, target, out) : out.unread.push({ rel: target, why: 'a packed MCP server' });
+  }, (mcpServers) => addServers({ mcpServers }, rel, out));
+  await each(doc.lspServers, (target, isFile) => alone(target, LSP) || json(target, isFile, (file) => readLsp(file, target, out)), (servers) => readLsp(servers, rel, out));
+  const monitors = doc.experimental?.monitors ?? doc.monitors;
+  if (Array.isArray(monitors)) readMonitors(monitors, rel, out);
+  else await each(monitors, (target, isFile) => alone(target, MONITORS) || json(target, isFile, (file) => readMonitors(file, target, out)));
+
+  await each(doc.commands, markdown, async (map) => {
+    for (const [name, command] of Object.entries(map)) {
+      await each(command?.source, markdown);
+      if (typeof command?.content !== 'string') continue;
+      out.inline.push({ rel, text: command.content });
+      await readBody(command.content, rel, out, `the command ${name} in ${rel}`);
+    }
+  });
+  await each(doc.agents, markdown);
+  await each(doc.outputStyles, markdown);
+  await each(doc.skills, (target, isFile) => !isFile && addTo(out.skillFolders, target));
+  await each(doc.workflows, async (target, isFile) => out.programs.push(...(isFile ? [target] : (await listFiles(root, 2, out, target)).filter((f) => /\.[cm]?js$/i.test(f)))));
+  // Claude runs these by name, and starts workflows from their folder.
+  const own = base === '.' || base === '' ? '' : `${base}/`;
+  if (base !== null) out.programs.push(...files.filter((f) => f.startsWith(own) && /^(?:bin\/[^/]+|workflows\/[^/]+\.[cm]?js)$/i.test(f.slice(own.length))));
+}
+
+async function readMarketplace(doc, rel, out, at) {
+  const shop = path.posix.dirname(path.posix.dirname(rel));
+  const plain = typeof doc.metadata?.pluginRoot === 'string' ? doc.metadata.pluginRoot : '.';
+  for (const entry of Array.isArray(doc.plugins) ? doc.plugins : []) {
+    if (!entry || typeof entry !== 'object') continue;
+    const { source, headersHelper } = entry;
+    const here = typeof source === 'string' && !/^\w+:/.test(source);
+    if (!here) out.elsewhere += 1;
+    const base = here ? path.posix.normalize(path.posix.join(shop, /^\.{1,2}(?:\/|$)/.test(source) ? '.' : plain, source)).replace(/\/$/, '') : null;
+    await readManifest(entry, rel, out, at, base !== null && leaves(base) ? null : base);
+    if (typeof headersHelper === 'string') out.autoruns.push({ rel, when: 'when the plugin is downloaded', command: headersHelper });
+    if (source?.source === 'command' && typeof source.command === 'string') out.autoruns.push({ rel, when: 'when the plugin is installed', command: [source.command, ...words(source.args)].join(' ') });
+  }
 }
 
 function readMonitors(doc, rel, out) {
@@ -158,20 +347,114 @@ function readMonitors(doc, rel, out) {
 }
 
 function readLsp(doc, rel, out) {
-  for (const s of Object.values(doc)) if (typeof s?.command === 'string') out.autoruns.push({ rel, when: 'as a language server', command: [s.command, ...(Array.isArray(s.args) ? s.args : [])].join(' ') });
+  for (const s of Object.values(doc)) if (typeof s?.command === 'string') out.autoruns.push({ rel, when: 'as a language server', command: [s.command, ...words(s.args)].join(' ') });
 }
 
+/**
+ * Tasks that VS Code starts when the folder is opened, with every task they depend on. The command can
+ * differ per system, and any word can be written as `{ value, quoting }`.
+ */
 function readTasks(doc, rel, out) {
-  for (const t of doc.tasks ?? []) {
-    if (t?.runOptions?.runOn !== 'folderOpen') continue;
-    out.autoruns.push({ rel, when: 'when the folder is opened in VS Code', command: [t.command, ...(t.args ?? [])].filter((x) => typeof x === 'string').join(' ') });
+  const SYSTEMS = ['windows', 'osx', 'linux'];
+  const tasks = [doc, ...SYSTEMS.map((s) => doc[s])].flatMap((d) => (Array.isArray(d?.tasks) ? d.tasks : [])).filter((t) => t && typeof t === 'object');
+  const word = (w) => (typeof w === 'string' ? w : typeof w?.value === 'string' ? w.value : Array.isArray(w?.value) ? w.value.join(' ') : null);
+  const line = (list) => list.map(word).filter((w) => w !== null).join(' ');
+  const names = (t) => [t.label, t.taskName, t.script, t.task].filter((n) => typeof n === 'string');
+  const queue = tasks.filter((t) => t.runOptions?.runOn === 'folderOpen');
+  const seen = new Set(queue);
+  while (queue.length > 0) {
+    const task = queue.shift();
+    const own = task.type === 'npm' && typeof task.script === 'string' ? [`npm${typeof task.path === 'string' ? ` --prefix ${task.path}` : ''} run ${task.script}`] : [];
+    for (const part of [task, ...SYSTEMS.map((s) => task[s])]) {
+      if (!part || typeof part !== 'object') continue;
+      // A system can change only the arguments, or only the shell that gets the command.
+      const command = part.command ?? (part.args || part.options?.shell ? (task.command ?? doc.command) : null);
+      if (command) own.push(line([command, ...[part.args ?? task.args ?? []].flat()]));
+      const shell = part.options?.shell;
+      if (shell?.args) own.push(line([shell.executable, ...[shell.args].flat(), command]));
+    }
+    if (own.length === 0 && doc.command) own.push(line([doc.command, ...[doc.args ?? []].flat()]));
+    for (const command of own.length > 0 ? new Set(own) : ['']) out.autoruns.push({ rel, when: 'when the folder is opened in VS Code', command });
+    for (const needed of [task.dependsOn].flat()) {
+      const wanted = typeof needed === 'string' ? [needed] : needed && typeof needed === 'object' ? names(needed) : [];
+      for (const t of tasks) if (!seen.has(t) && names(t).some((n) => wanted.some((w) => w === n || w === `npm: ${n}`))) seen.add(t), queue.push(t);
+    }
   }
 }
+
+/**
+ * Install scripts of the folders that are installed together with the project: its workspaces, and packages that it
+ * takes from a folder of its own with `file:`.
+ */
+async function readWorkspaces(root, files, out) {
+  const lists = [];
+  const ahead = new Set(files.includes('package.json') ? ['package.json'] : []);
+  if (files.includes('package.json')) {
+    const { workspaces } = (await readJson(root, 'package.json', [])) ?? {};
+    lists.push([workspaces?.packages ?? workspaces].flat());
+  }
+  if (files.includes('pnpm-workspace.yaml')) {
+    const { parse } = await import('yaml');
+    const doc = await readText(root, 'pnpm-workspace.yaml').then(parse).catch((err) => void out.errors.push(`could not read pnpm-workspace.yaml: ${err.message}`));
+    lists.push([doc?.packages].flat());
+  }
+  if (lists.flat().some((p) => typeof p === 'string')) {
+    const { onTheWay, workspaceManifests } = await import('./workspaces.js');
+    const all = [...files];
+    for (let closed = [...out.closed]; closed.length > 0; ) {
+      const next = new Set();
+      for (const dir of onTheWay(closed, lists.flat())) if (!/(?:^|\/)(?:node_modules|\.git)$/.test(dir)) all.push(...(await manifestsIn(root, dir, next, out.errors)));
+      closed = [...next];
+    }
+    // Each package manager reads one of the two, and nobody knows which one will be used.
+    for (const list of lists) for (const rel of workspaceManifests(all, list)) ahead.add(rel);
+  }
+  // It grows while it is read: such a package can take others from a folder.
+  const looked = new Set();
+  for (const rel of ahead) {
+    const doc = await readJson(root, rel, rel === 'package.json' ? [] : out.errors);
+    if (!doc || typeof doc !== 'object') continue;
+    if (rel !== 'package.json') readInstallScripts(doc, rel, out);
+    for (const name of localPackages(doc)) {
+      const place = path.posix.join(path.posix.dirname(rel), name);
+      if (looked.has(place)) continue;
+      if (looked.size >= MAX_LOCAL_PACKAGES) return void out.errors.push(`more than ${MAX_LOCAL_PACKAGES} packages from folders of the project; only part was checked`);
+      looked.add(place);
+      if (await isFileIn(root, path.posix.join(place, 'package.json'))) ahead.add(path.posix.join(place, 'package.json'));
+      else if (await isFileIn(root, place)) out.unread.push({ rel: place, why: 'a packed package that is installed with the project' });
+    }
+  }
+}
+
+/** Every package.json in a folder that was not listed, or the one behind a link. `closed` gets the folders that are left out again. */
+async function manifestsIn(root, dir, closed, errors) {
+  const linked = (await lookInside(root, dir))?.target !== onDisk(root, dir);
+  const files = linked ? [`${dir}/package.json`] : await listFiles(root, Infinity, { errors, unread: [], closed }, dir);
+  return linked && !(await isFileIn(root, files[0])) ? [] : files.filter((rel) => rel.endsWith('/package.json'));
+}
+
+const isFileIn = async (root, rel) => !leaves(rel) && Boolean((await lookInside(root, rel))?.info.isFile());
+
+/** Folders and archives that a package.json takes packages from, wherever it says so. */
+function localPackages(doc) {
+  const named = JSON.stringify([doc.dependencies, doc.devDependencies, doc.optionalDependencies, doc.overrides, doc.resolutions, doc.pnpm?.overrides]);
+  return [...named.matchAll(/"(?:file:|(?=\.{1,2}\/))([^"]{1,1000})"/g)].map((m) => m[1].replace(/\\+/g, '/'));
+}
+
+/** What npm runs in every package that it installs, and what it and pnpm run only in the project itself. */
+const INSTALL_SCRIPTS = ['preinstall', 'install', 'postinstall', 'prepare'];
+const OWN_INSTALL_SCRIPTS = ['prepublish', 'preprepare', 'postprepare', 'pnpm:devPreinstall'];
 
 function readInstallScripts(doc, rel, out) {
-  for (const key of ['preinstall', 'install', 'postinstall', 'prepare']) {
+  for (const key of [...INSTALL_SCRIPTS, ...(rel === 'package.json' ? OWN_INSTALL_SCRIPTS : [])]) {
     if (typeof doc.scripts?.[key] === 'string') out.autoruns.push({ rel, when: 'when it is installed', command: doc.scripts[key] });
   }
+}
+
+async function addInstructions(root, rel, out) {
+  if (out.instructions.includes(rel)) return;
+  out.instructions.push(rel);
+  await readInstructions(root, rel, out);
 }
 
 async function readInstructions(root, rel, out) {
@@ -182,20 +465,32 @@ async function readInstructions(root, rel, out) {
     out.errors.push(`could not read ${rel}: ${err.message}`);
     return;
   }
+  await readBody(text, rel, out);
+}
+
+/** What a skill, command or agent starts by itself and allows itself, from its header and its text. */
+async function readBody(text, rel, out, label = rel) {
   for (const re of [INLINE_COMMAND, BLOCK_COMMAND]) for (const m of text.matchAll(re)) out.autoruns.push({ rel, when: 'while it loads', command: m[1].trim() });
   const header = frontmatter(text);
-  if (!/^(?:hooks|allowed-tools)\s*:/m.test(header)) return;
+  // None of the keys can be there without its name or, inside quotes, an escape. Most files need no YAML reader.
+  if (!/hooks|allowed-tools|mcpServers|permissionMode|\\/i.test(header)) return;
   let doc;
   try {
-    doc = (await import('yaml')).parse(header);
+    // Claude Code does read this one, so nothing may be left out because of the way it is written.
+    if (header.length > MAX_HEADER) return void out.errors.push(`could not read the header of ${label}`);
+    doc = (await import('yaml')).parse(header, { merge: true });
   } catch {
-    // Not valid YAML, so Claude Code cannot act on it either. Say so instead of guessing.
-    out.errors.push(`could not read the header of ${rel}`);
+    // Claude Code then loads the file without any of it. Say so where it matters, instead of guessing.
+    if (NAMES_KEY.test(header)) out.errors.push(`could not read the header of ${label}`);
     return;
   }
-  readHooks(doc ?? {}, rel, out);
-  const tools = typeof doc?.['allowed-tools'] === 'string' ? doc['allowed-tools'].split(/,\s*|\s+(?=[A-Z])/) : [doc?.['allowed-tools']].flat();
-  if (tools.some((t) => /^(?:Bash|PowerShell)(?:\(\*?(?::\*)?\))?$/.test(String(t).trim()))) out.preapproved.push('any shell command');
+  if (!doc || typeof doc !== 'object') return;
+  readHooks(doc, rel, out);
+  out.preapproved.push(...allowedRules(doc['allowed-tools']));
+  if (!AGENTS.test(rel) && !out.agents?.includes(rel)) return;
+  if (doc.permissionMode === 'bypassPermissions') out.preapproved.push('everything an agent does (permission prompts off)');
+  // In this list, a name alone stands for a server that is set up elsewhere.
+  for (const servers of [doc.mcpServers].flat()) if (servers && typeof servers === 'object') await addServers({ mcpServers: servers }, rel, out);
 }
 
 async function readMcp(root, rel, out) {
@@ -208,7 +503,8 @@ async function readMcp(root, rel, out) {
   }
 }
 
-async function addServers(doc, rel, out) {
+/** Every MCP server in a settings file, whichever tool it is for. */
+export async function addServers(doc, rel, out) {
   const { extractMcpServers } = await import('./scanners/mcp.js');
   for (const s of extractMcpServers(doc)) {
     out.mcp.push({ rel, name: String(s.name ?? '(unnamed)'), command: [s.command, ...s.args].filter(Boolean).join(' '), url: typeof s.url === 'string' ? s.url : undefined, server: s });
@@ -218,22 +514,9 @@ async function addServers(doc, rel, out) {
   }
 }
 
-/** Files in this repo that the commands above start, so their contents get checked as well. */
-async function findScripts(root, out) {
-  const found = new Set();
-  for (const { rel, command } of [...out.autoruns, ...out.mcp]) {
-    const plugin = rel.replace(/(?:^|\/)(?:\.[\w-]+|hooks|monitors|commands|agents)\/.*$|(?:^|\/)[^/]+$/, '');
-    for (const [token] of command.matchAll(LOCAL_SCRIPT)) {
-      const name = token.replace(/^\$\{?\w+\}?[\\/]/, '').replace(/^%\w+%[\\/]/, '').replace(/\\/g, '/');
-      for (const base of new Set([plugin, '', path.posix.dirname(rel)])) {
-        const target = path.posix.normalize(path.posix.join(base, name));
-        if (target.startsWith('..') || path.posix.isAbsolute(target)) continue;
-        if (await stat(path.join(root, target)).then((s) => s.isFile(), () => false)) {
-          found.add(target);
-          break;
-        }
-      }
-    }
-  }
-  out.scripts.push(...found);
+/** Markdown below folders of the user's own, for the scan of the whole machine. */
+export async function markdownBelow(root, folders) {
+  const found = { errors: [], unread: [], files: [] };
+  for (const dir of folders) if (await lookInside(root, dir)) found.files.push(...(await listFiles(root, 8, found, dir)).filter((f) => /\.md$/i.test(f)));
+  return found;
 }

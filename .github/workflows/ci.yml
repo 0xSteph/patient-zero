@@ -13,6 +13,7 @@ jobs:
   test:
     name: test · node ${{ matrix.node }} · ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 20   # a test that hangs fails, instead of waiting for hours without a log
     strategy:
       fail-fast: false
       matrix:
@@ -38,6 +39,7 @@ jobs:
   live:
     name: live end-to-end
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

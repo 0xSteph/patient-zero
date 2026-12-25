@@ -1,6 +1,7 @@
 import { mkdir, readFile, realpath, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
+import { claudeDir, otherClaudeDir } from './claude-dir.js';
 
 // Also matches the hook written by 0.3.0, so an upgrade replaces it.
 const TAG = '--patient-zero';
@@ -9,7 +10,8 @@ const DENY_EDITS = 'Edit(~/.patient-zero/**)';
 /** PreSkillShellCommand is the newest event used here. */
 export const MIN_CLAUDE_CODE = '2.1.332';
 
-const MANAGED = {
+/** Where the machine's settings are, and skills an organisation installs for everybody. */
+export const MANAGED = {
   win32: 'C:\\Program Files\\ClaudeCode',
   darwin: '/Library/Application Support/ClaudeCode',
   linux: '/etc/claude-code',
@@ -31,19 +33,25 @@ export function cleanStart(words, plat = process.platform, systemRoot = process.
 
 /** `program` is a command with a list of arguments, so no shell has to understand the quoting. */
 function hooksFor(program) {
+  // Monitor runs a shell command as well.
+  const matcher = 'Bash|PowerShell|Monitor|Skill|mcp__.*';
+  // Only records an answer you already gave, so it never makes Claude wait.
+  const recorder = { matcher, hooks: [{ type: 'command', ...program, timeout: 60, async: true }] };
   return {
-    PreToolUse: { matcher: 'Bash|PowerShell|Skill|mcp__.*', hooks: [checked(program)] },
+    PreToolUse: { matcher, hooks: [checked(program)] },
     UserPromptExpansion: { hooks: [checked(program)] },
     PreSkillShellCommand: { hooks: [checked(program)] },
-    // Only records an answer you already gave, so it never makes Claude wait.
-    PostToolUse: { matcher: 'Bash|PowerShell|Skill|mcp__.*', hooks: [{ type: 'command', ...program, timeout: 60, async: true }] },
+    PostToolUse: recorder,
+    // What you said yes to can fail, and that is no reason to ask again.
+    PostToolUseFailure: recorder,
     SessionStart: { hooks: [{ type: 'command', ...program, timeout: 30 }] },
   };
 }
 
 /**
  * Add the patient-zero hooks to Claude Code settings. Other settings and hooks are left untouched.
- * `managed` writes the machine-wide settings, which a project cannot switch off.
+ * `managed` writes the machine-wide settings, which a project cannot switch off. Having any also
+ * makes Claude Code load its own guard, which keeps mods from overruling the hooks.
  */
 export async function installGuard({ guardPath, project = false, managed = false, cwd = process.cwd(), home = homedir(), nodePath = process.execPath, managedDir = MANAGED[process.platform] }) {
   // npx runs from a cache that is cleaned up later. A hook pointing there would stop
@@ -55,7 +63,8 @@ export async function installGuard({ guardPath, project = false, managed = false
   const { file, settings } = await load({ project, managed, cwd, home, managedDir });
   const existed = strip(settings);
   settings.hooks ??= {};
-  for (const [event, group] of Object.entries(hooksFor(cleanStart([await lastingNode(nodePath), guardPath, TAG])))) {
+  const other = otherClaudeDir(home);
+  for (const [event, group] of Object.entries(hooksFor(cleanStart([await lastingNode(nodePath), guardPath, ...(other ? ['--claude-dir', other] : []), TAG])))) {
     settings.hooks[event] ??= [];
     settings.hooks[event].push(group);
   }
@@ -76,7 +85,7 @@ export async function removeGuard({ project = false, managed = false, cwd = proc
 
 async function load({ project, managed, cwd, home, managedDir }) {
   if (managed && !managedDir) throw new Error(`machine-wide settings are not supported on ${process.platform}`);
-  const file = managed ? path.join(managedDir, 'managed-settings.json') : path.join(project ? cwd : home, project ? '.claude/settings.local.json' : '.claude/settings.json');
+  const file = managed ? path.join(managedDir, 'managed-settings.json') : project ? path.join(cwd, '.claude/settings.local.json') : path.join(claudeDir(home), 'settings.json');
   let raw;
   try {
     raw = await readFile(file, 'utf8');
