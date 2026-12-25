@@ -306,6 +306,14 @@ for (const [where, home] of [['a hook', { '.claude/settings.json': (command) => 
     }));
 }
 
+test('scan: a package that a shell script of the user starts is looked up, wherever that script is', () =>
+  world({ 'home/.claude/hooks/a.sh': 'npx -y axios@1.14.1\n', 'tools/b.sh': 'npx -y axios@0.30.4\n' }, async (w) => {
+    await write(w.home, { '.claude/settings.json': { hooks: { Stop: [{ hooks: ['~/.claude/hooks/a.sh', slashes(path.join(w.dir, 'tools/b.sh'))].map((file) => ({ type: 'command', command: `bash "${file}"` })) }] } } });
+    const { code, out } = await run('bin/cli.js', ['scan', '--json', '--dir', w.cwd], w);
+    assert.equal(code, 1);
+    assert.deepEqual(JSON.parse(out).findings.map((f) => [f.id, path.basename(f.artifact.path)]).sort(), [['PZ-mcp-malicious-package', 'a.sh'], ['PZ-mcp-malicious-package', 'b.sh']]);
+  }));
+
 // ---------- check ----------
 
 const lock = (name, version) => ({ name: 'demo', version: '1.0.0', lockfileVersion: 3, packages: { '': { name: 'demo', version: '1.0.0' }, [`node_modules/${name}`]: { version, resolved: `https://registry.npmjs.org/${name}/-/${name}-${version}.tgz`, integrity: 'sha512-x' } } });

@@ -289,6 +289,8 @@ What a scan of a lockfile cannot see:
 
 **For MCP servers and hooks**, the package is taken from `npx`, `npm exec`, `pnpm dlx`, `yarn dlx`, `bunx`, `deno run npm:...`, `uvx`, `uv run --with` and `pipx run`, also when options come first. Without an exact version, the registry is asked which one would run now. Offline, only exact versions and names that are always malware can be recognised. What a script or project lists for itself, such as the dependencies `uv run server.py` installs, is not looked at here.
 
+Shell scripts that a hook or server starts are searched for the same commands. Programs in other languages are not: a package that JavaScript starts with `spawn('npx', ...)` is not looked up.
+
 This goes for `check`, `scan`, `install`, `approve`, `install-guard` and the guard. When nobody answers, `install` stops, the guard says so in its question, and `install-guard` leaves it to you to approve.
 
 ### How `install` works

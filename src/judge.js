@@ -63,7 +63,7 @@ export async function judgeRunning(iocs, plugin, { home }) {
   const code = [await judgeStarted(iocs, root, started, { visit }), await scanFiles(iocs, root, mods, { visit })];
   const findings = code.flatMap((c) => c.findings);
   judgeCommands({ autoruns: [...autoruns, ...started.derived], mcp, preapproved: [] }, emptyCapabilities(), flagInto(findings, iocs, root));
-  return withStarted({ root, findings, errors: [], autoruns, mcp, derived: started.derived }, iocs, {});
+  return withStarted({ root, findings, errors: [], autoruns, mcp, derived: started.derived, launches: started.launches }, iocs, {});
 }
 
 /**
@@ -103,7 +103,7 @@ export const nameEntry = (f) => (f.artifact.file === MANIFEST ? { ...f, artifact
 
 /**
  * Add what is known about the packages that a checked folder or file starts.
- * @param {{ root: string, findings: Array, mcp?: Array, autoruns?: Array, derived?: Array }} result from checkTree or inspectFile
+ * @param {{ root: string, findings: Array, mcp?: Array, autoruns?: Array, derived?: Array, launches?: Array }} result from checkTree or inspectFile
  * @param {Network} network
  * @returns {Promise<Object>} the same with more `findings`. `doubts` are packages that could not be looked up, and
  *   `notChecked` those that no list knows. Neither is among the errors: a registry that does not answer is no
@@ -126,7 +126,7 @@ export async function checkStarted(trees, iocs, { online = false, fetchFn, serve
   const where = (tree, rel) => ({ path: path.join(tree.root, rel), file: rel });
   const launches = trees.flatMap((tree) => [
     ...(tree.mcp ?? []).map(({ rel, name, server }) => ({ ...where(tree, rel), what: `The MCP server "${clean(name)}"`, words: [server.command, ...server.args] })),
-    ...[...(tree.autoruns ?? []), ...(tree.derived ?? [])].map(({ rel, when, command }) => ({ ...where(tree, rel), what: `A command that runs ${when}`, line: command })),
+    ...[...(tree.autoruns ?? []), ...(tree.derived ?? []), ...(tree.launches ?? [])].map(({ rel, when, command }) => ({ ...where(tree, rel), what: when ? `A command that runs ${when}` : 'A script that Claude is told to run', line: command })),
   ]);
   // Only files that were read for servers. One that was read for its hooks can have servers as well.
   const known = new Set(trees.flatMap((tree) => (tree.mcp ?? []).map(({ rel }) => where(tree, rel).path)));
