@@ -86,6 +86,18 @@ test('codex: an approved server is stopped once its package is on the list, and 
     assert.match(await sessionNotice({ ...w, iocs: now }), /WARNING\. Known malware .*The MCP server "db" downloads and runs the npm package some-tool@1\.0\.0/);
   }));
 
+test('codex: what the lookup after a call finds out is named when the next session starts', () =>
+  world({ 'home/.codex/config.toml': server('db', ['-y', 'some-tool@1.0.0']) + server('fine', ['-y', 'other-tool@1.0.0']) }, async (w) => {
+    for (const name of ['db', 'fine']) {
+      await w.approve(name);
+      await lookUpCalled({ ...mcp(name), cwd: w.cwd }, { home: w.home, ...network('some-tool') });
+    }
+    const text = await sessionNotice({ ...w, iocs });
+    assert.match(text, /WARNING\. Known malware .*The MCP server "db" downloads and runs it: the npm package some-tool@1\.0\.0 is known malware\. It is in .*config\.toml/);
+    assert.doesNotMatch(text, /"fine"/);
+    assert.equal((await sessionNotice({ ...w, iocs: listWith('some-tool') })).match(/"db"/g).length, 1, 'said once');
+  }));
+
 test('codex: a plugin in use is named when a session starts, once what it starts is known malware', () =>
   world({
     'home/.codex/plugins/cache/mk/p/1.0.0/.codex-plugin/plugin.json': { name: 'p' },
@@ -186,6 +198,25 @@ test('codex: an unchanged skill or server is not asked about again in a git work
     for (const event of all) assert.equal((await w.see({ ...event, cwd: there })).decision, 'allow', JSON.stringify(event));
     await write(there, { '.agents/skills/tidy/SKILL.md': SKILL('tidy', 'Something else.'), '.codex/config.toml': server('db', ['-y', 'other-tool@1.0.0']) });
     for (const event of all) assert.equal((await w.see({ ...event, cwd: there })).decision, 'block', JSON.stringify(event));
+  }));
+
+test('codex: trust in a folder also counts for its copy in a git worktree, and not for one that only says so', () =>
+  world({ 'proj/.agents/skills/tidy/SKILL.md': SKILL('tidy'), 'proj/.codex/config.toml': server('db', ['-y', 'some-tool@1.0.0']) }, async (w) => {
+    const git = gitIn(w.cwd);
+    git('init', '-q');
+    git('add', '-A');
+    git('-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-qm', 'x');
+    git('worktree', 'add', '-q', '../tree');
+    const there = path.join(w.dir, 'tree');
+    const read = bash('cat .agents/skills/tidy/SKILL.md');
+    await write(there, { '.agents/skills/tidy/SKILL.md': SKILL('tidy', 'Second draft.') });
+    await setTrust('./.agents/skills', true, w);
+    assert.equal((await w.see({ ...read, cwd: there })).decision, 'allow');
+    assert.equal((await w.see({ ...mcp('db'), cwd: there })).decision, 'block', 'outside the folder');
+    // Another repository can point at this one, but git does not know it here.
+    const other = path.join(w.dir, 'other');
+    await write(other, { '.git': await readFile(path.join(there, '.git'), 'utf8'), '.agents/skills/tidy/SKILL.md': SKILL('tidy', 'Not yours.') });
+    assert.equal((await w.see({ ...read, cwd: other })).decision, 'block');
   }));
 
 // ---------- first run, and running it again ----------

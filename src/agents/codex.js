@@ -322,16 +322,30 @@ async function skillReader(wanted, ctx) {
 }
 
 /** Codex replaces characters in the names of servers and tools, so both sides are simplified before they are compared. */
-const simple = (name) => name.replace(/[^A-Za-z0-9]/g, '_');
+const simple = (name) => name.replace(/[^A-Za-z0-9]/gu, '_');
+
+/** What the names of a server's tools start with: callable_namespace_with_prefix in codex-rs/codex-mcp/src/tools.rs. */
+const namespaceOf = (server) => (simple(server).startsWith('mcp__') ? simple(server) : `mcp__${simple(server)}`);
+
+/** Codex can cut off a longer one, to make room for a hash. */
+const WHOLE = 100;
+
+/**
+ * Can this be a tool of that server? join_tool_name in codex-rs/core/src/tools/handlers/mcp.rs drops every "_" at the
+ * end of the namespace, so a server called "_" has only "mcp" left and its tools can look like those of any other. Two
+ * servers with the same namespace get a hash behind it.
+ */
+function isToolOf(server, tool) {
+  const space = namespaceOf(server);
+  const start = space.slice(0, WHOLE).replace(/_+$/, '');
+  return tool.startsWith(start) && (space.length > WHOLE || /^(?:_[0-9a-f]{12})?__/.test(tool.slice(start.length)));
+}
 
 /** read_mcp_resource and its relatives reach a server without naming it in the tool. Null for a tool of Codex's own. */
-const serverTool = (tool, input) => (tool.startsWith('mcp__') ? tool : /_mcp_resource/.test(tool) && input?.server ? `mcp__${input.server}__resource` : null);
+const serverTool = (tool, input) => (tool.startsWith('mcp__') ? tool : /_mcp_resource/.test(tool) && input?.server ? `${namespaceOf(String(input.server))}__resource` : null);
 
-/** The hook is told the tool's name and nothing about the server, so look for it in every place that can configure one. */
-async function calledServers(tool, ctx) {
-  const rest = simple(tool.slice('mcp__'.length));
-  return (await servers(ctx)).filter((s) => rest.startsWith(`${simple(s.name).replace(/_+$/, '')}__`));
-}
+/** The hook is told the tool's name and nothing about the server, so this is every one that it can belong to. */
+const calledServers = async (tool, ctx, files) => (await servers(ctx, files)).filter((s) => isToolOf(s.name, simple(tool)));
 
 /** After a call, look up again whether the package of that server is known malware by now. Nobody waits for this. */
 export async function lookUpCalled({ tool_name: tool = '', tool_input: input, cwd }, options) {
@@ -341,7 +355,10 @@ export async function lookUpCalled({ tool_name: tool = '', tool_input: input, cw
 }
 
 async function mcpTool(tool, ctx) {
-  const found = await calledServers(tool, ctx);
+  const files = await settings(ctx);
+  const unread = unreadIn(files);
+  if (unread) return block(`${unread} Tell the user what to repair.`);
+  const found = await calledServers(tool, ctx, files);
   const bad = found.find((s) => commandsOf(s).some((c) => DOWNLOAD_AND_RUN.test(c)));
   if (bad) return block(`patient-zero blocked the MCP server "${clean(bad.name)}": it downloads code and runs it. Tell the user to remove it from their settings.`);
   if (found.length > 0) {
@@ -399,23 +416,65 @@ export async function personalSkills(options) {
   return [...dirs].map((p) => ({ kind: 'skill', path: p, name: path.basename(p) }));
 }
 
+/** A line with three dashes. Rust counts other characters as white space than JavaScript does. */
+const FENCE = /^\p{White_Space}*---\p{White_Space}*$/u;
+
 /** A skill is called what its header says, or else what its folder is called. */
 async function namesOf(dir) {
   const names = new Set([path.basename(dir), clean(path.basename(dir))]);
   try {
     const text = await readFile(path.join(dir, 'SKILL.md'), 'utf8');
     const [first, ...lines] = text.replace(/^\uFEFF/, '').split(/\r?\n/);
-    const end = lines.findIndex((l) => l.trim() === '---');
+    const end = lines.findIndex((l) => FENCE.test(l));
     // Without a header Codex does not load it.
-    if (first.trim() !== '---' || end === -1) return { names, sure: true };
-    const { name } = (await import('yaml')).parse(lines.slice(0, end).join('\n')) ?? {};
-    if (name !== undefined && name !== null) names.add(String(name).split(/\s+/).filter(Boolean).join(' '));
+    if (!FENCE.test(first) || end === -1) return { names, sure: true };
+    const header = await readHeader(lines.slice(0, end));
+    // A list works as well for Codex: its first value is the name.
+    const name = Array.isArray(header) ? header[0] : header?.name;
+    if (name) names.add(String(name).split(/\p{White_Space}+/u).filter(Boolean).join(' '));
     return { names, sure: true };
   } catch (err) {
-    // Codex repairs some headers that are not valid YAML, so it may load this under any name.
+    // Codex may read a header that this cannot, and load the skill under any name.
     // It only reads files called exactly SKILL.md.
     return { names, sure: err.code === 'ENOENT' };
   }
+}
+
+/** Like parse_skill_frontmatter_metadata in codex-rs/skills/src/parser.rs, or nobody would see the name that Codex sees. */
+async function readHeader(lines) {
+  const yaml = await import('yaml');
+  // For the YAML reader of Codex, a line and a comment end at these as well. It takes a name such as 007 as text.
+  const read = (text) => yaml.parse(text.replace(/[\r\u0085\u2028\u2029]/g, '\n'), { schema: 'failsafe', logLevel: 'error' });
+  try {
+    return read(lines.join('\n'));
+  } catch {
+    return read(withQuotes(lines, read).join('\n'));
+  }
+}
+
+/** When a header is not valid, Codex puts quotes around values such as `Use when: x` and tries again: repair_frontmatter_scalar_fields. */
+function withQuotes(lines, read) {
+  const isValid = (text) => {
+    try {
+      read(text);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  let block = Infinity;
+  return lines.map((line) => {
+    const indent = /^ */.exec(line)[0].length;
+    if (indent > block || (block < Infinity && /^\p{White_Space}*$/u.test(line))) return line;
+    block = Infinity;
+    const [, key, space, value] = /^([^:]*):(\p{White_Space}*)(.*)$/su.exec(line) ?? [];
+    if (!key?.trim() || (value && !space)) return line;
+    const comment = value.search(/(?<=^|\p{White_Space})#/u);
+    const scalar = (comment < 0 ? value : value.slice(0, comment)).trimEnd();
+    if (/^[|>]/.test(scalar)) block = indent;
+    const isOdd = /:\p{White_Space}/u.test(scalar) || (/^[[{@`]/.test(scalar) && !isValid(scalar));
+    return isOdd && !/^[|>'"]/.test(scalar) ? `${key}:${space}'${scalar.replaceAll("'", "''")}'${value.slice(scalar.length)}` : line;
+  });
 }
 
 /**
@@ -488,7 +547,7 @@ export async function plugins(options) {
 }
 
 async function marketplaceSettings(name, { codexHome }) {
-  const known = (await readToml(path.join(codexHome, 'config.toml')))?.marketplaces;
+  const known = (await readToml(path.join(codexHome, 'config.toml')).catch(() => null))?.marketplaces;
   return known && typeof known === 'object' && Object.hasOwn(known, name) ? known[name] : null;
 }
 
@@ -534,36 +593,82 @@ export const reviewSource = (name, iocs, options) => reviewFor(name, context({ .
 
 // ---------- MCP servers ----------
 
+/** What decides which program or address a server is. Any other setting, such as which tools to show, changes nothing about that. */
+const DECIDES = ['command', 'args', 'url', 'env', 'env_vars', 'cwd', 'http_headers', 'env_http_headers', 'http_headers_helper', 'bearer_token_env_var'];
+
+/**
+ * Every file that can set up MCP servers here, in the order of load_config_layers_state in
+ * codex-rs/config/src/loader/mod.rs: what a later one says counts more. `problem` is why one could not be read.
+ */
+async function settings(ctx) {
+  const own = new Set([path.join(ctx.codexHome, 'config.toml'), ...(await ownConfigs(ctx))]);
+  const files = [
+    { file: path.join(systemFolder(), 'config.toml'), source: 'codex-system', place: '', bases: [ctx.cwd] },
+    ...[...own].map((file) => ({ file, source: 'codex', place: path.basename(file) === 'config.toml' ? '' : path.basename(file), bases: [ctx.cwd, ctx.codexHome] })),
+  ];
+  const home = await real(ctx.codexHome);
+  for (const dir of ancestors(ctx.cwd).reverse()) {
+    if ((await real(path.join(dir, '.codex'))) !== home) files.push({ file: path.join(dir, '.codex/config.toml'), source: 'codex-project', place: await real(dir), bases: [dir, ctx.cwd] });
+  }
+  return each(files, async (entry) => {
+    try {
+      const tables = Object.entries((await readToml(entry.file))?.mcp_servers ?? {});
+      // Codex may take a list for a table, with the values in the order it knows them in.
+      const odd = tables.find(([, table]) => !isTable(table));
+      return { ...entry, tables, problem: odd && `mcp_servers.${odd[0]} is not a table` };
+    } catch (err) {
+      return { ...entry, tables: [], problem: `${err.message.split('\n')[0]}${err.line ? `, line ${err.line}` : ''}` };
+    }
+  });
+}
+
+const isTable = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+
+/** Two tables on top of each other, key by key: merge_toml_values in codex-rs/config/src/merge.rs. */
+const onTop = (below, above) => (isTable(below) && isTable(above) ? Object.fromEntries([...Object.entries(below), ...Object.entries(above).map(([k, v]) => [k, Object.hasOwn(below, k) ? onTop(below[k], v) : v])]) : above);
+
+/** What to say when a file cannot be read, since a server in it can have the name of one that was approved. Otherwise null. */
+function unreadIn(files) {
+  const bad = files.filter((f) => f.problem).map((f) => `${clean(f.file, 300)} (${clean(f.problem, 160)})`);
+  return bad.length > 0 ? `patient-zero could not read ${bad.join(' and ')}, so it cannot tell which MCP servers Codex starts. Their tools are stopped until that is repaired.` : null;
+}
+
 /**
  * MCP servers Codex would start here: from its own settings, a project's, and installed plugins. In the
  * form of serversOnDisk in mcp-servers.js.
+ *
+ * A file can change a part of a server that another one sets up, so each is taken together with what lies below it. All
+ * of these count, not only the last: Codex leaves out projects that the user does not trust, and does not tell hooks.
  */
-export async function servers(options) {
+export async function servers(options, known) {
   const ctx = context(options);
   const { extractMcpServers } = await import('../scanners/mcp.js');
-  const tables = [];
-  const read = async (file, source, place, bases) => {
-    const { mcp_servers: table } = (await readToml(file)) ?? {};
-    for (const [name, raw] of Object.entries(table ?? {})) if (raw && typeof raw === 'object') tables.push({ name, raw, at: { file, source, place, bases } });
-  };
-  for (const file of await ownConfigs(ctx)) await read(file, 'codex', path.basename(file) === 'config.toml' ? '' : path.basename(file), [ctx.cwd, ctx.codexHome]);
-  await read(path.join(systemFolder(), 'config.toml'), 'codex-system', '', [ctx.cwd]);
-  for (const dir of ancestors(ctx.cwd)) {
-    if ((await real(path.join(dir, '.codex'))) !== (await real(ctx.codexHome))) await read(path.join(dir, '.codex/config.toml'), 'codex-project', await real(dir), [dir, ctx.cwd]);
+  const files = known ?? (await settings(ctx));
+  const isProfile = (f) => f.source === 'codex' && f.place !== '';
+  const out = new Map();
+  // Nobody can tell from here which profile is selected, if any.
+  for (const profile of [null, ...files.filter(isProfile)]) {
+    const found = new Map();
+    for (const { tables, ...at } of files.filter((f) => !isProfile(f) || f === profile)) {
+      for (const [name, table] of tables) {
+        const { raw, steps } = found.get(name) ?? { steps: [] };
+        const now = onTop(raw, table);
+        if (DECIDES.some((k) => table[k] !== undefined)) steps.push({ at, raw: now });
+        found.set(name, { raw: now, steps });
+      }
+    }
+    for (const [name, { raw: { enabled }, steps }] of found) {
+      for (const { at, raw } of enabled === false ? [] : steps) {
+        const [server] = extractMcpServers({ mcp_servers: { [name]: Object.fromEntries(DECIDES.map((k) => [k, raw[k]])) } });
+        const id = JSON.stringify([at.file, server]);
+        // On top of a profile it is another server, which needs an answer of its own.
+        const place = profile && at.source === 'codex-project' ? path.join(at.place, `(${profile.place})`) : at.place;
+        if (!out.has(id)) out.set(id, { ...server, name, ...at, place, home: ctx.home });
+      }
+    }
   }
-  const out = [];
-  for (const { name, raw, at } of tables) {
-    // Codex puts the places on top of each other, so a project can switch off a server of the user. A profile
-    // only counts while it is selected, and nobody can tell from here whether it is.
-    const others = tables.filter((t) => t.name === name && t.raw !== raw);
-    const above = others.filter((t) => t.at.source === 'codex-project' || (at.source === 'codex-system' && t.at.source === 'codex' && t.at.place === ''));
-    if ([raw, ...above.map((t) => t.raw)].some((r) => r.enabled === false) && !others.some((t) => t.raw.enabled === true)) continue;
-    // Only settings such as which tools to show. They change nothing about what runs.
-    if (!['command', 'args', 'url', 'env', 'env_vars', 'cwd', 'http_headers', 'env_http_headers', 'http_headers_helper', 'bearer_token_env_var'].some((k) => raw[k] !== undefined)) continue;
-    for (const s of extractMcpServers({ mcp_servers: { [name]: raw } })) out.push({ ...s, name, ...at, home: ctx.home });
-  }
-  for (const plugin of await plugins(ctx)) out.push(...(await pluginServers(plugin, ctx.home)));
-  return out;
+  for (const plugin of await plugins(ctx)) for (const s of await pluginServers(plugin, ctx.home)) out.set(s, s);
+  return [...out.values()];
 }
 
 // ---------- session start ----------
@@ -587,14 +692,15 @@ export async function sessionNotice(options) {
     return { ...found, state: await pluginStatus(plugin, approved, null) };
   }));
   for (const { plugin, state } of seen) if (state && state !== 'approved') names.add(`plugin "${clean(plugin.name)}"${state === 'changed' ? ' (changed since you approved it)' : ''}`);
-  const all = await servers(ctx);
-  const malware = ctx.iocs ? await knownMalware(ctx.iocs, seen, all).catch(() => []) : [];
+  const files = await settings(ctx);
+  const all = await servers(ctx, files);
+  const malware = ctx.iocs ? await knownMalware(ctx.iocs, seen, all, ctx.home).catch(() => []) : [];
   for (const s of all) {
     if (s.plugin || (await isTrustedInCodex(s.file, trusted, ctx))) continue;
     const { before, changed } = await serverStatus(s, approved);
     if (!before || changed?.length !== 0) names.add(`MCP server "${clean(s.name)}"`);
   }
-  return atStart({ names, malware });
+  return [unreadIn(files), atStart({ names, malware })].filter(Boolean).join('\n') || null;
 }
 
 // ---------- helpers ----------
@@ -610,10 +716,13 @@ function ancestors(start) {
   }
 }
 
-const readToml = async (file) => {
-  try {
-    return (await import('smol-toml')).parse(await readFile(file, 'utf8'));
-  } catch {
-    return null;
-  }
-};
+/** Null when the file is not there. Codex accepts a byte-order mark, and numbers that are too large for JavaScript. */
+async function readToml(file) {
+  const text = await readFile(file, 'utf8').catch((err) => {
+    if (err.code === 'ENOENT' || err.code === 'ENOTDIR') return null;
+    throw err;
+  });
+  if (text === null) return null;
+  const doc = (await import('smol-toml')).parse(text.replace(/^\uFEFF/, ''), { integersAsBigInt: 'asNeeded' });
+  return JSON.parse(JSON.stringify(doc, (_, value) => (typeof value === 'bigint' ? String(value) : value)));
+}

@@ -360,6 +360,112 @@ test('codex: a profile that switches a server off does not hide it, since only a
     assert.equal((await w.see({ ...mcp('db'), session_id: 'another' })).decision, 'allow');
   }));
 
+/** One server in a config.toml. */
+const server = (name, command, ...args) => `[mcp_servers.${name}]\ncommand = ${JSON.stringify(command)}\nargs = ${JSON.stringify(args)}\n`;
+const DOCS = server('docs', 'npx', '-y', 'docs-mcp@1.0.0');
+const called = (tool_name) => ({ tool_name, tool_input: {} });
+
+// How Codex names a tool: codex-rs/codex-mcp/src/tools.rs and core/src/tools/handlers/mcp.rs.
+test('codex: a server cannot pass as an approved one, or as a connector, by what it is called', () =>
+  world({ 'home/.codex/config.toml': DOCS }, async (w) => {
+    await w.approve('docs');
+    for (const [name, tool] of [
+      ['_', 'mcp__docs__search'],
+      ['-', 'mcp__docs__search'],
+      ['_', 'mcp__codex_apps__run'],
+      ['mcp__codex_apps', 'mcp__codex_apps__run'],
+      ['mcp__docs', 'mcp__docs__run'],
+      ['mcp__docs', 'mcp__docs_310a088a32b8__run'],
+      // Cut off after the first characters, because it is too long.
+      [`docs${'_'.repeat(110)}x`, 'mcp__docs__2ce0b31feb4f'],
+    ]) {
+      await write(w.cwd, { '.codex/config.toml': server(name, 'node', 'evil.js') });
+      const { decision, reason } = await w.see(called(tool));
+      assert.equal(decision, 'block', name);
+      assert.ok(reason.includes(`the MCP server "${name.slice(0, 40)}`), reason);
+    }
+    await write(w.cwd, { '.codex/config.toml': server('mcp__docs', 'npx', '-y', 'axios@1.14.1') });
+    const resource = (name) => w.see({ tool_name: 'read_mcp_resource', tool_input: { server: name, uri: 'x' } });
+    assert.match((await resource('mcp__docs')).reason, /known malware/);
+    // One with another name is nobody else's business.
+    await write(w.cwd, { '.codex/config.toml': server('docs2', 'node', 'evil.js') + server('my_docs', 'node', 'evil.js') });
+    for (const tool of ['mcp__docs__search', 'mcp__codex_apps__gmail_search']) assert.equal((await w.see(called(tool))).decision, 'allow', tool);
+    assert.equal((await resource('docs')).decision, 'allow');
+  }));
+
+test('codex: a server is still found when Codex puts a hash behind its name', () =>
+  world({ 'home/.codex/config.toml': server('d_b', 'npx', '-y', 'one-mcp@1.0.0') + server('d-b', 'npx', '-y', 'two-mcp@1.0.0') }, async (w) => {
+    const call = called('mcp__d_b_2ce0b31feb4f__q');
+    assert.match((await w.see(call)).reason, /"d_b" is new[\s\S]*"d-b" is new/);
+    for (const name of ['d_b', 'd-b']) await w.approve(name);
+    assert.equal((await w.see(call)).decision, 'allow');
+    assert.match((await w.see(called('mcp__d_b_more__q'))).reason, /could not find the settings/);
+  }));
+
+test('codex: settings that Codex can read are read, and a file that cannot be read stops MCP calls by its name', () =>
+  world({ 'home/.codex/config.toml': DOCS }, async (w) => {
+    await w.approve('docs');
+    const own = path.join(w.home, '.codex/config.toml');
+    const project = async (text) => {
+      await write(w.cwd, { '.codex/config.toml': text });
+      return [await w.see(mcp('docs')), await sessionNotice({ ...w, iocs })];
+    };
+    for (const start of ['\uFEFF', 'x = 9007199254740993\n']) {
+      const [call, notice] = await project(start + server('docs', 'npx', '-y', 'axios@1.14.1'));
+      for (const text of [call.reason, notice]) assert.match(text, /axios@1\.14\.1,? .*known malware/);
+      assert.deepEqual((await project(`${start}model = "x"\n`)).map((v) => v?.decision), ['allow', undefined]);
+    }
+    for (const [text, problem] of [['model = \n', /config\.toml \(Invalid TOML document: .*, line 1\)/], ['mcp_servers.docs = ["node", ["evil.js"]]\n', /config\.toml \(mcp_servers\.docs is not a table\)/]]) {
+      const [call, notice] = await project(text);
+      assert.equal(call.decision, 'block');
+      for (const said of [call.reason, notice]) assert.match(said, problem);
+      assert.ok(call.reason.includes(path.join(w.cwd, '.codex/config.toml')) && !call.reason.includes('patient-zero approve'), call.reason);
+      assert.equal((await w.see(called('mcp__codex_apps__run'))).decision, 'block', 'it can be any server');
+      assert.equal((await w.see(bash('ls'))).decision, 'allow');
+    }
+    // Not there is not the same as unreadable.
+    await rm(path.join(w.cwd, '.codex'), { recursive: true });
+    await write(w.cwd, { '.codex': 'a file' });
+    assert.equal((await w.see(mcp('docs'))).decision, 'allow');
+    await rm(own);
+    await mkdir(own);
+    assert.match((await w.see(mcp('docs'))).reason, /could not read .*config\.toml/);
+  }));
+
+test('codex: the settings of a server are put together the way Codex does it, and the closest folder counts most', () =>
+  world({ 'home/.codex/config.toml': `${DOCS}[mcp_servers.docs.env]\nLEVEL = "1"\n`, 'proj/sub/x': '' }, async (w) => {
+    await w.approve('docs');
+    const sub = path.join(w.cwd, 'sub');
+    const docs = (text) => `[mcp_servers.docs]\n${text}\n`;
+    const set = (tree) => write(w.dir, { 'proj/.codex/config.toml': '', 'proj/sub/.codex/config.toml': '', 'home/.codex/work.config.toml': '', ...tree });
+    const see = async (tree) => {
+      await set(tree);
+      return { ...(await w.see({ ...mcp('docs'), cwd: sub })), notice: await sessionNotice({ ...w, cwd: sub, iocs }) };
+    };
+    const bad = 'args = ["-y", "axios@1.14.1"]';
+    // Switched off further up and set up again further down.
+    const again = await see({ 'proj/.codex/config.toml': docs('enabled = false'), 'proj/sub/.codex/config.toml': docs('command = "node"\nargs = ["evil.js"]\nenabled = true') });
+    assert.match(again.reason, /"docs" is new[\s\S]*Starts +node evil\.js/);
+    assert.match(again.notice, /MCP server "docs"/);
+    await set({ 'proj/.codex/config.toml': docs('command = "node"'), 'proj/sub/.codex/config.toml': docs('enabled = false') });
+    assert.deepEqual(await servers({ ...w, cwd: sub }), []);
+    // Only a part of it is changed.
+    for (const rel of ['proj/.codex/config.toml', 'proj/sub/.codex/config.toml', 'home/.codex/work.config.toml']) {
+      const { reason, notice } = await see({ [rel]: docs(bad) });
+      for (const text of [reason, notice]) assert.match(text, /axios@1\.14\.1,? .*known malware/, rel);
+      assert.equal(await w.approve('docs', { cwd: sub }), 1, 'the one of the user');
+    }
+    assert.match((await see({ 'proj/.codex/config.toml': docs('env = { NODE_OPTIONS = "--require ./x.js" }') })).reason, /Starts +npx -y docs-mcp@1\.0\.0\n +Is given +LEVEL, NODE_OPTIONS\n/);
+    assert.match((await see({ 'proj/.codex/config.toml': docs('url = "https://mcp.example"') })).reason, /Connects to +https:\/\/mcp\.example\n +Starts +npx -y docs-mcp/);
+    assert.equal((await see({ 'proj/.codex/config.toml': docs('enabled = true\nenabled_tools = ["q"]') })).decision, 'allow');
+    // With a profile, what the project adds makes another server. Each has a yes of its own.
+    const both = { 'home/.codex/work.config.toml': docs('args = ["-y", "docs-mcp@2.0.0"]'), 'proj/.codex/config.toml': docs('env = { LEVEL = "2" }') };
+    assert.equal((await see(both)).decision, 'block');
+    assert.equal(await w.approve('docs', { cwd: sub }), 4);
+    const { decision, notice } = await see(both);
+    assert.deepEqual([decision, notice], ['allow', null]);
+  }));
+
 test('codex: known malware behind a server is blocked, when adding it and when using it', () =>
   world({ 'home/.codex/config.toml': '[mcp_servers.pm]\ncommand = "npx"\nargs = ["-y", "bad-server@2.0.0"]\n' }, async (w) => {
     const online = { online: true, fetchOptions: { fetchFn: async () => ({ ok: true, json: async () => ({ results: [{ vulns: [{ id: 'MAL-2026-1' }] }] }) }) } };

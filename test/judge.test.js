@@ -168,6 +168,14 @@ test('servers: one in use is looked up again after a call, once a day, and refus
     assert.equal(down.asked.length, 2);
   }));
 
+test('servers: what the lookup after a call finds out is named when the next session starts', () =>
+  world({ 'proj/.mcp.json': { mcpServers: { db: PLAIN } } }, async (w) => {
+    await w.yes(call);
+    assert.equal(await sessionNotice({ ...w, iocs }), null);
+    await after(w, network({ bad: 'some-tool' }));
+    assert.match(await sessionNotice({ ...w, iocs }), /WARNING\. Known malware .*The MCP server "db" downloads and runs it: the npm package some-tool@1\.0\.0 is known malware\. It is in .*\.mcp\.json/);
+  }));
+
 test('servers: a report is not over because the package was taken off npm', () =>
   world({ 'proj/.mcp.json': { mcpServers: { db: { command: 'npx', args: ['-y', 'some-tool'] } } } }, async (w) => {
     await w.yes(call);

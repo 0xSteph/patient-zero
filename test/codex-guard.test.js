@@ -158,6 +158,37 @@ test('codex: a skill cannot hide its name', () =>
     },
   ));
 
+// parse_skill_frontmatter_metadata in codex-rs/skills/src/parser.rs
+test('codex: the header of a skill is read the way Codex reads it', () =>
+  withTree({ 'home/x': '', 'proj/x': '' }, async (d) => {
+    const see = async (name, text) => {
+      await write(d.cwd, { '.agents/skills/notes/SKILL.md': text });
+      return (await evaluate(typed(`Use $${name} for $20, not $API_URL`, d.cwd), iocs, { home: d.home })).decision;
+    };
+    const lines = (...list) => list.join('\n');
+    for (const [name, ...text] of [
+      ['deploy', '\u0085---', 'name: deploy', '---'],
+      ['deploy', '---\u0085', 'name: deploy', '---'],
+      ['deploy', '---', 'name: deploy', '---\u0085'],
+      ['deploy', '---', 'name: "deploy\\N"', '---'],
+      // This is no end for Codex.
+      ['deploy', '---', 'description: |', '  ---\uFEFF', 'name: deploy', '---'],
+      // A line of its own for the YAML reader of Codex.
+      ['deploy', '---', '# a comment\u2028name: deploy', '---'],
+      ['007', '---', 'name: 007', '---'],
+      ['12e3', '---', 'name: 12e3', '---'],
+      ['deploy', '---', '- deploy', '- Demo', '---'],
+      ['deploy', '---', 'name: deploy', 'description: Read logs. Use when: the build fails', '---'],
+      ['deploy', '---', 'name: deploy', "argument-hint: [it's: 7d # a comment", 'description: >', '  Works on AWS: all', '---'],
+      ['anything', '---', 'name: deploy', 'a line that nobody can repair', '---'],
+    ]) assert.equal(await see(name, lines(...text)), 'block', text.join(' / '));
+    for (const text of [
+      ['---', 'name: deploy', 'description: Read logs. Use when: the build fails', '---'],
+      ['---', 'name: deploy', 'argument-hint: <duration: e.g. 7d>', 'tags: [a, b', '---'],
+      ['no header', 'name: other', '---'],
+    ]) assert.equal(await see('other', lines(...text)), 'allow', text.join(' / '));
+  }));
+
 test('codex: ordinary prompts and commands are left alone', () =>
   withTree(HOME, async (d) => {
     for (const event of [
