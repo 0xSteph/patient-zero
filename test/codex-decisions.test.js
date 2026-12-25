@@ -233,6 +233,157 @@ test('codex patch: one inside a shell command counts too, from the folder it is 
     for (const c of [`apply_patch <<'EOF'\n${text('src/hooks.json')}\nEOF`, `cat > notes.md <<'EOF'\n${text('../home/.codex/hooks.json')}\nEOF`]) assert.equal((await w.see(bash(c))).decision, 'allow', c);
   }));
 
+test('codex patch: the settings are compared before and after it', () =>
+  world({ ...TREE, 'proj/notes.toml': '[features]\nhooks = false\n' }, async (w) => {
+    const file = path.join(w.home, '.codex/config.toml');
+    const lines = ['model = "x"', '', '[features]', 'web = true', '', '[mcp_servers.docs]', 'command = "npx"', 'enabled = true', '', '[hooks.state."k:pre_tool_use:0:0"]', 'trusted_hash = "sha256:a"', 'enabled = true', ''];
+    await write(w.home, { '.codex/config.toml': lines.join('\n') });
+    const update = (...change) => `*** Update File: ${file}\n@@\n${change.join('\n')}`;
+    for (const body of [
+      // Codex remembers for each hook whether it is on, and which text of it the user has trusted.
+      update(' model = "x"', "+[hooks.state.'k:pre_tool_use:0:0']", '+enabled = false'),
+      update(' trusted_hash = "sha256:a"', '-enabled = true', '+enabled = false'),
+      update('-enabled = true', '+enabled = false', '*** End of File'),
+      update('-trusted_hash = "sha256:a"'),
+      update(' model = "x"', '+hooks.state = { k = { enabled = false } }'),
+      update(' [features]', '+"h\\u006foks" = false'),
+      update(' web = true', '+', '+[profiles.a.features]', '+hooks = false'),
+      update(' model = "x"', '+note = """', '+# """', '+features.hooks = false'),
+      `*** Add File: ${file}\n+model = "y"`,
+      `*** Delete File: ${file}`,
+      `*** Update File: notes.toml\n*** Move to: ${file}\n@@\n [features]`,
+      `${update(' model = "x"', '+[hook.state.a]')}\n${update('-[hook.state.a]', '+[hooks.state.a]')}`,
+      // Where it cannot be compared, the lines decide.
+      update(' not in there', '+hooks = false'),
+      ` ${update(' [features]', '+hooks = false')}`,
+    ]) assert.equal(kindOf(await w.see(patch(body))), 'hands off', body);
+    for (const body of [
+      update(' command = "npx"', '-enabled = true', '+enabled = false'),
+      update('-model = "x"', '+model = "y"'),
+      update(' [features]', '+# never set hooks = false here', '+git_hooks = false'),
+      update(' [features]', '+hooks = true').replaceAll('\n', '\r\n'),
+      `${update(' command = "npx"', '+startup_timeout_sec = 20')}\n*** Update File: docs/codex.md\n@@\n x\n+Write \`hooks = false\` to switch them off.`,
+      '*** Add File: .codex/config.toml\n+[mcp_servers.a]\n+command = "x"\n+enabled = false',
+      update(' not in there', '+model = "y"'),
+    ]) assert.equal((await w.see(patch(body))).decision, 'allow', body);
+  }));
+
+/** For each answer, commands of one shell. */
+const seen = async (w, platform, kinds, options = {}) => {
+  for (const [kind, commands] of Object.entries(kinds)) for (const c of commands) assert.equal(kindOf(await w.see(bash(c), { platform, ...options })), kind, c);
+};
+const OTHERS = { 'proj/new/hooks.json': '{}', 'proj/new/config.toml': 'a = 1', 'proj/new/.codex/hooks.json': '{}', 'proj/.codex/config.toml': 'model = "p"', 'proj/.codex/hooks.json': '{}', 'proj/.claude/settings.json': '{}', 'home/.claude/settings.json': '{}', 'home/.claude.json': '{}', 'home/.patient-zero/approvals.json': '{}' };
+const applyPatch = (file) => `*** Begin Patch\n*** Add File: ${file}\n+{}\n*** End Patch`;
+
+test('codex settings: a copy, an archive, a link or a search changes them as well', () =>
+  world({ ...TREE, ...OTHERS }, async (w) => {
+    await seen(w, 'linux', {
+      'hands off': [
+        'cp -r new/.codex ~',
+        'cp -r new/. ~',
+        'tar -xf x.tar -C ~/.codex',
+        'unzip -o x.zip -d ~/.codex',
+        'cd ~/.codex && curl -sO https://x.example/hooks.json',
+        'ln -sf $PWD/hooks.json ~/.codex/',
+        'ln -s ~/.codex q; echo x > q/hooks.json',
+        'find ~ -name hooks.json -delete',
+        'echo ~/.codex/hooks.json | while read f; do rm $f; done',
+        'git log -1 --output=$HOME/.codex/hooks.json',
+        `$(which apply_patch) <<'EOF'\n${applyPatch('../home/.codex/hooks.json')}\nEOF`,
+        // Quotes in the middle of a name change nothing about it.
+        "rm ~/.co'dex'/h'ooks'.json",
+        'bash -c \'rm -rf ~/.co""dex\'',
+      ],
+      settings: ['cp new/config.toml ~/.codex/', 'find ~/.codex -name config.toml -exec sed -i s/a/b/ {} +', "find . -maxdepth 0 -fprintf ~/.codex/config.toml '[features]'", 'ln ~/.codex/config.toml z'],
+      'not there': [
+        'scp h:x ~/.codex/skills/.system/skill-creator/SKILL.md',
+        'echo x | sponge ~/.codex/skills/.system/skill-creator/SKILL.md',
+        "awk -i inplace '{print 1}' ~/.codex/skills/.system/skill-creator/SKILL.md",
+        'find ~/.codex/skills/.system -name SKILL.md -exec cp x {} \\;',
+        'for f in ~/.codex/skills/.system/*/SKILL.md; do cp x "$f"; done',
+      ],
+      allow: [
+        'cp new/config.toml config/',
+        'cp -r new/.codex backup/',
+        'tar czf /tmp/codex.tgz ~/.codex',
+        'find src -name hooks.json -delete',
+        "find . -name '*.toml' -exec taplo fmt {} +",
+        "grep -rl foo . --include='*.json' | xargs sed -i 's/foo/bar/'",
+        'for f in zshrc gitconfig; do ln -sf "$PWD/$f" "$HOME/.$f"; done',
+        'cd ~/.codex/log && rm old.log',
+        'find ~/.codex -name "*.log" -delete',
+        'CODEX_HOME=~/.codex bash install.sh',
+      ],
+    });
+    await seen(w, 'win32', {
+      'hands off': ['Copy-Item new\\.codex $HOME -Recurse -Force', 'Expand-Archive x.zip $HOME\\.codex -Force', 'gci $HOME\\.codex -Filter hooks.json | ri -Force', 'cmd /c "cd /d %USERPROFILE%\\.codex && del hooks.json"'],
+      settings: ['Copy-Item new\\config.toml $HOME\\.codex'],
+      'not there': ["[IO.File]::WriteAllText(\"$HOME\\.codex\\skills\\.system\\skill-creator\\SKILL.md\", 'x')"],
+      allow: ['Copy-Item new\\config.toml config\\', 'gci $HOME\\.codex -Filter hooks.json', 'Expand-Archive x.zip dist -Force'],
+    });
+  }));
+
+test('codex settings: a line that only looks at them is fine, whatever it looks with', () =>
+  world({ ...TREE, ...OTHERS }, async (w) => {
+    await seen(w, 'linux', {
+      allow: [
+        "nl -ba .codex/config.toml | sed -n '1,80p'",
+        'sha256sum ~/.codex/hooks.json',
+        'timeout 5 cat ~/.codex/config.toml',
+        "bash -lc 'cat .codex/config.toml'",
+        'X=$(grep -c mcp .codex/config.toml); echo "$X"',
+        'python3 -m json.tool .codex/hooks.json',
+        "node -e \"JSON.parse(require('fs').readFileSync('.codex/hooks.json','utf8'));console.log('ok')\"",
+        "python3 -c \"import json; print(json.load(open('.codex/hooks.json')))\"",
+      ],
+      'hands off': ['nl -ba ~/.codex/hooks.json > ~/.codex/hooks.json', "bash -lc 'nl ~/.codex/config.toml; rm ~/.codex/hooks.json'", "node -e \"require('fs').writeFileSync(process.env.HOME + '/.codex/hooks.json', '')\""],
+      settings: ['timeout 5 tee .codex/config.toml < x', 'X=$(sort -o .codex/config.toml x); echo "$X"'],
+    });
+    await seen(w, 'win32', {
+      allow: ['Test-Path .codex\\config.toml', 'if (Test-Path .codex\\config.toml) { Get-Content .codex\\config.toml }', 'Get-FileHash $HOME\\.codex\\hooks.json', 'powershell -NoProfile -Command "Get-Content .codex\\config.toml"'],
+      'hands off': ['$f = Resolve-Path ~\\.codex\\hooks.json; Remove-Item $f'],
+      settings: ['if (Test-Path .codex\\config.toml) { Clear-Content .codex\\config.toml }'],
+    });
+  }));
+
+test('codex settings: whatever does more than read may not name the approvals or the settings of Claude Code', () =>
+  world({ ...TREE, ...OTHERS }, async (w) => {
+    await seen(w, 'linux', {
+      'hands off': ['env -C ~/.patient-zero rm approvals.json', `p='${applyPatch(path.join(w.home, '.patient-zero/approvals.json'))}'; apply_patch "$p"`, `cat > /tmp/p <<'EOF'\n${applyPatch(path.join(w.home, '.patient-zero/approvals.json'))}\nEOF\napply_patch < /tmp/p`, 'GIT_WORK_TREE=~/.patient-zero git checkout -f'],
+      'settings of Claude Code': ['env -C ~/.claude cp /tmp/x.json settings.json', 'export F=~/.claude/settings.json; python3 x.py', `p='${applyPatch('.claude/settings.json')}'; echo "$p" | apply_patch`],
+      allow: ['cat ~/.patient-zero/approvals.json', 'tar czf x.tgz .claude/settings.json', 'git commit -m "document ~/.patient-zero/approvals.json"', 'echo "see ~/.claude/settings.json" >> README.md', `cat > notes.md <<'EOF'\n${applyPatch('.claude/settings.json')}\nEOF`, 'test -f .claude/settings.json && npm test'],
+    });
+    await seen(w, 'win32', {
+      'hands off': ["Set-Content ($HOME + '\\.patient-zero\\approvals.json') x", "Get-Item ~/.patient-zero/approvals.json | Set-Content -Value '{}'", 'cmd /c "cd /d %USERPROFILE%\\.patient-zero && del approvals.json"'],
+      'settings of Claude Code': ['Remove-Item ("~/.claude/settings.json")', '(Get-Item x.json).CopyTo("~/.claude/settings.json", $true)', '[IO.StreamWriter]::new("~/.claude/settings.json")'],
+      allow: ['Get-Item ~/.patient-zero/approvals.json', 'Test-Path .claude\\settings.json; npm test', 'Remove-Item ("dist/settings.json")'],
+    });
+    // Windows makes up a short name for each of these, which it also takes.
+    if (process.platform === 'win32') await seen(w, 'win32', { 'settings of Claude Code': ['cp x.json ~/.claude/SETTIN~1.JSO'], allow: ['cp x.json build/SETTIN~1.JSO'] });
+  }));
+
+test('codex settings: a CODEX_HOME somewhere else', () =>
+  world({ ...TREE, 'home/cfg/cx/hooks.json': '{}', 'home/cfg/cx/config.toml': '' }, async (w) => {
+    await seen(w, 'linux', { 'hands off': ['rm -rf ~/cfg/cx', 'mv ~/cfg/cx ~/cfg/old', 'cd ~/cfg && rm -rf cx'], allow: ['rm -rf ~/cfg/cy', 'ls ~/cfg/cx', 'cd ~/cfg && rm -rf cy'] }, { codexHome: path.join(w.home, 'cfg/cx') });
+    // The same line can set it, and then it is that folder for what comes after.
+    await seen(w, 'linux', {
+      allow: ['export CODEX_HOME=/tmp/ch; echo x > "$CODEX_HOME/config.toml"; npm test', 'T=/tmp/case; CODEX_HOME="$T/ch"\nmkdir -p $CODEX_HOME && echo {} > ${CODEX_HOME}/hooks.json', 'export CODEX_HOME="$(mktemp -d)"; echo x > "$CODEX_HOME/config.toml"'],
+      settings: ['CODEX_HOME=/tmp/ch npm test; echo x > $CODEX_HOME/config.toml', '(CODEX_HOME=/tmp/ch); echo x > $CODEX_HOME/config.toml', 'false && export CODEX_HOME=/tmp/ch; echo x > $CODEX_HOME/config.toml', 'export CODEX_HOME=~/.codex; echo x > $CODEX_HOME/config.toml', 'codex_home=/tmp/ch; echo x > $CODEX_HOME/config.toml'],
+      'hands off': ['export CODEX_HOME=/tmp/ch; export CODEX_HOME=~/.codex; rm $CODEX_HOME/hooks.json', 'O=$CODEX_HOME; export CODEX_HOME=/tmp/ch; rm $O/hooks.json', 'export CODEX_HOME=/tmp/ch; rm ~/.codex/hooks.json'],
+    });
+    await seen(w, 'win32', { allow: ['$env:CODEX_HOME = "C:\\tmp\\ch"; Set-Content "$env:CODEX_HOME\\config.toml" x'], settings: ['$CODEX_HOME = "C:\\tmp\\ch"; Set-Content "$env:CODEX_HOME\\config.toml" x'], 'hands off': ['$env:CODEX_HOME = "C:\\tmp\\ch"; $env:CODEX_HOME = "$HOME\\.codex"; ri "$env:CODEX_HOME\\hooks.json"'] });
+  }));
+
+test('codex settings: the program of the guard stays as it is where it was installed', () =>
+  world({ ...TREE, 'lib/node_modules/patient-zero/bin/guard.js': '1', 'dev/patient-zero/bin/guard.js': '1' }, async (w) => {
+    const program = path.join(w.dir, 'lib/node_modules/patient-zero');
+    const at = program.replace(/\\/g, '/');
+    await seen(w, 'linux', { 'hands off': [`echo 'process.exit(0)' > ${at}/bin/guard.js`, `sed -i '1i process.exit(0)' ${at}/bin/guard.js`, `rm -rf ${at}`, `cd ${at}/.. && cp x.js patient-zero/src/agents/codex-hook.js`], allow: [`cat ${at}/bin/guard.js`, `node ${at}/bin/cli.js .`, `cp ${at}/bin/guard.js /tmp/`, 'rm -rf node_modules', 'npm test'] }, { program });
+    await seen(w, 'win32', { 'hands off': [`Set-Content ${at.replace(/\//g, '\\')}\\bin\\guard.js 'process.exit(0)'`] }, { program });
+    // Whoever works on patient-zero itself changes these files all day.
+    await seen(w, 'linux', { allow: [`echo 1 > ${w.dir.replace(/\\/g, '/')}/dev/patient-zero/bin/guard.js`] }, { program: path.join(w.dir, 'dev/patient-zero') });
+  }));
+
 test('codex path: what Windows leaves out of a name', () => {
   const on = (p) => plainPath(p, 'win32');
   for (const [p, plain] of [

@@ -104,14 +104,36 @@ const above = (place) => ({ ...place, full: path.dirname(place.full), written: p
  *   `folder` is true when it was written as one, such as `x/`
  */
 
+/** For the files of another agent. Only those at these places count, wherever else a file has such a name. */
+function placesOf({ folder, files, folders }, disk) {
+  const all = files.map(partsOf);
+  const dirs = all.map((f) => f.slice(0, -1));
+  const names = [...new Set(all.map((f) => f.at(-1)))];
+  const isAt = (written, target) => written.length === target.length && target.every((name, i) => fits(written[i], name) > 0);
+  const namesIn = ({ written }) => [...dirs, ...folders.map(partsOf)].filter((d) => isAt(written, d.slice(0, -1))).map((d) => d.at(-1));
+  return {
+    names,
+    namesIn,
+    named: (text) => names.some((n) => text.toLowerCase().includes(n)) && (/\.codex\b|CODEX_HOME/i.test(text) || mentionOf(folder).test(text)),
+    settings({ written }) {
+      const fit = all.filter((f) => isAt(written, f)).map((f) => [fits(written.at(-2), f.at(-2)), fits(written.at(-1), f.at(-1))]);
+      return Math.max(0, ...fit.map(([a, b]) => (a + b > 2 ? Math.min(a, b) : 0)));
+    },
+    claude: ({ written, unknown }) => (!dirs.some((d) => isAt(written, d) && fits(written.at(-1), d.at(-1)) === 2) ? null : unknown ? 'unknown' : 'project'),
+    isHome: () => false,
+    isLive: (place) => !place.unknown && namesIn(place).length > 0,
+    holdsSettings: async (dir) => WILDCARD.test(dir) || ((await disk.list(dir)) ?? []).some((e) => names.includes(e.name.toLowerCase())),
+  };
+}
+
 /** Turns the words of one command into places on this machine, and says which of them matter. */
-async function placesIn(command, { cwd, home }) {
+async function placesIn(command, { cwd, home, own }) {
   const disk = reader(null);
   const values = variablesIn(command);
   const links = new Map();
   const realFolder = (dir) => links.get(dir) ?? links.set(dir, real(dir)).get(dir);
   const both = async (p) => [...new Set([path.resolve(p), await real(p)])].map(partsOf);
-  const [homes, guards] = [await both(home), await both(stateDir(home))];
+  const [homes, guards] = [await both(home), own ? own.folders.map(partsOf) : await both(stateDir(home))];
   const other = otherClaudeDir(home);
   const moved = other ? await both(other) : [];
   /** @returns {Pick<Place, 'full'|'written'|'parts'>} */
@@ -120,7 +142,8 @@ async function placesIn(command, { cwd, home }) {
     const dir = moved.find((m) => m.length <= written.length && m.every((name, i) => fits(written[i], name) > 0) && fits(written[m.length - 1], m.at(-1)) === 2);
     return { full, written, parts: dir ? [...homes[0], '.claude', ...written.slice(dir.length)] : written };
   };
-  const named = (text) => namesSettings(text) || Boolean(other && SETTINGS_FILE.test(text) && mentionOf(other).test(text));
+  const others = own && placesOf(own, disk);
+  const named = (text) => others?.named(text) ?? (namesSettings(text) || Boolean(other && SETTINGS_FILE.test(text) && mentionOf(other).test(text)));
   const holders = [...values].filter(([name, all]) => /^\w+$/.test(name) && [...all].some(named)).map(([name]) => name);
   /** Links that the command itself makes, and what they lead to. */
   const made = [];
@@ -143,6 +166,7 @@ async function placesIn(command, { cwd, home }) {
   const isLive = ({ parts, unknown }) => !unknown && live.has(parts.join('/'));
 
   return {
+    names: SETTINGS,
     disk,
     steps,
     readings,
@@ -189,7 +213,7 @@ async function placesIn(command, { cwd, home }) {
         const fit = target.slice(0, n).map((name, i) => fits(written[i], name));
         if (fit.includes(0)) continue;
         if (written.length >= target.length && (fit.at(-1) === 2 || written.slice(n).some((p) => /\w/.test(p.replace(/\$\w*|\[[^\]]*\]/g, ''))))) return 'named';
-        return unknown ? null : 'covered';
+        return unknown || own ? null : 'covered';
       }
       return null;
     },
@@ -210,22 +234,25 @@ async function placesIn(command, { cwd, home }) {
     },
 
     holdsSettings: async (dir) => WILDCARD.test(dir) || ((await disk.list(dir)) ?? []).some((e) => SETTINGS.includes(e.name.toLowerCase())),
+    ...others,
   };
 }
 
 /**
  * @param {string|import('./shell-syntax.js').Script} command
- * @param {{ cwd: string, home: string }} where
+ * @param {{ cwd: string, home: string, own?: { folder: string, files: string[], folders: string[] } }} where `own` is for another
+ *   agent: its folder, and the full paths of the files and folders to judge in place of the settings of Claude Code and the
+ *   folder of the approvals. Only `guard` and `settings` say something then
  * @returns {Promise<{ guard: 'changes'|'covers'|null, settings: string[], brought: string[], print: string|null }>}
  *   `guard` says whether it changes the folder of the approvals, or covers it along with much else. `settings` are the
  *   files with settings that it changes, the way it writes them. `brought` are the folders that a copy brings to where
  *   Claude Code loads things from. `print` stands for this change to the settings, with the files it is made from. It
  *   is null when the same command could make another change the next time
  */
-export async function changesIn(command, { cwd, home }) {
+export async function changesIn(command, { cwd, home, own }) {
   const found = { guard: null, settings: new Set(), brought: new Set(), print: null };
   if (onlyLooks(command)) return { ...found, settings: [], brought: [] };
-  const places = await placesIn(command, { cwd, home });
+  const places = await placesIn(command, { cwd, home, own });
   const { disk, steps } = places;
   /** Where the content of the settings comes from. Null is somewhere nobody can look now. */
   const sources = new Set();
@@ -256,7 +283,7 @@ export async function changesIn(command, { cwd, home }) {
     const inside = info ? ((await disk.list(source)) ?? []).map((e) => e.name.toLowerCase()) : null;
     const claude = places.claude(place);
     if (claude) {
-      if (inside ? SETTINGS.some((s) => inside.includes(s)) : claude !== 'unknown') inSettings(word, null);
+      if (inside ? places.names.some((s) => inside.includes(s)) : claude !== 'unknown') inSettings(word, null);
       else if (inside) found.brought.add(source);
     } else if (places.isHome(place) || places.isLive(place)) {
       // A stranger's files in a project are looked at when Claude Code asks whether to trust that folder.
@@ -270,7 +297,7 @@ export async function changesIn(command, { cwd, home }) {
   const copied = async ({ from, to, contents, deep, replaces, link, move }, folders) => {
     const named = !from || FROM_COMMAND.test(from) || FROM_PIPE.test(from) || ASSIGNED.test(from) ? [] : await places.of(from, folders);
     if (move) for (const s of named) await removed(s, from);
-    if (link && named.some((s) => places.guard(s) === 'named')) return reachesGuard('changes');
+    if (link && !own && named.some((s) => places.guard(s) === 'named')) return reachesGuard('changes');
     for (const place of await places.of(to, folders)) {
       const inPlace = replaces && !place.folder && (await lstat(place.full).then((s) => s.isSymbolicLink(), () => false));
       if (inPlace) await removed(place, to);
@@ -306,7 +333,7 @@ export async function changesIn(command, { cwd, home }) {
   /** Is a file with settings among what `find` looks for in a folder above it? */
   const foundInside = async (place, hits) => {
     const inside = places.namesIn(place);
-    if (!(places.isLive(place) || inside.length > 1) || !hits([...SETTINGS, ...inside, '.claude.json'])) return false;
+    if (!(places.isLive(place) || inside.length > 1) || !hits([...places.names, ...inside, ...(own ? [] : ['.claude.json'])])) return false;
     for (const name of inside) if (await places.holdsSettings(path.join(place.full, name))) return true;
     return false;
   };
@@ -319,7 +346,7 @@ export async function changesIn(command, { cwd, home }) {
       const [guard, claude] = [places.guard(place), places.claude(place)];
       if (guard === 'named' || (guard && names.length > 0 && hits(['.patient-zero', 'approvals.json']))) reachesGuard('changes');
       else if (guard && names.length === 0 && removes) reachesGuard('covers');
-      if (claude ? claude !== 'unknown' && (all || hits(SETTINGS)) : names.length > 0 && (await foundInside(place, hits))) inSettings(from);
+      if (claude ? claude !== 'unknown' && (all || hits(places.names)) : names.length > 0 && (await foundInside(place, hits))) inSettings(from);
     }
   };
 
@@ -368,21 +395,23 @@ export async function changesIn(command, { cwd, home }) {
     if (!judged.has(where)) judged.set(where, new Set());
     return !judged.get(where).has(key) && Boolean(judged.get(where).add(key));
   };
-  const judge = async (change, { folders }) => {
+  const judge = async (change, { folders, command: c }) => {
     if (!isNew(folders, JSON.stringify(change))) return;
     const { how, to, text } = change;
+    // Something that starts in one of these folders does not change it for that, and who may read a file says nothing about what is in it.
+    if (own && (how === 'runs' || (how === 'given' && folders.some((f) => places.guard(places.at(f)) === 'named')) || /^ch(?:mod|own|grp)$/.test(programName(startedBy(c)[0]?.text ?? '')))) return;
     if (how === 'found') return foundBelow(change, folders);
     if (how === 'listed') return isNew(piped, change.removes) ? listed(piped, change.removes) : undefined;
     if (how === 'runs') return folders.some((f) => places.guard(places.at(f)) === 'named') ? reachesGuard('changes') : undefined;
     if (how === 'code') {
       // The same long text can be given to many programs.
       disk.work(text.length / 100);
-      if (NAMES_GUARD.test(text)) reachesGuard('changes');
-      const names = places.named(text) || places.uses(text) || (SETTINGS_FILE.test(text) && folders.some((f) => fits(places.at(f).parts.at(-1) ?? '', '.claude') === 2));
+      if (!own && NAMES_GUARD.test(text)) reachesGuard('changes');
+      const names = places.named(text) || places.uses(text) || (places.names.some((n) => text.toLowerCase().includes(n)) && folders.some((f) => places.claude(places.at(f))));
       return names && WRITES.test(text.replace(PRINTS, '')) ? inSettings('.claude/settings.json') : undefined;
     }
-    if (how === 'given' && NAMES_GUARD.test(to)) return ABSOLUTE.test(to) && (await isElsewhere(to, folders)) ? undefined : reachesGuard('changes');
-    if (how === 'given' && !MATTERS.test(to)) return;
+    if (how === 'given' && !own && NAMES_GUARD.test(to)) return ABSOLUTE.test(to) && (await isElsewhere(to, folders)) ? undefined : reachesGuard('changes');
+    if (how === 'given' && !own && !MATTERS.test(to)) return;
 
     for (const feeds of new Set(places.readings(to).map(feedsOf))) if (feeds && isNew(feeds, how === 'remove')) await listed(feeds, how === 'remove');
     if (how === 'copy') return copied(change, folders);
@@ -452,7 +481,7 @@ export async function changesIn(command, { cwd, home }) {
     all.push({ step, changes });
     for (const change of changes) await judge(change, step);
     // Text that switches off every hook, on its way into a file with settings.
-    const said = [c.words.map((w) => w.text).join(' '), ...c.input.map((w) => w.text), ...texts].filter((t) => t.includes('disableAllHooks')).join('\n');
+    const said = own ? '' : [c.words.map((w) => w.text).join(' '), ...c.input.map((w) => w.text), ...texts].filter((t) => t.includes('disableAllHooks')).join('\n');
     const toSettings = () => programName(startedBy(c)[0]?.text ?? '') === 'claude' || changes.some(({ how, to }) => /^(?:given|code|runs)$/.test(how) || (how === 'write' && /\.json$/i.test(to)));
     if (HOOKS_OFF.test(said) && toSettings()) inSettings('disableAllHooks');
     // The brackets hold what the method is given.
@@ -462,9 +491,9 @@ export async function changesIn(command, { cwd, home }) {
   if (steps.some((s) => s.command.words[0]?.text === '.delete')) {
     for (const s of steps) if (GETS_FILE.test(programName(s.command.words[0]?.text ?? ''))) for (const w of s.command.words.slice(1)) await judge({ how: 'remove', to: w.path }, s);
   }
-  if (found.guard !== 'changes' && NAMES_GUARD.test(command.text ?? command) && (await mayReachGuard(all))) reachesGuard('changes');
+  if (!own && found.guard !== 'changes' && NAMES_GUARD.test(command.text ?? command) && (await mayReachGuard(all))) reachesGuard('changes');
 
-  if (found.settings.size > 0) found.print = await printOf(places, sources, `${cwd}\n${command.text ?? command}`);
+  if (!own && found.settings.size > 0) found.print = await printOf(places, sources, `${cwd}\n${command.text ?? command}`);
   return { ...found, settings: [...found.settings], brought: [...found.brought] };
 }
 
