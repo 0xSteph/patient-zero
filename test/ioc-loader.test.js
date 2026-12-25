@@ -213,3 +213,15 @@ test('refreshIocs: gets a new list when nobody waits, at most once an hour, also
     const r = await loadIocs({ cacheDir, atOnce: true, ...silence() });
     assert.deepEqual([r.source, r.iocs.coverage_window], ['cache-fresh', { start: 'x' }]);
   }));
+
+test('refreshIocs: a list that was saved while the clock was ahead is not new forever', () =>
+  inCache(async ({ cacheDir, put }) => {
+    let calls = 0;
+    const net = { fetchFn: async () => ((calls += 1), { ok: true, json: async () => MIN_VALID }) };
+    await put(MIN_VALID, -300 * 24 * HOUR);
+    assert.equal((await loadIocs({ cacheDir, atOnce: true, ...net })).source, 'cache-stale');
+    assert.equal(calls, 0);
+    await refreshIocs({ cacheDir, ...net });
+    assert.equal(calls, 1);
+    assert.equal((await loadIocs({ cacheDir, atOnce: true, ...net })).source, 'cache-fresh');
+  }));

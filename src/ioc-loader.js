@@ -66,15 +66,18 @@ export async function loadIocs(options = {}) {
 export async function refreshIocs({ cacheDir, ...options }) {
   // This runs after every tool, so look at the date only.
   const info = await safeStat(path.join(cacheDir, 'iocs.json'));
-  if ((info && Date.now() - info.mtimeMs < ONE_HOUR_MS) || !(await isFirstTry(cacheDir, 'last-try'))) return;
+  if ((info && ageOf(info) < ONE_HOUR_MS) || !(await isFirstTry(cacheDir, 'last-try'))) return;
   await download({ ...options, cacheDir, timeoutMs: FETCH_TIMEOUT_MS }).catch(() => {});
 }
+
+/** A date in the future, from a clock that was wrong for a while, is not new either. */
+const ageOf = ({ mtimeMs }) => Math.abs(Date.now() - mtimeMs);
 
 /** The first within an hour? Written down before the try, so that others do not start one as well. */
 async function isFirstTry(cacheDir, name) {
   const marker = path.join(cacheDir, name);
   const last = await safeStat(marker);
-  if (last && Math.abs(Date.now() - last.mtimeMs) < ONE_HOUR_MS) return false;
+  if (last && ageOf(last) < ONE_HOUR_MS) return false;
   // Where nothing can be written, every try would be the first.
   return mkdir(cacheDir, { recursive: true }).then(() => writeFile(marker, '')).then(() => true, () => false);
 }
@@ -88,7 +91,7 @@ async function readCache(cacheDir) {
     const doc = JSON.parse(await readFile(file, 'utf8'));
     verifySchema(doc);
     if (await olderThanBundled(doc)) return null;
-    const ageMs = Date.now() - info.mtimeMs;
+    const ageMs = ageOf(info);
     return { iocs: await withBundled(doc), source: ageMs < ONE_HOUR_MS ? 'cache-fresh' : 'cache-stale', ageMs };
   } catch {
     return null;
