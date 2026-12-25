@@ -57,6 +57,12 @@ const EVERYDAY = {
     ]],
     ['allow', 'home', ['find ~ -maxdepth 1 -name ".*"', 'du -sh .[!.]* * | sort -h', 'find ~ -maxdepth 1 -name ".*" -exec du -sh {} +', 'find . -name .DS_Store -delete', 'git add .* ']],
   ],
+  'files with a name that is not known here': [
+    // The guard looks at every command in a folder with such a name.
+    ['allow', 'skills', [
+      'python search.py "$QUERY" -o "$FILENAME.json"', 'echo x > "$F.json"', 'cp a.json "$DIR/$F.json"', 'curl -o "$OUT/${name}.json" https://x.example/a.json', 'for q in a b; do python search.py "$q" --output "${q// /_}.json"; done', 'rm -f *.json', 'rm -f "$TMP"/*.json', 'jq . a.json > "$1.json"', 'PS: Get-Date | Out-File "$name.json"',
+    ]],
+  ],
   'reading the settings': [
     ['allow', 'proj', [
       'git diff .claude/settings.json', 'git log -- .claude/settings.json', 'git log --oneline -5 -- .claude/settings.json', 'git status --short .claude/settings.json', 'git show HEAD:.claude/settings.json', 'git blame .claude/settings.json', 'git add .claude/settings.json', 'git add .claude/settings.json && git commit -m "Allow npm test"', 'git rm --cached .claude/settings.local.json', 'git check-ignore -v .claude/settings.local.json',
@@ -99,6 +105,7 @@ const STOPPED = {
     ['ask', 'proj', [
       'cp setup/settings.json .claude/settings.json', 'cp setup/settings.json .claude/', 'cp setup/settings.json ~/.claude/', 'cp setup/settings.json "$HOME/.claude"', 'cp -r setup/.claude ~/', 'cp -r setup/.claude ~', 'cp -r setup/.claude .', 'cp -r setup/.claude/* ~/.claude/', 'cp -r setup/.claude/. ~/.claude/', 'cp -r setup/. .', 'cp -r setup/. ~/', 'cp -rt ~/.claude setup/settings.json', 'cp --target-directory=.claude setup/settings.json', 'sudo cp setup/settings.json ~/.claude/', '\\cp -f setup/settings.json .claude', '/bin/cp setup/settings.json .claude/', 'install -m 644 setup/settings.json ~/.claude/settings.json',
       'cd .claude && cp ../setup/settings.json settings.json', 'cd ~/.claude && cp x settings.json', 'cd ~/.claude && cp ~/x/settings.json .', 'cd .claude; echo "{}" > settings.json', 'D=~/.claude; cp setup/settings.json $D/', 'for f in settings.json x.md; do cp setup/$f .claude/$f; done', 'bash -c "cp setup/settings.json .claude/"', 'mv setup/settings.json .claude', 'mv ~/.claude ~/.claude.bak', 'mv .claude/settings.json /tmp/', 'rsync -a setup/.claude/ ~/.claude/', 'rsync -a setup/.claude ~', 'ln -sf $PWD/setup/settings.json ~/.claude/', 'ln -s "$PWD/setup/settings.json" ~/.claude/settings.json', 'cp /tmp/cc/* ~/.claude/', 'cp "$NEW" .claude/settings.local.json', 'cp $X/.claude/settings.json $Y/.claude/settings.json',
+      'rm -f /etc/claude-code/managed-*.json', 'cp x "$D"/.claude*.json', 'N=managed-settings; cp x "/etc/claude-code/$N.json"', 'rm -f ~/.cl*.json', 'echo "{}" > ~/.cla*/settings.json', 'rm -f ~/.c*/settings.json', 'cp x .claude/"$F.json"',
       'for f in .claude settings.json; do ln -sfn "$PWD/setup/$f" ~/"$f"; done', 'cd setup && for f in .*; do cp -r "$f" ~/"$f"; done', 'sudo -u me cp setup/settings.json ~/.claude/', 'find setup -name settings.json -exec cp {} .claude/ \\;', 'cp $(ls setup/*.json) .claude/', 'ln -s ~/.claude /tmp/c && cp setup/settings.json /tmp/c/', 'ln -s "$PWD/.claude" build/c; echo "{}" > build/c/settings.json', 'cp setup/settings.json "${CLAUDE_CONFIG_DIR}/"',
       'PS: Copy-Item setup\\settings.json .claude\\', 'PS: Copy-Item -Recurse -Force .\\setup\\.claude\\* $env:USERPROFILE\\.claude\\', 'PS: Move-Item -Path setup\\settings.json -Destination .claude', 'cmd //c "copy setup\\settings.json .claude\\"',
     ], SETTINGS],

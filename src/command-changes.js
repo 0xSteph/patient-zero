@@ -71,6 +71,9 @@ function fits(part, name) {
   return !name.startsWith('.') && /^(?:[*?]|\[[^\]]*\]|\$\w*|\$\{[^}]*\}|\$\(\)|\{\})+$/.test(part) ? 1 : 0;
 }
 
+/** The same for a file, where `$NAME.json` says nothing yet: only what is in front of the ending counts. */
+const spells = (part, name) => fits(part, name) === 2 && (part === name || fits(part.replace(/\.json$/, ''), name.replace(/\.json$/, '')) === 2);
+
 /** `a{b,c}d` as `abd` and `acd`, before it is split into folders. */
 function withoutBraces(text) {
   const out = [];
@@ -179,8 +182,8 @@ async function placesIn(command, { cwd, home }) {
     /** Is it a file with settings? 2 when it says so, 1 when it is among what a pattern covers. */
     settings(place) {
       const [folder = '', name = ''] = place.parts.slice(-2);
-      if (MANAGED.some((m) => fits(name, m) === 2) || folder === 'managed-settings.d') return 2;
-      if (fits(name, '.claude.json') === 2 && (place.unknown || isHome(above(place)) || (moved.length > 0 && isHome(above(above(place))) && folder === '.claude'))) return 2;
+      if (MANAGED.some((m) => spells(name, m)) || folder === 'managed-settings.d') return 2;
+      if (fits(name, '.claude.json') === 2 && ((place.unknown && spells(name, '.claude.json')) || isHome(above(place)) || (moved.length > 0 && isHome(above(above(place))) && folder === '.claude'))) return 2;
       const [a, b] = [fits(folder, '.claude'), Math.max(...SETTINGS.map((s) => fits(name, s)))];
       return a > 0 && b > 0 && a + b > 2 ? Math.min(a, b) : 0;
     },

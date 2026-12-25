@@ -8,12 +8,12 @@ import { mentionOf, useClaudeDir } from './claude-dir.js';
  */
 
 const DEADLINE_MS = 150_000;
-const RELEVANT_COMMAND = /skill|plugin|dev-mods|\bmcp\b|claw(?:d)?hub|patient-zero|\bp0\b|managed-settings|disableAllHooks/i;
+const RELEVANT_COMMAND = /skill|plugin|dev-mods|\bmcp\b|claw(?:d)?hub|patient-zero|\bp0\b|managed-(?:settings|[*?[{$])|disableAllHooks/i;
 /**
- * Only looked for in the command, since a worktree can lie below .claude. The last part is a pattern such as
- * `.pat*` that can stand for the folder of the approvals.
+ * Only looked for in the command, since a worktree can lie below .claude. The last parts are patterns such as
+ * `.pat*` and `.cl*`, which can stand for the folder of the approvals or that of the settings.
  */
-const RELEVANT_HERE = /\.(?:claude|agents)(?![\w-])|CLAUDE_CONFIG_DIR|approvals\.json|(?:^|[\s\\/"'=:])\.p?a?t?i?e?n?t?-?z?e?r?[*?[{]/i;
+const RELEVANT_HERE = /\.(?:claude|agents)(?![\w-])|CLAUDE_CONFIG_DIR|approvals\.json|(?:^|[\s\\/"'=:])\.(?:p?a?t?i?e?n?t?-?z?e?r?|c?l?a?u?d?e?)[*?[{]/i;
 
 /** Copies, unpacks or deletes something, for example all of the home folder or into this one. `.claude` can be in it. */
 const MOVES = /\b(?:cp|mv|ln|rm|rsync|scp|ditto|install|tar|bsdtar|unzip|7za?|clone|degit|tiged|copy|xcopy|robocopy|move|del|erase|rd|rmdir|ri|(?:copy|move|remove)-item|expand-archive)\b/i;
