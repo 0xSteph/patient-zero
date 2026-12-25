@@ -102,6 +102,8 @@ Works out everything the install would pull in, checks all of it, and only then 
 
 For packages from a GitHub repository (`github:owner/repo`), the install scripts and agent files are read first. The rest of the package's code is not reviewed.
 
+**One limit to know about:** this version does not look at the project's own `.npmrc` or at its workspaces. Both can make npm install packages that were not checked, so don't rely on this in a project you don't trust.
+
 ## In CI
 
 ```yaml
