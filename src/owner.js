@@ -45,6 +45,18 @@ export async function pluginAround(target) {
   return null;
 }
 
+/**
+ * For scripts named from more than one of `places`: is this one already known from the top of the project, with the same
+ * contents? A git worktree inside the project has a copy of all of them, and is no change.
+ */
+export function copiesIn(places) {
+  const seen = new Map();
+  return (rel, sha256) => {
+    seen.set(rel, sha256);
+    return places.some((p) => p !== '.' && rel.startsWith(`${p}/`) && seen.get(rel.slice(p.length + 1)) === sha256);
+  };
+}
+
 /** Would an agent that works in `dir` find `target` there? */
 async function holds(dir, target, kind) {
   for (const place of PLACES[kind]) {

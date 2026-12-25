@@ -302,6 +302,42 @@ test('elsewhere: a worktree counts as the same project when that was opened by a
     for (const e of events) assert.equal((await w.see({ ...e, cwd: path.join(cwd, '.claude/worktrees/same') })).decision, 'allow', e.tool_name);
   }));
 
+test('elsewhere: in a worktree, the scripts of the project and the servers of its agents and plugins are no new ones', () => {
+  const kit = 'proj/.claude/skills/kit';
+  const tree = {
+    'proj/scripts/x.sh': 'echo 1\n',
+    'proj/.claude/skills/tidy/SKILL.md': headed('name: tidy\nhooks:\n  Stop:\n    - hooks:\n        - type: command\n          command: bash scripts/x.sh', 'Tidy.'),
+    'proj/.claude/commands/ship.md': headed('description: Ship', 'Ship: !`bash scripts/x.sh`'),
+    'proj/.claude/agents/helper.md': headed('name: helper\nmcpServers:\n  - ag:\n      command: node\n      args: [scripts/x.sh]', 'Help.'),
+    [`${kit}/.claude-plugin/plugin.json`]: { name: 'kit' },
+    [`${kit}/.mcp.json`]: { mcpServers: { db: { command: 'node', args: ['${CLAUDE_PLUGIN_ROOT}/run.mjs'] } } },
+    [`${kit}/run.mjs`]: '1\n',
+  };
+  return world(tree, async (w) => {
+    const git = gitIn(w.cwd);
+    git('init', '-q');
+    git('add', '-A');
+    git('commit', '-q', '-m', 'one');
+    const events = [skill('tidy'), skill('ship'), mcp('ag', 'agent'), mcp('plugin:kit:db', 'plugin')];
+    for (const e of events) assert.equal(await w.yes(e), 'ask');
+    await nextDay(w);
+    for (const place of ['.claude/worktrees/in', '../beside']) {
+      git('worktree', 'add', '-q', place, '-b', path.basename(place));
+      const cwd = path.join(w.cwd, place);
+      // Claude Code starts the guard in the folder of the session.
+      const before = process.cwd();
+      process.chdir(cwd);
+      try {
+        for (const e of events) assert.equal((await w.see({ ...e, cwd })).decision, 'allow', `${JSON.stringify(e)} in ${place}`);
+        await write(cwd, { 'scripts/x.sh': 'echo 2\n', '.claude/skills/kit/run.mjs': '2\n' });
+        for (const e of events) assert.equal((await w.see({ ...e, cwd })).decision, 'ask', `${JSON.stringify(e)} in ${place}, changed`);
+      } finally {
+        process.chdir(before);
+      }
+    }
+  });
+});
+
 test('elsewhere: a repository that only claims to be a worktree of another gets nothing from it', () =>
   world({ 'main/.claude/skills/tidy/SKILL.md': SKILL('tidy'), 'main/.git/worktrees/real/gitdir': '/somewhere/else/.git\n', 'proj/.claude/skills/tidy/SKILL.md': SKILL('tidy') }, async (w) => {
     const main = path.join(w.dir, 'main');

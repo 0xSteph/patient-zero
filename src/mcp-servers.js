@@ -110,8 +110,9 @@ export async function serverStatus(s, approved) {
     // Each version of a plugin has its own folder. A server that stayed the same is not a new one.
     const earlier = earlierKeys(s, approved).map((k) => approved[k]);
     before = earlier.find((v) => changedParts(v.files, parts)?.length === 0) ?? before ?? earlier.at(-1);
-  } else if (!before && s.source === 'project') {
-    // A worktree has a copy of the project's settings.
+  }
+  if (!before && ['project', 'plugin', 'agent'].includes(s.source)) {
+    // A worktree has a copy of the project's settings, agents and folder of skills.
     const place = await inMainCheckout(s.place);
     before = place ? await approvedAt({ ...s, place }, approved) : undefined;
   }

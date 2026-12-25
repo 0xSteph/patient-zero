@@ -5,7 +5,7 @@ import { addCommand, addFile, DOWNLOAD_AND_RUN, emptyCapabilities } from './capa
 import { collect, holdsKeys } from './components.js';
 import { followImports, IN_PACKAGES, placesOf, pluginOf, startedFiles } from './follow.js';
 import { writtenByClaude } from './mods.js';
-import { ownerOf, pluginAround } from './owner.js';
+import { copiesIn, ownerOf, pluginAround } from './owner.js';
 import { CODE_NAME, describeAll, relativeTo, submodulesOf, within } from './paths.js';
 import { checkContents, compile, scan, scanFiles } from './scanners/skills.js';
 import { clean, frontmatter, maskKeys } from './text.js';
@@ -206,7 +206,9 @@ async function readFrom(owner, iocs, root, { parts, texts, files, capabilities, 
   const commands = { autoruns: parts.autoruns.map((a) => ({ ...a, command: own(a.command) })), mcp: parts.mcp.map((m) => ({ ...m, command: own(m.command) })) };
   const started = await startedFiles(owner.root, commands, { personal: owner.personal, places: owner.places });
   for (const [name, rel] of leaving) if (started.met.has(rel)) started.met.add(name);
+  const isCopy = copiesIn(owner.places);
   const visit = ({ rel, sha256, text, code, secret }) => {
+    if (isCopy(rel, sha256)) return;
     let full = path.join(root, label, rel);
     // A real file can have that name too, and both have to count.
     while (files.has(full)) full += "'";
