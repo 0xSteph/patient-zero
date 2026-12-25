@@ -28,10 +28,10 @@ const CREDENTIAL = /KEY|TOKEN|SECRET|PASS(?:WORD|WD)?\b|CREDENTIAL|AUTH/i;
 /**
  * Every MCP server configured in files on this machine that applies to this folder. `source` is what
  * Claude Code calls the place it is configured in, and `place` the folder it belongs to.
- * @param {{ home: string, cwd: string, plugins?: Array<{ name: string, path: string }>, agents?: boolean }} where `plugins`
+ * @param {{ home: string, cwd: string, session?: string, plugins?: Array<{ name: string, path: string }>, agents?: boolean }} where `plugins`
  *   when they are known already. `agents` is false to leave out the agent files, which can be many
  */
-export async function serversOnDisk({ home, cwd, plugins, agents = true }) {
+export async function serversOnDisk({ home, cwd, session, plugins, agents = true }) {
   const { extractMcpServers } = await import('./scanners/mcp.js');
   const out = [];
   const read = (file) => readFile(file, 'utf8').then(parseJsonc).catch(() => null);
@@ -54,7 +54,7 @@ export async function serversOnDisk({ home, cwd, plugins, agents = true }) {
     add(await read(file), file, 'project', dir, dir);
     if (dir === path.dirname(dir)) break;
   }
-  for (const plugin of plugins ?? (await installedPlugins(home, { cwd }))) out.push(...(await pluginServers(plugin, home)));
+  for (const plugin of plugins ?? (await installedPlugins(home, { cwd, sessionId: session }))) out.push(...(await pluginServers(plugin, home)));
   if (agents) out.push(...(await agentServers({ home, cwd })));
   return out;
 }

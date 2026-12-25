@@ -2,7 +2,7 @@ import { readdir, readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { claudeDir } from './claude-dir.js';
 import { parseJsonc } from './jsonc.js';
-import { realPath } from './skill-finder.js';
+import { projectFolder, realPath } from './skill-finder.js';
 
 /**
  * Finds the plugins Claude Code would load. Besides ~/.claude/plugins that is any folder with a
@@ -12,7 +12,7 @@ import { realPath } from './skill-finder.js';
 /**
  * @param {string} home
  * @param {{ cwd?: string, sessionId?: string, env?: Object, claude?: string }} [where] `cwd` adds the project's own
- *   skills folder; `sessionId` adds the mods Claude wrote in that session, or in any with "*"; `env`
+ *   skills folders; `sessionId` adds the mods Claude wrote in that session, or in any with "*"; `env`
  *   is searched for plugin folders like the user's settings are; `claude` is the folder with those settings
  * @returns {Promise<Array<{ name: string, path: string, ids: string[] }>>} real paths, each once. `ids` are what the
  *   record of installed plugins calls it, as `plugin@marketplace`; several entries can share one folder
@@ -42,7 +42,7 @@ export async function installedPlugins(home, { cwd, sessionId, env = {}, claude 
   await walk(root, 0);
   for (const { name, dir, id } of await recorded(root, local)) await add(dir, name, id);
 
-  for (const dir of new Set([claude, ...(cwd ? [path.join(cwd, '.claude')] : [])])) await addChildren(path.join(dir, 'skills'));
+  for (const dir of new Set([claude, ...(cwd ? await upToProject(cwd) : []).map((d) => path.join(d, '.claude'))])) await addChildren(path.join(dir, 'skills'));
   // Mods Claude writes for a session load again when that session is resumed.
   const devMods = path.join(claude, 'dev-mods');
   for (const id of await folders(devMods)) if (sessionId === '*' || sessionId === id) await addChildren(path.join(devMods, id));
@@ -92,6 +92,14 @@ export async function runInPlace(name, home) {
   const root = path.join(claudeDir(home), 'plugins');
   const found = (await recorded(root, await localMarketplaces(root))).filter((p) => p.inPlace && p.name === name);
   return found.map(({ dir, marketplace }) => ({ dir, copies: path.join(root, 'cache', marketplace, name) }));
+}
+
+/** The folder of the session and those above it, up to the one of the project. */
+async function upToProject(cwd) {
+  const top = await projectFolder(cwd);
+  const out = [cwd];
+  while (out.at(-1) !== top) out.push(path.dirname(out.at(-1)));
+  return out;
 }
 
 const readJson = (file) => readFile(file, 'utf8').then(parseJsonc).then((doc) => (doc && typeof doc === 'object' ? doc : {}), () => ({}));

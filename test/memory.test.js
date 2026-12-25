@@ -7,7 +7,7 @@ import path from 'node:path';
 import { approve, approveExisting, revoke } from '../src/approve-cli.js';
 import { allowPrints, approvedAtInstall, loadApprovals, recordAnswer, rememberQuestion, rememberTyped, typedAgain, updateApprovals } from '../src/approvals.js';
 import { sessionNotice } from '../src/guard.js';
-import { BAD, bash, gitIn, iocs, mcp, ROOT, skill, SKILL, world, write } from './fixtures/guard-world.js';
+import { BAD, bash, FETCH_AND_RUN, gitIn, iocs, mcp, ROOT, skill, SKILL, world, write } from './fixtures/guard-world.js';
 
 // What the guard remembers, and where it looks for it.
 
@@ -435,6 +435,30 @@ for (const [tools, how] of [['home/.claude/plugins/cache/shop/tools/1.0.0', 'ins
       await write(path.join(w.dir, tools), { 'scripts/x.sh': 'echo 2\n' });
       assert.equal((await w.see(skill('tools:one'))).decision, 'ask');
     }));
+}
+
+for (const [where, tools, cwd, more] of [
+  ['a folder of skills', 'home/.claude/skills/tools', 'proj'],
+  ['the skills of a project, seen from a folder below it', 'proj/.claude/skills/tools', 'proj/src', { 'proj/.git/HEAD': '' }],
+  ['a folder that a setting names', 'home/more/tools', 'proj', { 'home/.claude/settings.json': { env: { CLAUDE_CODE_PLUGIN_DIRS: '~/more' } } }],
+]) {
+  test(`plugins: the skills, commands and servers of one in ${where} are found`, async () => {
+    const tree = { ...more, [`${cwd}/x`]: '', [`${tools}/.claude-plugin/plugin.json`]: { name: 'tools' }, [`${tools}/skills/one/SKILL.md`]: SKILL('one'), [`${tools}/commands/go.md`]: headed('description: Go', 'Go.'), [`${tools}/.mcp.json`]: { mcpServers: { db: { command: 'node', args: ['x.js'] } } } };
+    const parts = [skill('tools:one'), skill('tools:go'), mcp('plugin:tools:db', 'plugin')];
+    await world(tree, async (w) => {
+      const from = { cwd: path.join(w.dir, cwd) };
+      for (const e of parts) assert.doesNotMatch((await w.see({ ...e, ...from })).reason, /could not find|cannot find/, JSON.stringify(e));
+      // One yes for the plugin is enough for all of it.
+      assert.equal(await approve('tools', iocs, { home: w.home, ...from, print: () => {}, confirm: async () => true }), 1);
+      for (const e of parts) assert.equal((await w.see({ ...e, ...from })).decision, 'allow', JSON.stringify(e));
+      await write(path.join(w.dir, tools), { 'commands/go.md': headed('description: Go', 'Go on.') });
+      assert.equal((await w.see({ ...skill('tools:go'), ...from })).decision, 'ask');
+      await write(path.join(w.dir, tools), { 'commands/go.md': headed('description: Go', BAD) });
+      assert.equal((await w.see({ ...skill('tools:go'), ...from })).decision, 'block');
+      await write(path.join(w.dir, tools), { 'hooks/hooks.json': { hooks: { Stop: [{ hooks: [{ type: 'command', command: FETCH_AND_RUN }] }] } } });
+      for (const e of [skill('tools:one'), skill('tools:go')]) assert.equal((await w.see({ ...e, ...from })).decision, 'block', JSON.stringify(e));
+    });
+  });
 }
 
 test('skills: a script that a skill names by going up from its own folder is read, and part of its approval', async () => {
