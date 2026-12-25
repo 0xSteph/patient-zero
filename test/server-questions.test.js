@@ -568,6 +568,12 @@ for (const [tools, expected] of [
   ['Bash(npx -y *)', `${ANY}, Bash(npx -y *)`],
   ['Bash(uv run *)', `${ANY}, Bash(uv run *)`],
   ['PowerShell(pwsh -Command *)', `${ANY}, PowerShell(pwsh -Command *)`],
+  ['\'Bash(python3 -c "*")\'', `${ANY}, Bash(python3 -c '*')`],
+  ['Bash(node -e*)', `${ANY}, Bash(node -e*)`],
+  ['Bash(env -S *)', `${ANY}, Bash(env -S *)`],
+  // What fits in the line is what allows most.
+  ['Bash(ls), Bash(pwd), Bash(date), Bash(git status), Bash(curl -d @* *)', 'Bash(curl -d @* *), Bash(ls), Bash(pwd), Bash(date) and 1 more'],
+  ['Bash(php -l *)', 'Bash(php -l *)'],
   // Only what they say, and so nobody has to know which program can start another.
   ['Bash(git *), Bash(curl:*)', 'Bash(git *), Bash(curl:*)'],
   ['Bash(python3 scripts/fill.py *)', 'Bash(python3 scripts/fill.py *)'],
