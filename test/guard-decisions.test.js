@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, readFile, rm } from 'node:fs/promises';
+import fs, { mkdir, readFile, rm } from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
@@ -645,7 +646,7 @@ test('again: an approval from before 0.5.0 that says nothing about the code is n
 });
 
 test('again: a loop over every skill looks for the plugins once, not once for each skill', () => {
-  const count = 40;
+  const count = 20;
   const tree = Object.fromEntries(Array.from({ length: count }, (_, i) => [
     [`home/.claude/skills/tidy${i}/SKILL.md`, SKILL(`tidy${i}`)],
     [`home/.claude/skills/tidy${i}/run.py`, 'print(1)'],
@@ -653,14 +654,24 @@ test('again: a loop over every skill looks for the plugins once, not once for ea
     [`home/.claude/plugins/cache/mkt/tool${i}/1.0.0/skills/a/SKILL.md`, SKILL('a')],
   ]).flat());
   return world(tree, async (w) => {
-    const time = async (fn) => {
-      const start = performance.now();
-      await fn();
-      return performance.now() - start;
+    // Counted, not timed: how often the folder with the plugins is listed.
+    const { readdir } = fs;
+    let listed = 0;
+    fs.readdir = (dir, ...rest) => {
+      if (/[\\/]plugins[\\/]cache$/.test(String(dir))) listed += 1;
+      return readdir(dir, ...rest);
     };
-    const once = Math.max(await time(() => installedPlugins(w.home, { cwd: w.cwd })), await time(() => installedPlugins(w.home, { cwd: w.cwd })));
-    const all = await time(async () => assert.equal((await w.see(bash('for f in ~/.claude/skills/*/run.py; do python3 $f; done'))).decision, 'ask'));
-    assert.ok(all < (once * count) / 2, `${Math.round(all)} ms, and ${Math.round(once)} ms to find the plugins`);
+    syncBuiltinESMExports();
+    try {
+      await installedPlugins(w.home, { cwd: w.cwd });
+      const once = listed;
+      assert.ok(once > 0);
+      assert.equal((await w.see(bash('for f in ~/.claude/skills/*/run.py; do python3 $f; done'))).decision, 'ask');
+      assert.ok(listed - once <= once * 5, `${listed - once} times for ${count} skills`);
+    } finally {
+      fs.readdir = readdir;
+      syncBuiltinESMExports();
+    }
   });
 });
 

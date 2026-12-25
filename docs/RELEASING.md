@@ -6,7 +6,7 @@ A release that breaks a command is worse for a security tool than a late one. Ve
 
 1. **Keep it small.** One theme per release. Something experimental gets a release of its own.
 2. **Set the version** in `package.json`, `package-lock.json` and the GitHub Action example in `README.md`. A test fails when they differ.
-3. **Every check on the pull request is green** on Windows, macOS and Linux. That includes `package`, which installs the packed tool and runs its commands.
+3. **Every check on the pull request is green** on Windows, macOS and Linux. That includes `package`, which installs the packed tool and runs its commands. Open the pull request as soon as the branch works on your own machine, as a draft if it is not finished: a program that was never stopped on Linux went unnoticed because only Windows had run the tests.
 4. **Try the package on your own machine:** `node scripts/try-package.mjs`.
 5. **No new false alarms.** Run `node scripts/measure.mjs` on a few large collections of real skills. Nothing may be blocked, and every finding should have an explanation. Bring the numbers in [SKILLS.md](SKILLS.md#how-well-the-rules-do) up to date.
 6. **The documents are true.** Try each new sentence that promises something. If it is not true in every case, write down when it is not.

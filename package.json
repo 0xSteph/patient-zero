@@ -24,7 +24,7 @@
   ],
   "scripts": {
     "test": "node --test",
-    "test:fast": "node scripts/test-fast.mjs",
+    "test:fast": "node scripts/quick-tests.mjs",
     "aggregator": "node aggregator/build.js",
     "render-attacks": "node aggregator/render-attacks.js",
     "start": "node bin/cli.js"
