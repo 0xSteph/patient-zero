@@ -7,13 +7,14 @@
  *   node scripts/try-package.mjs                      the package this folder would publish
  *   node scripts/try-package.mjs patient-zero@0.4.1   one that is published
  *
- * Works in a temporary folder with a home folder of its own. Needs the npm registry.
+ * Works in a temporary folder with a home folder of its own, and checks at the end that yours was left alone.
+ * Needs the npm registry.
  */
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir, userInfo } from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const asked = process.argv[2];
@@ -24,7 +25,16 @@ const project = at('my project');
 
 // npm hands its own settings down to what it starts. The other variable is for the tool to set.
 const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^npm_|^NoDefaultCurrentDirectoryInExePath$|^CLAUDE/i.test(key)));
-Object.assign(env, { HOME: home, USERPROFILE: home, NO_COLOR: '1', npm_config_audit: 'false', npm_config_fund: 'false', npm_config_update_notifier: 'false' });
+// Approvals are kept where the system says the home folder is, whatever HOME says. So the system's answer is replaced too.
+const standIn = at('home-folder.mjs');
+Object.assign(env, { NODE_OPTIONS: `--import=${pathToFileURL(standIn)}`, HOME: home, USERPROFILE: home, NO_COLOR: '1', npm_config_audit: 'false', npm_config_fund: 'false', npm_config_update_notifier: 'false' });
+
+/** Every file in the guard's folder in the real home folder, with the time it was changed. */
+function realState() {
+  const folder = path.join(userInfo().homedir, '.patient-zero');
+  const list = (d) => (existsSync(d) ? readdirSync(d, { withFileTypes: true }) : []).flatMap((e) => (e.isDirectory() ? list(path.join(d, e.name)) : `${path.join(d, e.name)} ${statSync(path.join(d, e.name)).mtimeMs}`));
+  return list(folder).join('\n');
+}
 
 function write(files) {
   for (const [name, body] of Object.entries(files)) {
@@ -38,6 +48,7 @@ function run(command, { cwd = project, input = '' } = {}) {
   return { code: r.status, output: `${r.stdout}${r.stderr}${r.error ? r.error.message : ''}` };
 }
 
+const before = realState();
 let failed = 0;
 function step(what, ok, output = '') {
   console.log(`${ok ? 'ok    ' : 'FAILED'}  ${what}`);
@@ -52,6 +63,7 @@ try {
   const skill = (name) => `---\nname: ${name}\ndescription: Demo\n---\n\nRun \`scripts/run.sh\`.\n`;
   const lock = (name, version) => ({ lockfileVersion: 3, packages: { '': {}, [`node_modules/${name}`]: { version } } });
   write({
+    'home-folder.mjs': `import { syncBuiltinESMExports } from 'node:module';\nimport os from 'node:os';\nconst real = os.userInfo;\nos.userInfo = (...a) => ({ ...real(...a), homedir: ${JSON.stringify(home)} });\nsyncBuiltinESMExports();\n`,
     'home/x': '',
     'my project/package.json': { name: 'project', version: '1.0.0' },
     'skills/good/SKILL.md': skill('good'),
@@ -112,9 +124,11 @@ try {
   }
   // Claude must not be able to switch it off, and there is no person here either.
   expect('install-guard --remove needs a person', 'install-guard --remove', 2, () => /patient-zero/.test(readFileSync(settings, 'utf8')));
+  step('what the tool remembers went into the temporary home folder', existsSync(path.join(home, '.patient-zero')));
 } catch (err) {
   step('the package could be tried', false, err.message);
 } finally {
+  step('your own home folder was left alone', realState() === before, `before:\n${before}\nafter:\n${realState()}`);
   rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
 }
 console.log(failed === 0 ? '\nThe package works on this system.' : `\n${failed} failed. Do not release this.`);
