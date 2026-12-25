@@ -36,6 +36,11 @@ export async function ownerOf(target, kind, { home = realHome(), cwd = process.c
     if (root) return { root, places: [...new Set([...projects, ...(within(root, session) ? [session] : [])].map((dir) => relativeTo(root, dir) || '.'))] };
     if (found.length > 0) return { root: found[0], places: [], personal: true };
   }
+  return pluginAround(target);
+}
+
+/** The plugin a skill or command is in, or null. A folder of skills can hold a whole plugin, so there can be a project or home folder as well. */
+export async function pluginAround(target) {
   for (const dir of andAbove(path.dirname(target))) if (await isFile(path.join(dir, '.claude-plugin/plugin.json'))) return { root: dir, places: ['.'], plugin: true };
   return null;
 }

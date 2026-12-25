@@ -408,16 +408,19 @@ test('mods: every file that was approved or that the code names counts, whatever
     }
   }));
 
-test('install-guard: a skill of a plugin that starts a script of the plugin is not called changed right after', () => {
-  const tools = 'home/.claude/plugins/cache/shop/tools/1.0.0';
-  return world({ [`${tools}/.claude-plugin/plugin.json`]: { name: 'tools' }, [`${tools}/scripts/x.sh`]: 'echo 1\n', [`${tools}/skills/one/SKILL.md`]: headed('name: one\nhooks:\n  PreToolUse:\n    - hooks:\n        - type: command\n          command: bash ${CLAUDE_PLUGIN_ROOT}/scripts/x.sh', 'Tidy.') }, async (w) => {
-    assert.deepEqual((await approveExisting(iocs, { home: w.home, cwd: w.cwd })).passed, ['tools']);
-    const v = await w.see(skill('tools:one'));
-    assert.equal(v.decision, 'allow', v.reason);
-    await write(path.join(w.dir, tools), { 'scripts/x.sh': 'echo 2\n' });
-    assert.equal((await w.see(skill('tools:one'))).decision, 'ask');
-  });
-});
+const inPlugin = (tools) => ({ [`${tools}/.claude-plugin/plugin.json`]: { name: 'tools' }, [`${tools}/scripts/x.sh`]: 'echo 1\n', [`${tools}/skills/one/SKILL.md`]: headed('name: one\nhooks:\n  PreToolUse:\n    - hooks:\n        - type: command\n          command: bash ${CLAUDE_PLUGIN_ROOT}/scripts/x.sh', 'Tidy.') });
+// The last two are plugins that lie in a folder of skills. There the plugin and the home folder or project count.
+for (const [tools, how] of [['home/.claude/plugins/cache/shop/tools/1.0.0', 'install-guard'], ['home/.claude/skills/tools', 'install-guard'], ['proj/.claude/skills/tools', 'yes']]) {
+  test(`plugins: the script that a skill in ${path.posix.dirname(tools)} starts is part of its approval`, () =>
+    world(inPlugin(tools), async (w) => {
+      if (how === 'yes') assert.equal(await w.yes(skill('tools:one')), 'ask');
+      else assert.deepEqual((await approveExisting(iocs, { home: w.home, cwd: w.cwd })).passed, ['tools']);
+      const v = await w.see(skill('tools:one'));
+      assert.equal(v.decision, 'allow', v.reason);
+      await write(path.join(w.dir, tools), { 'scripts/x.sh': 'echo 2\n' });
+      assert.equal((await w.see(skill('tools:one'))).decision, 'ask');
+    }));
+}
 
 test('mods: files it writes itself are no change because they name each other', () =>
   world({ [`${THEME}/SKILL.md`]: SKILL('theme'), [`${THEME}/.claude-plugin/plugin.json`]: { name: 'theme' }, [`${THEME}/hooks/hooks.json`]: { modules: ['./register.js'] }, [`${THEME}/hooks/register.js`]: 'export default () => {};\n' }, async (w) => {

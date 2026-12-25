@@ -5,7 +5,7 @@ import { addCommand, addFile, DOWNLOAD_AND_RUN, emptyCapabilities } from './capa
 import { collect, holdsKeys } from './components.js';
 import { followImports, IN_PACKAGES, placesOf, pluginOf, startedFiles } from './follow.js';
 import { writtenByClaude } from './mods.js';
-import { ownerOf } from './owner.js';
+import { ownerOf, pluginAround } from './owner.js';
 import { CODE_NAME, describeAll, relativeTo, submodulesOf, within } from './paths.js';
 import { checkContents, compile, scan, scanFiles } from './scanners/skills.js';
 import { clean, frontmatter, maskKeys } from './text.js';
@@ -159,11 +159,23 @@ export async function judgeStarted(iocs, root, { files, run }, { strict, visit, 
  * The scripts it starts become part of its approval. Files it pulls in with `@path` are only judged: those are
  * often what the user is working on, and a question after every edit would teach people to say yes.
  */
-async function readOutside(iocs, root, { parts, texts, files, capabilities }) {
+async function readOutside(iocs, root, { parts, texts, ...given }) {
   const main = [...texts].filter(([rel, text]) => /^SKILL\.md$/i.test(rel) && text.includes('@'));
   if (parts.autoruns.length + parts.mcp.length + main.length === 0) return null;
   const owner = await ownerOf(root, 'skill');
   if (!owner) return null;
+  const found = await readFrom(owner, iocs, root, { ...given, parts, texts, main });
+  const plugin = await pluginAround(root);
+  const inPlugin = { autoruns: parts.autoruns.filter(namesPlugin), mcp: parts.mcp.filter(namesPlugin) };
+  if (!plugin || plugin.root === owner.root || inPlugin.autoruns.length + inPlugin.mcp.length === 0) return found;
+  const more = await readFrom(plugin, iocs, root, { ...given, parts: inPlugin, texts, main: [] });
+  const joined = Object.fromEntries(['findings', 'errors', 'unread', 'derived', 'launches'].map((key) => [key, [...found[key], ...more[key]]]));
+  return { ...joined, met: new Set([...found.met, ...more.met]), personal: found.personal };
+}
+
+const namesPlugin = ({ command }) => /CLAUDE_PLUGIN_ROOT/.test(command ?? '');
+
+async function readFrom(owner, iocs, root, { parts, texts, files, capabilities, main }) {
   const label = owner.personal ? '~' : owner.plugin ? '(plugin)' : '(project)';
   const inner = (rel) => within(root, path.join(owner.root, rel));
   const own = (command) => command.replace(owner.plugin ? OWN_SKILL : OWN_FOLDER, ' ');
