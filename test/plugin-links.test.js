@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { readdir, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -10,7 +10,7 @@ import { follow, holdsSecrets } from '../src/paths.js';
 import { checkTree } from '../src/repo-check.js';
 import { fetchSource } from '../src/skill-source.js';
 
-import { bash, FETCH_AND_RUN, gitIn, iocs, SKILL, world, write } from './fixtures/guard-world.js';
+import { bash, FETCH_AND_RUN, gitIn, iocs, ROOT, SKILL, world, write } from './fixtures/guard-world.js';
 
 /**
  * Repositories are downloaded with links switched off, and git then writes a small text file in place of
@@ -148,13 +148,17 @@ for (const [what, entry] of [['', { name: 'p' }], [', and the marketplace adds a
     }));
 
   test(`plugin links: links in a circle do not fill the disk or stall the guard${what}`, () =>
-    repository({ files: { ...market(entry), ...PLAIN, ...Object.fromEntries(Array.from({ length: 30 }, (_, i) => [`plugins/p/docs/f${i}.md`, `file ${i}\n`])) }, links: { 'plugins/p/.agents/plugins/p': '../..', 'plugins/p/.codex/p': '..', 'plugins/p/all': '../..' } }, async (see) => {
-      const before = (await readdir(tmpdir())).filter((n) => n.startsWith('p0-plugin-'));
+    repository({ files: { ...market(entry), ...PLAIN, ...Object.fromEntries(Array.from({ length: 30 }, (_, i) => [`plugins/p/docs/f${i}.md`, `file ${i}\n`])) }, links: { 'plugins/p/.agents/plugins/p': '../..', 'plugins/p/.codex/p': '..', 'plugins/p/all': '../..' } }, async (see, { dir }) => {
+      // A temporary folder of its own, since other tests and other checks use the one of the system at the same time.
+      const names = ['TMPDIR', 'TEMP', 'TMP'];
+      const before = names.map((name) => process.env[name]);
+      await write(dir, { 'tmp/x': '' });
+      for (const name of names) process.env[name] = path.join(dir, 'tmp');
       const start = performance.now();
-      const v = await see(INSTALL);
+      const v = await see(INSTALL).finally(() => names.forEach((name, i) => (before[i] === undefined ? delete process.env[name] : (process.env[name] = before[i]))));
       assert.equal(v.decision, 'ask', v.reason);
       assert.ok(performance.now() - start < 20_000, `took ${Math.round(performance.now() - start)} ms`);
-      assert.deepEqual((await readdir(tmpdir())).filter((n) => n.startsWith('p0-plugin-') && !before.includes(n)), []);
+      assert.deepEqual(await readdir(path.join(dir, 'tmp')), ['x']);
     }));
 
   test(`plugin links: a script in a folder called .git is judged when a hook starts it${what}`, () =>
@@ -198,4 +202,23 @@ test('source: when git fails, its own reason is shown and not the long command',
   assert.match(await says('', { killed: true, signal: 'SIGTERM' }), /took longer than \d+ seconds/);
   // Something else than git's own words: as it was.
   assert.match(await says('', { code: 'ENOENT' }), /Command failed/);
+});
+
+test('source: a download is removed when the program stops halfway, and later when another one still uses it', async () => {
+  const source = new globalThis.URL('../src/skill-source.js', import.meta.url).href;
+  const code = `const { fetchSource } = await import(${JSON.stringify(source)});
+    const { mkdirSync, writeFileSync } = await import('node:fs');
+    await fetchSource('o/r', { execFn: async (file, args) => { mkdirSync(args.at(-1)); writeFileSync(args.at(-1) + '/x', ''); process.stdout.write(args.at(-1)); process.exit(0); } });`;
+  const { stdout } = await promisify(execFile)(process.execPath, ['--input-type=module', '-e', code], { cwd: ROOT });
+  assert.match(stdout, /p0-skill-/);
+  await assert.rejects(stat(path.dirname(stdout)), { code: 'ENOENT' });
+
+  await repository({ files: { 'SKILL.md': SKILL('s') } }, async (see, { execFn }) => {
+    const got = await fetchSource('o/r', { execFn });
+    // Windows does not remove a folder that a program was started in.
+    const other = spawn(process.execPath, ['-e', 'process.stdout.write("x"); setTimeout(() => {}, 300)'], { cwd: got.dir, stdio: ['ignore', 'pipe', 'ignore'] });
+    await new Promise((resolve) => other.stdout.once('data', resolve));
+    await got.cleanup();
+    await assert.rejects(stat(got.dir), { code: 'ENOENT' });
+  });
 });

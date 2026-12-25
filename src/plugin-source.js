@@ -1,11 +1,11 @@
 import { createHash } from 'node:crypto';
-import { copyFile, lstat, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { copyFile, lstat, mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { parseJsonc } from './jsonc.js';
 import { follow, forgetClone, isLink, lookInside, onDisk, relativeTo, rememberClone, submodulesOf, within } from './paths.js';
 import { realPath } from './skill-finder.js';
 import { parseSource } from './skill-source.js';
+import { temporaryFolder } from './temporary.js';
 
 /**
  * Works out what `claude plugin install` would fetch and load. An entry in a marketplace is more than
@@ -122,11 +122,11 @@ export async function asLoaded({ dir, revision, cleanup }, { entry, root }) {
   }
   // A copy, because these can be the user's own files, and because Claude Code installs one too: with what
   // links lead to elsewhere in the marketplace, and without the rest of it.
-  const tmp = await realPath(await mkdtemp(path.join(tmpdir(), 'p0-plugin-')));
+  const { tmp, remove } = await temporaryFolder('p0-plugin-');
   const copy = path.join(tmp, 'src');
   const removeCopy = () => {
     forgetClone(copy);
-    return rm(tmp, { recursive: true, force: true });
+    return remove();
   };
   try {
     const { links, submodules } = await copyInto(copy, from, base);

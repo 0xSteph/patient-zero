@@ -1,8 +1,8 @@
-import { mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, readFile, realpath, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { forgetClone, lookInside, rememberClone } from './paths.js';
 import { execProgram } from './programs.js';
+import { temporaryFolder } from './temporary.js';
 
 const CLONE_TIMEOUT_MS = 90_000;
 const FETCH_TIMEOUT_MS = 20_000;
@@ -49,19 +49,17 @@ export async function fetchSource(source, { cwd = process.cwd(), execFn = execPr
     return { dir, revision: null, cleanup: async () => {} };
   }
 
-  const tmp = await mkdtemp(path.join(tmpdir(), 'p0-skill-'));
+  const { tmp, remove } = await temporaryFolder('p0-skill-');
   const dir = path.join(tmp, 'src');
-  let real = dir;
   const cleanup = () => {
-    forgetClone(real);
-    return rm(tmp, { recursive: true, force: true });
+    forgetClone(dir);
+    return remove();
   };
   try {
     const revision = parsed.type === 'git' ? await clone(parsed, dir, execFn) : await download(parsed.url, dir, fetchFn);
     if (parsed.type !== 'git') return { dir, revision, cleanup };
-    real = await realpath(dir).catch(() => dir);
-    rememberClone(real, await notInFiles(dir, execFn));
-    return { dir: parsed.path ? await folderIn(real, parsed.path) : dir, revision, cleanup };
+    rememberClone(dir, await notInFiles(dir, execFn));
+    return { dir: parsed.path ? await folderIn(dir, parsed.path) : dir, revision, cleanup };
   } catch (err) {
     await cleanup();
     throw parsed.type === 'git' ? inGitsWords(err) : err;
