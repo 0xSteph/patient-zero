@@ -55,8 +55,8 @@ const RUN_IT = 'The user can run this command in their own terminal, if they wan
  */
 const ask = (reason, answer = {}, about, instead = RUN_IT) => ({ decision: 'ask', reason, answer, parts: [{ reason, about, instead }] });
 
-/** @typedef {{ iocs: Object, home: string, cwd: string, session: string, fetchOptions?: Object, online?: boolean, deadline?: number, aiOptions?: Object, running: Map<string, Promise<string|null>> }} Context
- *   `running` remembers runningThreat for the time of one event */
+/** @typedef {{ iocs: Object, home: string, cwd: string, session: string, fetchOptions?: Object, online?: boolean, deadline?: number, aiOptions?: Object, running: Map<string, Promise<*>> }} Context
+ *   `running` remembers the plugins and runningThreat for the time of one event */
 
 /** How to look up packages. When time runs out, that is an answer too, and better than stopping everything. */
 function network({ online, deadline, fetchOptions: { fetchFn = fetch } = {} }) {
@@ -258,8 +258,9 @@ async function checkInstalled(found, ctx) {
  * when they start. So this is when it can still say something about them.
  */
 async function threatAround({ kind, path: at }, ctx) {
-  const plugins = await installedPlugins(ctx.home, { cwd: ctx.cwd, sessionId: ctx.session });
-  for (const plugin of plugins) {
+  // One command can run a file of every skill there is.
+  if (!ctx.running.has('plugins')) ctx.running.set('plugins', installedPlugins(ctx.home, { cwd: ctx.cwd, sessionId: ctx.session }));
+  for (const plugin of await ctx.running.get('plugins')) {
     if (!within(plugin.path, at)) continue;
     const threat = await runningThreat(plugin, ctx);
     if (threat) return block(`${threat}\nThis ${kind} is part of that plugin.`);
@@ -769,8 +770,8 @@ async function pluginStatus(plugin, approved, added) {
   // A skill folder that is also a plugin can be approved as either, and the later answer counts.
   const kinds = ['plugin', 'skill'];
   const here = kinds.map((kind) => approved[keyFor(kind, plugin.path)]);
-  const others = here.some(Boolean) ? [] : (await each(kinds, (kind) => approvedElsewhere(kind, plugin.path, approved))).flat();
-  if (![...here, ...others].some(Boolean)) return 'new';
+  const [plugins, skills] = here.some(Boolean) ? [[], []] : await each(kinds, (kind) => approvedElsewhere(kind, plugin.path, approved));
+  if (![...here, ...plugins, ...skills].some(Boolean)) return 'new';
   const now = await checkTree(null, plugin.path).catch(() => null);
   if (!now) return 'changed';
   now.relFiles = filesUnder(now.files, now.root);
@@ -780,7 +781,9 @@ async function pluginStatus(plugin, approved, added) {
     (asPlugin && isSamePlugin(asPlugin, now, differences(asPlugin, now))) ||
     // In a skill, the settings that start something are files like any other.
     (asSkill && isSame(differences(asSkill, now))) ||
-    others.some((v) => isSamePlugin(v, now, everyDifference(v.files, now.relFiles)));
+    // One from before 0.5.0 does not say what it starts, so nobody can tell whether another version starts the same.
+    plugins.some((v) => Object.hasOwn(v.files, STARTS) && isSamePlugin(v, now, everyDifference(v.files, now.relFiles))) ||
+    skills.some((v) => isSame(everyDifference(v.files, now.relFiles)));
   return same ? 'approved' : 'changed';
 }
 

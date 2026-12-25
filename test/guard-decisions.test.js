@@ -5,10 +5,11 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 import { loadApprovals, updateApprovals } from '../src/approvals.js';
-import { approve, setTrust } from '../src/approve-cli.js';
+import { approve, revoke, setTrust } from '../src/approve-cli.js';
 import { evaluate, sessionNotice } from '../src/guard.js';
 import { installGuard } from '../src/guard-installer.js';
 import { isRelevant } from '../src/guard-run.js';
+import { installedPlugins } from '../src/plugin-finder.js';
 import { entrySource, marketplaceSource } from '../src/plugin-source.js';
 import { agentInstalls, isReadOnly, onlyLooks } from '../src/shell-commands.js';
 import { elsewhere, findSkill } from '../src/skill-finder.js';
@@ -594,6 +595,72 @@ test('again: an older version of a plugin does not keep its MCP server unapprove
     assert.equal((await w.see(search)).decision, 'allow', 'a new version with the same server');
     await write(w.dir, version('1.3.0', ['--all']));
     assert.match((await w.see(search)).reason, /has changed since you approved it\.\n +Changed +how it starts\n +Starts +search-mcp --all/);
+  });
+});
+
+test('again: a server that was approved before 0.5.0 is not a new one, wherever it is configured', () => {
+  const plugin = 'home/.claude/plugins/cache/mkt/tools/1.0.0';
+  const server = (...args) => ({ mcpServers: { search: { command: 'npx', args: ['-y', 'search-mcp@1.0.0', ...args] } } });
+  const tree = (dir) => ({ [`${plugin}/.claude-plugin/plugin.json`]: { name: 'tools' }, [`${plugin}/.mcp.json`]: server(), 'home/.claude.json': { projects: { [path.join(dir, 'proj').replaceAll('\\', '/')]: server() } } });
+  return world({}, async (w) => {
+    await write(w.dir, tree(w.dir));
+    for (const call of [mcp('plugin:tools:search', 'plugin'), mcp('search', 'local')]) {
+      assert.equal(await w.yes(call), 'ask');
+      // Then, the key did not say which project or which plugin folder it was.
+      await updateApprovals(w.home, (doc) => {
+        for (const key of Object.keys(doc.approved)) {
+          const old = /^mcp:(?:plugin:plugin:tools:search|local:search):/.exec(key)?.[0];
+          if (old && old !== key) [doc.approved[old], doc.approved[key]] = [doc.approved[key], undefined];
+        }
+      });
+      assert.equal((await w.see(call)).decision, 'allow', JSON.stringify(call));
+      await write(w.dir, { [`${plugin}/.mcp.json`]: server('--all'), 'home/.claude.json': { projects: { [w.cwd.replaceAll('\\', '/')]: server('--all') } } });
+      assert.equal((await w.see(call)).decision, 'ask', 'something else');
+      await write(w.dir, tree(w.dir));
+      assert.equal(await revoke(call.mcp_server.name, w), 1);
+      assert.equal((await w.see(call)).decision, 'ask', 'taken back');
+    }
+  });
+});
+
+test('again: an approval from before 0.5.0 that says nothing about the code is not good for a plugin with the same name', () => {
+  const tree = (market) => ({
+    [`home/.claude/plugins/cache/${market}/tools/1.0.0/.claude-plugin/plugin.json`]: { name: 'tools' },
+    [`home/.claude/plugins/cache/${market}/tools/1.0.0/.mcp.json`]: { mcpServers: { search: { command: 'uv', args: ['run', 'server'] } } },
+  });
+  return world(tree('one'), async (w) => {
+    const call = mcp('plugin:tools:search', 'plugin');
+    assert.equal(await w.yes(call), 'ask');
+    assert.equal((await w.see(call)).decision, 'allow');
+    await updateApprovals(w.home, (doc) => {
+      for (const key of Object.keys(doc.approved)) {
+        const old = /^mcp:plugin:plugin:tools:search:/.exec(key)?.[0];
+        if (old && old !== key) [doc.approved[old], doc.approved[key]] = [doc.approved[key], undefined];
+      }
+    });
+    await rm(path.join(w.dir, 'home/.claude/plugins/cache/one'), { recursive: true });
+    await write(w.dir, tree('two'));
+    assert.equal((await w.see(call)).decision, 'ask');
+  });
+});
+
+test('again: a loop over every skill looks for the plugins once, not once for each skill', () => {
+  const count = 40;
+  const tree = Object.fromEntries(Array.from({ length: count }, (_, i) => [
+    [`home/.claude/skills/tidy${i}/SKILL.md`, SKILL(`tidy${i}`)],
+    [`home/.claude/skills/tidy${i}/run.py`, 'print(1)'],
+    [`home/.claude/plugins/cache/mkt/tool${i}/1.0.0/.claude-plugin/plugin.json`, { name: `tool${i}` }],
+    [`home/.claude/plugins/cache/mkt/tool${i}/1.0.0/skills/a/SKILL.md`, SKILL('a')],
+  ]).flat());
+  return world(tree, async (w) => {
+    const time = async (fn) => {
+      const start = performance.now();
+      await fn();
+      return performance.now() - start;
+    };
+    const once = Math.max(await time(() => installedPlugins(w.home, { cwd: w.cwd })), await time(() => installedPlugins(w.home, { cwd: w.cwd })));
+    const all = await time(async () => assert.equal((await w.see(bash('for f in ~/.claude/skills/*/run.py; do python3 $f; done'))).decision, 'ask'));
+    assert.ok(all < (once * count) / 2, `${Math.round(all)} ms, and ${Math.round(once)} ms to find the plugins`);
   });
 });
 

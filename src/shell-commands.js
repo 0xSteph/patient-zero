@@ -204,10 +204,10 @@ function loopValues(c, max = MAX_VALUES, as = 'text') {
 
 /** The text once for every value its variables had. `use` is told how much was filled in. */
 export function fillIn(text, values, use = () => {}) {
-  const known = [...new Set([...text.matchAll(/\$\{?(\w+)/g)].map((m) => m[1]))].filter((n) => values.has(n));
+  const known = [...new Set([...text.matchAll(/\$\{?(\w+|[@*])/g)].map((m) => m[1]))].filter((n) => values.has(n));
   if (known.length === 0) return [text];
   return Array.from({ length: Math.max(...known.map((n) => values.get(n).size)) }, (_, i) =>
-    text.replace(/\$(?:\{(\w+)(?:\[[^\]{}]{0,20}\])?\}|(\w+))/g, (all, a, b) => {
+    text.replace(/\$(?:\{(\w+|[@*])(?:\[[^\]{}]{0,20}\])?\}|(\w+|[@*]))/g, (all, a, b) => {
       const options = [...(values.get(a ?? b) ?? [all])];
       const value = options[Math.min(i, options.length - 1)];
       use(value.length);
@@ -225,7 +225,10 @@ export function variablesIn(command) {
   const values = new Map();
   // `$x = command` was written as `x=_`.
   const keep = (text) => remember(values, text.replace(/^(\w+=)_$/, '$1$$='), MAX_PATHS);
+  const given = (c) => c.input.filter((w) => w.given).map((w) => w.text.trim());
   for (const { commands } of nestedCommands(command)) {
+    // `while read x; do ...; done <<< y`: what a loop is given stands at its end.
+    const toLoops = commands.filter((c) => c.words[0]?.text === 'done').flatMap(given).slice(0, MAX_PATHS);
     for (const [i, c] of commands.entries()) {
       const words = c.words.map((w) => ({ ...w, path: asPath(w) }));
       // `x=(a b)`
@@ -233,8 +236,17 @@ export function variablesIn(command) {
       if (list) for (const w of commands[i + 1]?.words ?? []) keep(list + asPath(w));
       for (const w of words) keep(w.path);
       for (const v of loopValues({ words }, MAX_PATHS, 'path')) keep(v);
-      const [first, ...names] = withoutKeywords(c).words.map((w) => w.text);
-      if (/^(?:read|mapfile|readarray)$/.test(first)) for (const n of names) for (const text of ['{}', ...c.input.filter((w) => w.given).map((w) => w.text.trim())]) keep(`${n}=${text}`);
+      // `${x:=y}` keeps a value too.
+      for (const w of words) keep(w.path.replace(/^\$\{(\w+):?=([^{}]*)\}$/, '$1=$2'));
+      const [first, ...names] = withoutKeywords({ words }).words.map((w) => w.path);
+      if (/^(?:read|mapfile|readarray)$/.test(first)) {
+        const parts = [...given(c), ...toLoops].flatMap((t) => [t, ...t.split(names.length > 1 ? /\s+/ : /\n/, MAX_PATHS)]);
+        for (const n of names) for (const text of ['{}', ...parts.slice(0, MAX_PATHS)]) keep(`${n}=${text}`);
+      }
+      if (first === 'set' && names[0] === '--') {
+        const all = names.slice(1, MAX_PATHS);
+        for (const [n, v] of [...all.map((v, at) => [`${at + 1}`, v]), ...all.flatMap((v) => [['@', v], ['*', v]])]) values.set(n, new Set([...(values.get(n) ?? []), v]));
+      }
     }
   }
   return values;
@@ -283,6 +295,8 @@ export function walk(command, cwd, go) {
 /** A command after `timeout 5`, `sudo -u me` and the like. */
 export function withoutWrapper(command) {
   let { set, words } = withoutKeywords(command);
+  // The words after `Start-Process cp -ArgumentList` are those of `cp`.
+  if (/^(?:start|start-process)$/i.test(fileName(words[0]?.text ?? ''))) words = words.filter((w) => !/^-(?:arg\w*|filep\w*)$/i.test(w.text));
   for (let left = MAX_WRAPPERS; words.length > 1 && WRAPS.test(fileName(words[0].text)); left -= 1) {
     if (left === 0) throw new Error(TOO_LONG);
     const takes = WRAPPER_VALUES[fileName(words[0].text).toLowerCase()];
@@ -675,6 +689,7 @@ function sourcesIn(command) {
         sources.push(word);
       }
     }
+    if (sources.length === 0 && command.words.some((w) => fileName(w.text) === 'xargs')) sources.push('{}');
     // The rest of this command was read just now.
     break;
   }

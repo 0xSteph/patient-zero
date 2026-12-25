@@ -116,6 +116,11 @@ export async function serverStatus(s, approved) {
     const place = await inMainCheckout(s.place);
     before = place ? await approvedAt({ ...s, place }, approved) : undefined;
   }
+  const isSame = (v) => changedParts(v.files, parts)?.length === 0;
+  // Before 0.5.0 an approval did not say for which project or plugin folder it was. It is still good for the same
+  // server, but not when it says nothing about the code: `uv run server` is something else in another folder.
+  const older = s.place && !isUncovered(s, parts) ? approved[serverKey({ ...s, place: '' })] : undefined;
+  if (older && isSame(older) && !(before && isSame(before))) before = older;
   return { parts, before, changed: before ? changedParts(before.files, parts) : [] };
 }
 
@@ -191,10 +196,7 @@ export function changedParts(approved, now) {
  * @param {Object} [parts] from `serverParts`, when the answer is remembered
  */
 export function describeServer(s, parts) {
-  const packages = packagesOf({ words: [s.command, ...s.args] });
-  const first = [packages, packagesOf({ line: s.headersHelper ?? '' })].map((list) => list.find(isNamed));
-  // What `uv run --with` names is installed next to the server, and is not the server.
-  const isUncovered = parts && !s.url && packages.every((p) => p.tool === 'uv run') && !coversCode(parts, launchLine(s));
+  const first = [packagesOf({ words: [s.command, ...s.args] }), packagesOf({ line: s.headersHelper ?? '' })].map((list) => list.find(isNamed));
   const env = Object.keys(s.env ?? {});
   const extra = Object.entries(s.env ?? {}).find(([k, v]) => loadsExtraCode(k, v));
   return [
@@ -203,8 +205,14 @@ export function describeServer(s, parts) {
     ...(env.length > 0 ? [`Is given     ${env.slice(0, 6).map((k) => clean(k, 40)).join(', ')}${env.length > 6 ? ` and ${env.length - 6} more` : ''}`] : []),
     ...(extra ? [`Warning: ${clean(extra[0], 40)} loads extra code into it: ${clean(extra[1], 80)}`] : []),
     ...(first.some((pkg) => pkg && !pkg.version) ? ['Not pinned   it downloads the newest version each time, so it can change without asking'] : []),
-    ...(isUncovered ? ['Its code     is not covered by this approval, so you will not be asked when it changes'] : []),
+    ...(parts && isUncovered(s, parts) ? ['Its code     is not covered by this approval, so you will not be asked when it changes'] : []),
   ];
+}
+
+/** Does an approval of this server say nothing about the code it runs? */
+function isUncovered(s, parts) {
+  // What `uv run --with` names is installed next to the server, and is not the server.
+  return !s.url && packagesOf({ words: [s.command, ...s.args] }).every((p) => p.tool === 'uv run') && !coversCode(parts, launchLine(s));
 }
 
 /** A long command with its start and its end, because what matters can be in either. */

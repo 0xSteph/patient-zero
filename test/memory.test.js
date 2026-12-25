@@ -436,6 +436,18 @@ test('changed plugin: a new version is only named when something in it is differ
     assert.match(await notice(w), CHANGED);
   }));
 
+test('changed plugin: an approval from before 0.5.0 says too little to be good for a new version', () =>
+  world({ [`${CACHE}/1.0.0/.claude-plugin/plugin.json`]: { name: 'tools' }, [`${CACHE}/1.0.0/hooks/hooks.json`]: HOOK(), [`${CACHE}/1.0.0/lib/start.mjs`]: '1\n' }, async (w) => {
+    await approveExisting(iocs, { home: w.home, cwd: w.cwd });
+    // Then, the settings of its hooks were in no list.
+    await updateApprovals(w.home, (doc) => void Object.values(doc.approved).forEach(({ files }) => ['what it starts by itself', 'hooks/hooks.json', '.claude-plugin/plugin.json'].forEach((f) => delete files[f])));
+    assert.equal(await notice(w), null, 'the version that was approved');
+    const cache = path.join(w.dir, CACHE);
+    await cp(path.join(cache, '1.0.0'), path.join(cache, '1.0.1'), { recursive: true });
+    await write(cache, { '1.0.1/hooks/hooks.json': HOOK('node -e "other()"') });
+    assert.match(await notice(w), CHANGED);
+  }));
+
 // ---------- mods ----------
 
 const MODULE = "import { createRequire } from 'node:module';\nconst load = createRequire(import.meta.url);\nload('./part.log');\nload('./rest');\nexport default () => {};\n";
