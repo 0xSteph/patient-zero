@@ -51,7 +51,8 @@ export function packageManagerCommand(pm, args, plat = process.platform) {
   if (plat !== 'win32') return { file: pm, args, options: {} };
   const bad = args.find((a) => /["%\r\n]/.test(a));
   if (bad !== undefined) throw new Error(`unsupported character in argument: ${bad}`);
-  return { file: pm, args: args.map((a) => `"${a}"`), options: { shell: true } };
+  // As one line, because Node warns the person about a list of arguments together with a shell.
+  return { file: [pm, ...args.map((a) => `"${a}"`)].join(' '), args: [], options: { shell: true } };
 }
 
 async function resolveViaTempDir(pm, pkgs, cwd, execFn) {
