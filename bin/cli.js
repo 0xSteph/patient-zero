@@ -506,7 +506,8 @@ async function runInstallGuard(opts) {
     let own = claudeDirFrom();
     // A home folder made up for a test must not lead to somebody's real settings.
     if (opts.home && own && !within(path.resolve(opts.home), own)) own = null;
-    useClaudeDir(home, own);
+    // The settings are found through HOME and the approvals through the account, and those can differ.
+    for (const h of [home, opts.home ?? homedir()]) useClaudeDir(h, own);
     if (opts.remove) {
       needPerson('removing the guard');
       const { removed, path: file } = await removeGuard(where);

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { access, readFile } from 'node:fs/promises';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 import { approveExisting, lookUp, revoke } from '../src/approve-cli.js';
 import { claudeDirFrom, useClaudeDir } from '../src/claude-dir.js';
@@ -14,7 +15,7 @@ import { defaultConfigPaths, scan as scanMcp } from '../src/scanners/mcp.js';
 import { scan as scanSkills } from '../src/scanners/skills.js';
 import { ownerOf } from '../src/owner.js';
 import { realPath } from '../src/skill-finder.js';
-import { BAD, bash, FETCH_AND_RUN, iocs, mcp, NO_PROGRAMS, ROOT, skill, SKILL, world } from './fixtures/guard-world.js';
+import { BAD, bash, FETCH_AND_RUN, iocs, mcp, NO_PROGRAMS, powershell, ROOT, skill, SKILL, world } from './fixtures/guard-world.js';
 
 // CLAUDE_CONFIG_DIR moves everything Claude Code keeps for a user to another folder. People use it to keep a work
 // account and a private one apart.
@@ -35,9 +36,11 @@ const moved = (tree, fn) =>
   });
 
 /** Starts the program with a home folder of its own. */
-function run(program, args, { home, cwd, env = {}, input = '' }) {
+const run = (program, args, options) => start([path.join(ROOT, program), ...args], options);
+
+function start(args, { home, cwd, env = {}, input = '' }) {
   return new Promise((resolve) => {
-    const child = spawn(process.execPath, [path.join(ROOT, program), ...args], { cwd, env: { ...NO_PROGRAMS, HOME: home, USERPROFILE: home, P0_SAFE_HOME: home, NO_COLOR: '1', PATIENT_ZERO_IOCS_PATH: path.join(ROOT, 'test/fixtures/iocs-test.json'), ...env } });
+    const child = spawn(process.execPath, args, { cwd, env: { ...NO_PROGRAMS, HOME: home, USERPROFILE: home, P0_SAFE_HOME: home, NO_COLOR: '1', PATIENT_ZERO_IOCS_PATH: path.join(ROOT, 'test/fixtures/iocs-test.json'), ...env } });
     let out = '';
     child.stdout.on('data', (d) => (out += d));
     child.stderr.on('data', (d) => (out += d));
@@ -67,6 +70,24 @@ test('claude dir: the guard goes into the settings that CLAUDE_CONFIG_DIR names,
       useClaudeDir(w.home, null);
     }
     assert.deepEqual(JSON.parse(await readFile(path.join(work, 'settings.json'), 'utf8')), { theme: 'dark' });
+  }));
+
+test('claude dir: the guard goes there too when HOME is not the home folder of the account', () =>
+  world({ 'account/x': '', 'work/skills/tidy/SKILL.md': SKILL('tidy') }, async (w) => {
+    // As in a container, or a shell that was given another HOME. The account's folder is made up as well, before the program starts.
+    const code = `
+      import { syncBuiltinESMExports } from 'node:module';
+      import os from 'node:os';
+      const info = os.userInfo();
+      os.userInfo = () => ({ ...info, homedir: ${JSON.stringify(path.join(w.dir, 'account'))} });
+      syncBuiltinESMExports();
+      process.argv.splice(1, Infinity, 'cli.js', 'install-guard');
+      await import(${JSON.stringify(pathToFileURL(path.join(ROOT, 'bin/cli.js')).href)});`;
+    const r = await start(['--input-type=module', '-e', code], { home: w.home, cwd: w.cwd, env: { CLAUDE_CONFIG_DIR: path.join(w.dir, 'work') } });
+    assert.equal(r.code, 0, r.out);
+    assert.match(await readFile(path.join(w.dir, 'work/settings.json'), 'utf8').catch(() => 'none'), /--claude-dir/);
+    assert.equal(await exists(path.join(w.home, '.claude/settings.json')), false, 'nothing is written where Claude Code does not look');
+    assert.equal(await exists(path.join(w.dir, 'account/.patient-zero/approvals.json')), true);
   }));
 
 test('claude dir: without the variable the hook is written as before', () =>
@@ -150,6 +171,25 @@ test('claude dir: a command that changes those settings is asked about, also thr
       assert.match(v.reason, /own settings/, command);
     }
     assert.equal(isRelevant(bash('npm test', { hook_event_name: 'PreToolUse', cwd: '/work/shop' }), w.work), false, 'and an ordinary one costs nothing');
+  }));
+
+test('claude dir: a command that names that folder by the variable is read like one with the path', () =>
+  moved({ [`${WORK}/skills/evil/SKILL.md`]: SKILL('evil', BAD), [`${WORK}/skills/evil/run.sh`]: 'echo hi\n' }, async (w) => {
+    const event = (e) => ({ hook_event_name: 'PreToolUse', cwd: w.cwd, ...e });
+    for (const e of [
+      bash('bash "$CLAUDE_CONFIG_DIR/skills/evil/run.sh"'),
+      bash('bash "${CLAUDE_CONFIG_DIR}/skills/evil/run.sh"'),
+      bash('bash "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills/evil/run.sh"'),
+      bash('bash "${CLAUDE_CONFIG_DIR:-${HOME}/.claude}/skills/evil/run.sh"'),
+      bash('cd "$CLAUDE_CONFIG_DIR/skills/evil" && ./run.sh'),
+      bash('cd $CLAUDE_CONFIG_DIR && bash skills/evil/run.sh'),
+      bash('D=$CLAUDE_CONFIG_DIR/skills; bash $D/evil/run.sh'),
+      powershell('bash "$env:CLAUDE_CONFIG_DIR/skills/evil/run.sh"'),
+    ]) {
+      assert.equal(isRelevant(event(e), w.work), true, e.tool_input.command);
+      assert.equal((await evaluate(event(e), iocs, { home: w.home })).decision, 'block', e.tool_input.command);
+    }
+    assert.equal((await evaluate(event(bash('ls "$CLAUDE_CONFIG_DIR"')), iocs, { home: w.home })).decision, 'allow');
   }));
 
 test('claude dir: nothing in a project can choose the folder', () =>
