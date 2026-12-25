@@ -14,6 +14,8 @@ import { clean, frontmatter, maskKeys } from './text.js';
 
 const MAX_BYTES = 4 * 1024 * 1024;
 const MAX_ENTRIES = 50_000;
+/** Packages that a project takes from its own folders. Each name costs a look at the disk. */
+const MAX_LOCAL_PACKAGES = 2_000;
 /** Claude Code reads these however deep they go, so a limit on the depth of a project is not one for them. */
 const READ_TO_THE_END = /(?:^|\/)\.(?:claude|cursor)\/(?:rules|commands|agents|output-styles)\//i;
 const MORE_LEVELS = 20;
@@ -367,9 +369,13 @@ function readTasks(doc, rel, out) {
   }
 }
 
-/** Install scripts of the folders that are installed together with the project. */
+/**
+ * Install scripts of the folders that are installed together with the project: its workspaces, and packages that it
+ * takes from a folder of its own with `file:`.
+ */
 async function readWorkspaces(root, files, out) {
   const lists = [];
+  const ahead = new Set(files.includes('package.json') ? ['package.json'] : []);
   if (files.includes('package.json')) {
     const { workspaces } = (await readJson(root, 'package.json', [])) ?? {};
     lists.push([workspaces?.packages ?? workspaces].flat());
@@ -379,17 +385,55 @@ async function readWorkspaces(root, files, out) {
     const doc = await readText(root, 'pnpm-workspace.yaml').then(parse).catch((err) => void out.errors.push(`could not read pnpm-workspace.yaml: ${err.message}`));
     lists.push([doc?.packages].flat());
   }
-  if (!lists.flat().some((p) => typeof p === 'string')) return;
-  const { workspaceManifests } = await import('./workspaces.js');
-  // Each package manager reads one of the two, and nobody knows which one will be used.
-  for (const rel of new Set(lists.flatMap((patterns) => workspaceManifests(files, patterns)))) {
-    const doc = await readJson(root, rel, out.errors);
-    if (doc && typeof doc === 'object') readInstallScripts(doc, rel, out);
+  if (lists.flat().some((p) => typeof p === 'string')) {
+    const { onTheWay, workspaceManifests } = await import('./workspaces.js');
+    const all = [...files];
+    for (let closed = [...out.closed]; closed.length > 0; ) {
+      const next = new Set();
+      for (const dir of onTheWay(closed, lists.flat())) if (!/(?:^|\/)(?:node_modules|\.git)$/.test(dir)) all.push(...(await manifestsIn(root, dir, next, out.errors)));
+      closed = [...next];
+    }
+    // Each package manager reads one of the two, and nobody knows which one will be used.
+    for (const list of lists) for (const rel of workspaceManifests(all, list)) ahead.add(rel);
+  }
+  // It grows while it is read: such a package can take others from a folder.
+  const looked = new Set();
+  for (const rel of ahead) {
+    const doc = await readJson(root, rel, rel === 'package.json' ? [] : out.errors);
+    if (!doc || typeof doc !== 'object') continue;
+    if (rel !== 'package.json') readInstallScripts(doc, rel, out);
+    for (const name of localPackages(doc)) {
+      const place = path.posix.join(path.posix.dirname(rel), name);
+      if (looked.has(place)) continue;
+      if (looked.size >= MAX_LOCAL_PACKAGES) return void out.errors.push(`more than ${MAX_LOCAL_PACKAGES} packages from folders of the project; only part was checked`);
+      looked.add(place);
+      if (await isFileIn(root, path.posix.join(place, 'package.json'))) ahead.add(path.posix.join(place, 'package.json'));
+      else if (await isFileIn(root, place)) out.unread.push({ rel: place, why: 'a packed package that is installed with the project' });
+    }
   }
 }
 
+/** Every package.json in a folder that was not listed, or the one behind a link. `closed` gets the folders that are left out again. */
+async function manifestsIn(root, dir, closed, errors) {
+  const linked = (await lookInside(root, dir))?.target !== onDisk(root, dir);
+  const files = linked ? [`${dir}/package.json`] : await listFiles(root, Infinity, { errors, unread: [], closed }, dir);
+  return linked && !(await isFileIn(root, files[0])) ? [] : files.filter((rel) => rel.endsWith('/package.json'));
+}
+
+const isFileIn = async (root, rel) => !leaves(rel) && Boolean((await lookInside(root, rel))?.info.isFile());
+
+/** Folders and archives that a package.json takes packages from, wherever it says so. */
+function localPackages(doc) {
+  const named = JSON.stringify([doc.dependencies, doc.devDependencies, doc.optionalDependencies, doc.overrides, doc.resolutions, doc.pnpm?.overrides]);
+  return [...named.matchAll(/"(?:file:|(?=\.{1,2}\/))([^"]{1,1000})"/g)].map((m) => m[1].replace(/\\+/g, '/'));
+}
+
+/** What npm runs in every package that it installs, and what it and pnpm run only in the project itself. */
+const INSTALL_SCRIPTS = ['preinstall', 'install', 'postinstall', 'prepare'];
+const OWN_INSTALL_SCRIPTS = ['prepublish', 'preprepare', 'postprepare', 'pnpm:devPreinstall'];
+
 function readInstallScripts(doc, rel, out) {
-  for (const key of ['preinstall', 'install', 'postinstall', 'prepare']) {
+  for (const key of [...INSTALL_SCRIPTS, ...(rel === 'package.json' ? OWN_INSTALL_SCRIPTS : [])]) {
     if (typeof doc.scripts?.[key] === 'string') out.autoruns.push({ rel, when: 'when it is installed', command: doc.scripts[key] });
   }
 }

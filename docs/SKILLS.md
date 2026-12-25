@@ -73,7 +73,7 @@ The places come from the [Claude Code documentation](https://code.claude.com/doc
 |---|---|
 | **Instructions** | Skills, commands, agents, `.claude/rules`, output styles, `CLAUDE.md`, `AGENTS.md`, and files they pull in with `@path` |
 | **Settings** | Hooks, sign-in helpers, the status line, file suggestions, MCP and language servers, monitors, and VS Code tasks with the commands for each system. Hooks can also hold a prompt for a model or call a tool of an MCP server. The prompt is judged as an instruction, and both are listed. So are marketplaces that a project adds and plugins it turns on. That is no finding, because teams do it too |
-| **Install scripts** | With `check`, and with `install` for a GitHub repository: those of the project and of the folders that `workspaces` or `pnpm-workspace.yaml` names |
+| **Install scripts** | With `check`, and with `install` for a GitHub repository: those of the project, of the folders that `workspaces` or `pnpm-workspace.yaml` names, and of packages that these take from a folder in the project, as in `file:./tools/x`. A packed one (`file:x.tgz`) is listed as "Not read" |
 | **Plugins** | Everything a `plugin.json` or `marketplace.json` names, wherever it is in the plugin |
 | **Scripts** | What those start or tell the agent to run, and what the scripts load in turn |
 
@@ -307,7 +307,7 @@ It stops with a reason when that copy would not tell the truth:
 Limits:
 
 - **npm works out the packages a second time** when it installs. A version published in between is not checked.
-- **Code that is in the project itself**, such as a workspace's own install script, is not reviewed. Run `check` on a project you don't trust. It reads the install scripts of the project and its workspaces.
+- **Code that is in the project itself**, such as a workspace's own install script, is not reviewed. Run `check` on a project you don't trust. It reads the install scripts of the project, its workspaces and packages in its folders.
 - **`npx patient-zero` inside a project follows the project's `.npmrc`**, so its registry decides what runs under that name. Install patient-zero globally, or start it from another folder.
 - **Examples and templates in a workspace** may name packages that are not there. Only the folders npm installs for have to be complete.
 - **pnpm support is tested with a stand-in for pnpm**, not with pnpm itself. The rules for `yarn.lock`, `bun.lock` and `pnpm-lock.yaml` were tried on such files, not with yarn, bun and pnpm.
