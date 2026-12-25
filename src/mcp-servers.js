@@ -72,7 +72,8 @@ async function agentServers({ home, cwd }) {
 /** The servers a plugin brings along. */
 export async function pluginServers(plugin) {
   const { mcp } = await collect(plugin.path, { depth: 2 });
-  return mcp.map(({ server, rel }) => ({ ...server, name: String(server.name), file: path.join(plugin.path, rel), source: 'plugin', place: plugin.path, plugin: plugin.name, bases: [plugin.path] }));
+  // Agents in a .claude folder are for work on the plugin itself, and are not loaded with it.
+  return mcp.filter(({ rel }) => !/\.md$/i.test(rel)).map(({ server, rel }) => ({ ...server, name: String(server.name), file: path.join(plugin.path, rel), source: 'plugin', place: plugin.path, plugin: plugin.name, bases: [plugin.path] }));
 }
 
 /** What Claude Code calls a server. */

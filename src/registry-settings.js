@@ -47,22 +47,22 @@ async function firstOf(list, test) {
   return undefined;
 }
 
-/** The first value counts: the environment comes before the project, and that before other files. */
+/** The environment comes before the project, and that before other files. In each, the last value counts. */
 async function npmSettings(env, places, home) {
   const { projectFolders } = await import('./scanners/project-copy.js');
   const settings = new Map();
-  const add = (key, value) => value !== '' && !settings.has(key) && settings.set(key, value);
-  for (const [key, value] of Object.entries(env)) if (/^npm_config_/i.test(key)) add(key.slice(11).toLowerCase().replaceAll('_', '-'), String(value));
+  const add = (entries) => {
+    for (const [key, value] of new Map(entries)) if (value !== '' && !settings.has(key)) settings.set(key, value);
+  };
+  add(Object.entries(env).filter(([key]) => /^npm_config_/i.test(key)).map(([key, value]) => [key.slice(11).toLowerCase().replaceAll('_', '-'), String(value)]));
   const folders = [...new Set(places.flatMap(projectFolders))];
   const own = await realPath(path.join(home, '.npmrc'));
   const files = folders.map((dir) => path.join(dir, '.npmrc'));
   for (const key of ['userconfig', 'globalconfig']) if (settings.has(key)) files.push(...places.map((dir) => path.resolve(dir, settings.get(key))));
   for (const file of files) {
     if ((await realPath(file)) === own) continue;
-    for (const line of (await read(file)).split(/[\r\n]+/)) {
-      const [, , key, value] = /^\s*(["']?)((?:@[^:=\s]+:)?registry)\1\s*=(.*)$/.exec(line) ?? [];
-      if (key) add(key, value.trim().replace(/^(["'])(.*)\1$/, '$2'));
-    }
+    const lines = (await read(file)).split(/[\r\n]+/).map((line) => /^\s*(["']?)((?:@[^:=\s]+:)?registry)\1\s*=(.*)$/.exec(line));
+    add(lines.filter(Boolean).map(([, , key, value]) => [key, value.trim().replace(/^(["'])(.*)\1$/, '$2')]));
   }
   return { settings, folders };
 }

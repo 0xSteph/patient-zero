@@ -386,9 +386,11 @@ async function runCheck(source, opts) {
 async function checkStarted(trees, iocs, { online, servers = [], relative = false }) {
   const match = serverMatcher(iocs);
   const where = (tree, rel) => ({ path: relative ? rel : path.join(tree.root, rel), file: rel });
+  // A .npmrc in one of these folders can say where a package comes from.
+  const bases = (tree, rel) => [path.join(tree.root, path.dirname(rel)), tree.root];
   const launches = trees.flatMap((tree) => [
-    ...tree.mcp.map(({ rel, name, server }) => ({ ...where(tree, rel), what: `The MCP server "${clean(name)}"`, words: [server.command, ...server.args], server: { ...server, bases: [tree.root] } })),
-    ...tree.autoruns.map(({ rel, when, command }) => ({ ...where(tree, rel), what: `A command that runs ${when}`, line: command, server: { bases: [tree.root] } })),
+    ...tree.mcp.map(({ rel, name, server }) => ({ ...where(tree, rel), what: `The MCP server "${clean(name)}"`, words: [server.command, ...server.args], server: { ...server, bases: bases(tree, rel) } })),
+    ...tree.autoruns.map(({ rel, when, command }) => ({ ...where(tree, rel), what: `A command that runs ${when}`, line: command, server: { bases: bases(tree, rel) } })),
   ]);
   const known = new Set(launches.map((l) => l.path));
   for (const { config, server } of servers) if (!known.has(config)) launches.push({ path: config, file: config, what: `The MCP server "${clean(server.name)}"`, words: [server.command, ...server.args], server: { ...server, bases: [path.dirname(config)] } });

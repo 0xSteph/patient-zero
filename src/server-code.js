@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { readFile, stat } from 'node:fs/promises';
+import { homedir } from 'node:os';
 import path from 'node:path';
 import { DATA_NAME, givenToRun, scriptsOf, WORKSPACES } from './follow.js';
 import { parseJsonc } from './jsonc.js';
@@ -28,11 +29,11 @@ const FOLDER_OPTION = /^(?:--(?:prefix|cwd|directory|dir)|-C)$/;
 const INLINE_CODE = /\b(?:node|nodejs|bun|deno|python[\d.]{0,5}|py|perl|ruby|php)(?:\.exe)?(?: -[^ ]+)*? -{1,2}(?:e|c|p|pe|eval|print) /;
 
 /**
- * @param {{ command?: string, args: string[], headersHelper?: string, env?: Object, cwd?: string, bases: string[], source?: string }} s
+ * @param {{ command?: string, args: string[], headersHelper?: string, env?: Object, cwd?: string, bases: string[], source?: string, home?: string }} s
  *   `bases` are the folders its commands can be started from
  * @returns {Promise<Map<string, string>>} the hash of each part, by a name that a person can read
  */
-export async function localCode({ command, args, headersHelper, env, cwd, bases, source }) {
+export async function localCode({ command, args, headersHelper, env, cwd, bases, source, home = homedir() }) {
   const found = new Map();
   const seen = new Set();
   const add = async (file) => {
@@ -44,7 +45,13 @@ export async function localCode({ command, args, headersHelper, env, cwd, bases,
     const name = [short, `${clean(path.basename(path.dirname(file)), 60)}/${short}`, file].find((n) => !found.has(`the file ${n}`));
     found.set(`the file ${name}`, size > MAX_SCRIPT_BYTES ? `size ${size}` : createHash('sha256').update(await readFile(file)).digest('hex'));
   };
-  const expand = (w) => w.replace(/\$\{?(?:CLAUDE_PLUGIN_ROOT|CLAUDE_PROJECT_DIR)\}?/g, () => bases[0]).replace(/^["']|["']$/g, '');
+  const valueOf = { CLAUDE_PLUGIN_ROOT: bases[0], CLAUDE_PROJECT_DIR: bases[0], HOME: home, USERPROFILE: home };
+  /** With the folders that variables stand for. Any other variable counts when it is set or has a default. */
+  const expand = (w) =>
+    w
+      .replace(/^["']|["']$/g, '')
+      .replace(/^~(?=[\\/])/, () => home)
+      .replace(/\$(?:\{(\w+)(?::-([^{}]*))?\}|(\w+))/g, (all, name = '', other, plain = name) => (Object.hasOwn(valueOf, plain) ? valueOf[plain] : (name && (process.env[name] ?? other)) || all));
   const modules = typeof env?.PYTHONPATH === 'string' ? env.PYTHONPATH.split(path.delimiter).filter(Boolean).slice(0, MAX_FOLDERS).map(expand) : [];
 
   /** `line` is the same command as a shell reads it. */
