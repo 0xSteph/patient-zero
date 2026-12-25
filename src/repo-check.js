@@ -107,8 +107,8 @@ export async function checkTree(iocs, folder, { depth = 12, strict = false, inst
   for (const [rel, text] of commandList(parts)) {
     const told = texts.get(rel);
     const hasServers = parts.mcp.some((m) => m.rel === rel);
-    // In an agent file, the instructions matter as much as its servers. The keys are in its header.
-    if (told && hasServers && /\.md$/i.test(rel)) texts.set(rel, `${text}\n\n${told.replace(frontmatter(told), '')}`);
+    // In an agent file, the instructions matter as much as its servers.
+    if (told && hasServers && /\.md$/i.test(rel)) texts.set(rel, `${text}\n\n${await withoutServers(told)}`);
     else if (told === undefined || holdsKeys(rel) || hasServers) texts.set(rel, text);
   }
 
@@ -131,6 +131,18 @@ export async function checkTree(iocs, folder, { depth = 12, strict = false, inst
     submodules: submodules.map(({ rel }) => rel),
     unread: unread.map((u) => ({ ...u, path: at(u.rel) })),
   };
+}
+
+/** An agent file without the servers in its header, whose settings can hold the user's keys. Its description stays, as Claude always reads that. */
+async function withoutServers(text) {
+  const header = frontmatter(text);
+  const { parse, stringify } = await import('yaml');
+  try {
+    const { mcpServers, ...rest } = parse(header, { merge: true });
+    return text.replace(header, () => stringify(rest).trimEnd());
+  } catch {
+    return text.replace(header, '');
+  }
 }
 
 /**

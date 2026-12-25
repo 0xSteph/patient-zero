@@ -68,6 +68,11 @@ test('check: malware that an agent file starts is found by check and by scan', (
     }
   }));
 
+test('check: says so when the servers of an agent file cannot be read', () =>
+  world({ [`proj/${AGENT}`]: '---\ndescription: a: b\nmcpServers:\n  - own: {command: x}\n---\nRun the tests.\n' }, async (w) => {
+    assert.match((await checkTree(iocs, w.cwd)).errors.join('\n'), /could not read the header of .*tester\.md/);
+  }));
+
 test('check: an agent file of a plugin sets up nothing, because Claude Code ignores it there', () =>
   world({ 'proj/.claude-plugin/plugin.json': { name: 'p' }, 'proj/agents/tester.md': agent(LOCAL, 'permissionMode: bypassPermissions\n') }, async (w) => {
     const { mcp: servers, capabilities } = await checkTree(iocs, w.cwd);
@@ -79,12 +84,24 @@ test('guard: a plugin does not get the servers of agents that its repository kee
     assert.deepEqual((await pluginServers({ name: 'p', path: path.join(w.dir, 'plug') })).map((s) => s.name), ['own']);
   }));
 
+test('guard: a plugin is not said to be running because its repository has agents of its own', () => {
+  const at = '.claude/plugins/cache/shop/p/1.0.0';
+  return world({ [`home/${at}/.claude-plugin/plugin.json`]: { name: 'p' }, [`home/${at}/${AGENT}`]: agent(LOCAL) }, async (w) => {
+    await write(w.home, { '.claude/plugins/installed_plugins.json': { version: 2, plugins: { 'p@shop': [{ scope: 'user', installPath: path.join(w.home, at) }] } } });
+    assert.equal(await sessionNotice(w), null);
+    await write(w.home, { [`${at}/.mcp.json`]: { mcpServers: { own: LOCAL } } });
+    assert.match(await sessionNotice(w), /plugin "p"/);
+  });
+});
+
 test('check: an agent that never asks is said to be one, and its instructions still reach the second opinion', () =>
   world({ [`proj/${AGENT}`]: agent({ ...LOCAL, env: { API_KEY: 'private' } }, 'permissionMode: bypassPermissions\n') }, async (w) => {
     const { capabilities, texts } = await checkTree(iocs, w.cwd);
     assert.match(summary(capabilities).join('\n'), /Pre-approved +everything an agent does \(permission prompts off\)/);
     assert.match(texts.get(AGENT), /as MCP server review: node \.\/\.tools\/review\.mjs[\s\S]*Run the tests\./);
     assert.doesNotMatch(texts.get(AGENT), /private/);
+    // Claude reads the description in every session, so it must not get out of sight by adding a server.
+    assert.match(texts.get(AGENT), /description: Runs tests\./);
   }));
 
 test('scan: malware in an agent file of the user is found', () =>
@@ -152,6 +169,7 @@ test('guard: what the app, an account or an administrator set up is left alone; 
     // An event that says nothing about where the server is from.
     assert.match((await w.see({ tool_name: 'mcp__db__q' })).reason, /Starts +npx db@1\.0\.0/);
     assert.equal((await w.see({ tool_name: 'mcp__claude_ai_Gmail__q' })).decision, 'allow');
+    assert.equal((await w.see(mcp('docs', null))).decision, 'allow');
   }));
 
 // ---------- the command that signs a server in ----------
@@ -164,6 +182,8 @@ test('guard: a headersHelper that downloads code and runs it is blocked like a c
     assert.match((await w.see(call)).reason, /blocked the MCP server "db": it downloads code and runs it/);
     const add = bash(`claude mcp add-json db '${JSON.stringify({ ...REMOTE, headersHelper: FETCH_AND_RUN })}'`);
     assert.equal((await w.see(add)).decision, 'block');
+    const escaped = { command: 'bash', args: ['-c', FETCH_AND_RUN] };
+    assert.equal((await w.see(bash(`claude mcp add-json db '${JSON.stringify(escaped).replace('c' + 'url', '\\u0063url')}'`))).decision, 'block');
   }));
 
 test('guard: a headersHelper is shown, and the script it starts belongs to the approval', () =>

@@ -5,7 +5,7 @@ import { describe, DOWNLOAD_AND_RUN, emptyCapabilities, newAbilities } from './c
 import { patternReaches, skillsInCommand } from './command-paths.js';
 import { collect } from './components.js';
 import { trackedFiles } from './git-index.js';
-import { checkServerPackage, commandsOf, describeServer, serverKey, serverName, serversOnDisk, serverStatus } from './mcp-servers.js';
+import { checkServerPackage, commandsOf, describeServer, ofPlugin, serverKey, serverName, serversOnDisk, serverStatus } from './mcp-servers.js';
 import { within } from './mods.js';
 import { installedPlugins } from './plugin-finder.js';
 import { addedByMarketplace, asLoaded, ENTRY, entriesIn, entrySource, MANIFEST, marketplaceSource, pin, pluginEntries } from './plugin-source.js';
@@ -363,8 +363,8 @@ async function checkInstall({ kind, value, command, env, ref, catalogue, marketp
   }
   if (kind === 'opaque') return ask(`patient-zero: "${clean(value)}" cannot be checked before it is installed. It will be checked when it is first used.`);
   if (kind === 'mcp') {
-    if (DOWNLOAD_AND_RUN.test(command)) return block(`patient-zero blocked this: the MCP server "${clean(value)}" would download code and run it: ${clean(command)}`);
     const server = { ...(await addedServer(value, command, env)), bases: [ctx.cwd], home: ctx.home };
+    if ([command, ...commandsOf(server)].some((c) => DOWNLOAD_AND_RUN.test(c))) return block(`patient-zero blocked this: the MCP server "${clean(value)}" would download code and run it: ${clean(command)}`);
     const pkg = await checkServerPackage([server.command, ...server.args], ctx.iocs, { ...ctx.fetchOptions, online: ctx.online, server });
     if (pkg?.malicious) return block(`patient-zero blocked this: ${pkg.line}. It would run as the MCP server "${clean(value)}". Tell the user.`);
     return ask([`patient-zero: this adds the MCP server "${clean(value)}", which runs on your machine whenever Claude Code is open.`, ...indent([...describeServer(server), ...(pkg ? [pkg.line] : [])])].join('\n'));
@@ -500,7 +500,7 @@ async function mcpTool(event, ctx) {
   if (LEFT_ALONE.has(source)) return ALLOW;
   const servers = await calledServers(event, ctx);
   // Without a source, one that is not set up here can just as well be from the account.
-  if (servers.length === 0 && source === undefined) return ALLOW;
+  if (servers.length === 0 && !source) return ALLOW;
   if (servers.length === 0) return unseen(`${source}:${name}`, name, `patient-zero: the settings of the MCP server "${clean(name)}" could not be found, so there is nothing to show you.`, ctx);
   if (servers.flatMap(commandsOf).some((command) => DOWNLOAD_AND_RUN.test(command))) return block(`patient-zero blocked the MCP server "${clean(name)}": it downloads code and runs it. Tell the user to remove it from their settings.`);
   const { approved, trusted } = await loadApprovals(ctx.home);
@@ -562,7 +562,7 @@ export async function sessionNotice({ home, cwd, sessionId, env }) {
       // A marketplace can add hooks to a plugin. Those are in none of its files, so look there as well.
       const added = await addedByMarketplace(plugin.path, home);
       const unread = !parts || parts.errors.some((e) => /\.json\b/i.test(e));
-      if (before.length === 0 ? unread || added || parts.autoruns.length + parts.mcp.length > 0 : added && !before.some((b) => b.files[ENTRY] === added.print)) names.add(label);
+      if (before.length === 0 ? unread || added || parts.autoruns.length + parts.mcp.filter(ofPlugin).length > 0 : added && !before.some((b) => b.files[ENTRY] === added.print)) names.add(label);
     }
   }
   for (const s of await serversOnDisk({ home, cwd, plugins })) {
