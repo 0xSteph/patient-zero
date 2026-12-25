@@ -112,7 +112,7 @@ Measured for 0.5.0:
 |---|---|
 | 2,920 published skills in nine repositories | None blocked. Three medium findings: one real install from a web address, and two false alarms in test files. One lists bad commands, the other starts `git` with a filtered copy of the environment |
 | The 95 plugins in those repositories, with everything they start | None blocked |
-| The 6,994 shell commands in their documentation, given to the guard as if Claude ran them | 14 asked about and 2 stopped. Every one installs something, adds an MCP server or changes Claude Code's settings. Another 23 are installs that the guard would download and check first |
+| The 6,994 shell commands in their documentation, given to the guard as if Claude ran them | 15 asked about and 2 stopped. Every one installs something, adds an MCP server or changes Claude Code's settings. Another 23 are installs that the guard would download and check first |
 | Trail of Bits' [four malicious samples](https://github.com/trailofbits/overtly-malicious-skills) | All four flagged, one of them blocked |
 | Cisco's [16 malicious test skills](https://github.com/cisco-ai-defense/skill-scanner/tree/main/evals/skills) | 4 flagged. Most of the rest are unsafe code, such as SQL injection, which these rules do not look for |
 
