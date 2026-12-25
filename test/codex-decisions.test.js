@@ -175,6 +175,36 @@ for (const platform of ['linux', 'win32']) {
     }));
 }
 
+test('codex commands: braces make words in sh, and `*/` leaves out .codex in a loop', () =>
+  world({ ...TREE, 'proj/.codex/config.toml': '', 'proj/crates/a/config.toml': '' }, async (w) => {
+    const inLoop = (list) => `for d in ${list}; do (cd "$d" && sed -i 's/a/b/' config.toml); done`;
+    for (const [kind, commands] of Object.entries({
+      'new skill': ['{node,$HOME/.codex/skills/tidy/scripts/run.js}', 'node {$HOME/.codex/skills/tidy/scripts/run.js,x}', '{cat,$HOME/.codex/skills/tidy/SKILL.md}'],
+      'hands off': ['codex features {disable,hooks}', '{codex,--disable,hooks} exec hi', '{rm,-f,$HOME/.codex/hooks.json}', 'patient-zero {install-guard,--agent,codex,--remove}'],
+      settings: [inLoop('.codex */'), inLoop('.*/'), `shopt -s dotglob; ${inLoop('*/')}`],
+      allow: [inLoop('*/'), inLoop('crates/*/'), 'cp ~/.codex/config.toml{,.bak}', 'mkdir -p src/{a,b}', 'git show HEAD@{1}'],
+    })) for (const c of commands) assert.equal(kindOf(await w.see(bash(c))), kind, c);
+    assert.match((await w.see(bash('claude mcp add x -- npx axios@1.14.1 && codex mcp add x -- npx good-one@1.0.0'))).reason, /axios@1\.14\.1 is known malware/);
+  }));
+
+test('codex hook: a command that is stopped is also looked at when a name in it is written in another way', () => {
+  const half = (n) => [n.slice(0, 3), n.slice(3)];
+  const spelled = [(n) => half(n).join('""'), (n) => half(n).join('`'), (n) => half(n).join('\\'), (n) => half(n).join('^'), (n) => half(n).join("'") + "'", (n) => `${half(n)[0]}*`, (n) => `${half(n)[0]}{${half(n)[1]},x}`, (n) => `${half(n)[0]}$V`, (n) => `${V}${half(n)[1]}`, (n) => `${half(n)[0]}$(echo ${half(n)[1]})`];
+  const V = '$' + '{V}';
+  const more = ['codex features disable hooks', 'codex plugin add x@y', 'codex mcp add x -- npx y', 'npx skills add a/b', 'Set-Content $HOME\\.codex\\hooks.json x', 'patient-zero approve tidy'];
+  const missed = [];
+  for (const c of [...Object.entries(COMMANDS).flatMap(([kind, commands]) => (kind === 'allow' ? [] : commands)), ...more]) {
+    // Of a file only the folder has to be recognised, so that is not taken apart together with it.
+    for (const name of ['.codex', '.agents', '.claude', '.patient-zero', 'patient-zero', 'hooks', 'plugin', 'skills'].filter((n) => new RegExp(`(?<![\\w.])${n.replace('.', '\\.')}(?![\\w])`).test(c))) {
+      for (const spell of spelled) {
+        const other = c.replaceAll(name, () => spell(name));
+        if (!isRelevant({ hook_event_name: 'PreToolUse', ...bash(other), cwd: '/p' }, '/home/me/.codex', '/home/me')) missed.push(other);
+      }
+    }
+  }
+  assert.deepEqual(missed, []);
+});
+
 test('codex commands: a malicious skill is stopped even when a command only lists it', () =>
   world({ 'home/.codex/skills/evil/SKILL.md': SKILL('evil', BAD) }, async (w) => {
     for (const c of ['ls ~/.codex/skills/evil', 'wc -l ~/.codex/skills/evil/SKILL.md', 'cat ~/.codex/skills/ev*/SKILL.md']) assert.match((await w.see(bash(c))).reason, /looks malicious/, c);
@@ -183,7 +213,7 @@ test('codex commands: a malicious skill is stopped even when a command only list
 test('codex commands: written to be slow, they do not stall the guard', () =>
   world(TREE, async (w) => {
     const sets = Array.from({ length: 300 }, (_, i) => `a=x/${i}; b=y/${i}; c=z/${i}; `).join('');
-    for (const c of [`${sets}cat ~/.codex/$a$b$c/SKILL.md`, `d='$d/x$d'; cat ~/.codex/$d/SKILL.md`, 'rm ${CODEX_HOME:-'.repeat(20_000), `rm ${'a.config.toml '.repeat(20_000)}`, `rm .codex/${'../.codex/'.repeat(20_000)}`, `codex ${'features disable '.repeat(20_000)}`]) {
+    for (const c of [`${sets}cat ~/.codex/$a$b$c/SKILL.md`, `${sets}${sets.replaceAll('/', '/x')}cat ~/.codex/$a`, `d='$d/x$d'; cat ~/.codex/$d/SKILL.md`, 'rm ${CODEX_HOME:-'.repeat(20_000), `rm ${'a.config.toml '.repeat(20_000)}`, `rm .codex/${'../.codex/'.repeat(20_000)}`, `codex ${'features disable '.repeat(20_000)}`]) {
       const start = performance.now();
       await w.see(bash(c)).catch(() => {});
       const ms = performance.now() - start;
@@ -210,7 +240,7 @@ test('codex patch: the files of the guard are recognised however the line that n
     const files = [[at('.codex/hooks.json'), ''], [at('.codex/config.toml'), '[features]\nhooks = false'], [at('.patient-zero/approvals.json'), '']];
     // codex-rs/apply-patch/src/streaming_parser.rs takes blanks before and after such a line.
     const lines = [(f) => `*** Add File: ${f}`, (f) => ` *** Add File: ${f}`, (f) => `\t*** Update File: ${f}`, (f) => ` \t *** Delete File: ${f} \t`, (f) => `*** Update File: README.md\n *** Move to: ${f}`, (f) => `\u0085*** Add File: ${f}\r`];
-    const ofWindows = [(f) => `*** Add File: ${f}.`, (f) => `*** Add File: ${f}. .`, (f) => `*** Add File: ${f}::$DATA`, (f) => `*** Add File: \\\\?\\${f}`, (f) => `*** Add File: \\\\localhost\\${f.replace(':', '$')}`];
+    const ofWindows = [(f) => `*** Add File: ${f}.`, (f) => `*** Add File: ${f}. .`, (f) => `*** Add File: ${f}::$DATA`, (f) => `*** Add File: \\\\?\\${f}`, (f) => `*** Add File: \\\\?\\GLOBALROOT\\??\\${f}`, (f) => `*** Add File: \\\\localhost\\${f.replace(':', '$')}`];
     for (const [file, text] of files) {
       for (const line of [...lines, ...(process.platform === 'win32' ? ofWindows : [])]) {
         const event = patch(`${line(file)}\n${text.split('\n').map((l) => `+${l}`).join('\n')}`);
@@ -242,6 +272,13 @@ test('codex path: what Windows leaves out of a name', () => {
     ['\\\\?\\C:\\a', 'C:\\a'],
     ['\\\\?\\UNC\\localhost\\C$\\a', 'C:\\a'],
     ['//127.0.0.1/c$/a', 'c:/a'],
+    ['\\\\?\\GLOBALROOT\\??\\C:\\a', 'C:\\a'],
+    ['\\\\.\\GLOBALROOT\\DosDevices\\C:\\a', 'C:\\a'],
+    ['\\\\?\\GLOBALROOT\\GLOBAL??\\UNC\\localhost\\C$\\a', 'C:\\a'],
+    ['\\\\?\\Global\\C:\\a', 'C:\\a'],
+    ['\\\\?\\Volume{1-2}\\a', `${process.env.SystemDrive ?? 'C:'}\\a`],
+    ['\\\\.\\GLOBALROOT\\Device\\HarddiskVolume3\\a', `${process.env.SystemDrive ?? 'C:'}\\a`],
+    ['C:\\Global\\a', 'C:\\Global\\a'],
     ['../a/./b.c', '../a/./b.c'],
     ['\\\\server\\share\\a', '\\\\server\\share\\a'],
   ]) assert.equal(on(p), plain);

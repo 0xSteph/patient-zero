@@ -498,6 +498,15 @@ test('codex hook: ordinary events are skipped before anything heavy is loaded', 
   assert.equal(isRelevant(tool('Bash', { cmd: 'x' }, '/p')), true);
   assert.equal(isRelevant(tool('read_mcp_resource', { server: 'x' }, '/p')), true);
   assert.equal(isRelevant(bash('cat x', '/home/me/.codex/skills/x')), true);
+  const patched = (file) => isRelevant(tool('apply_patch', { command: `*** Begin Patch\n*** Update File: ${file}\n@@\n+(a[0]); skills('.codex/hooks.json');\n*** End Patch` }, '/p'));
+  assert.deepEqual(['src/a.js', '.codex/hooks.json'].map(patched), [false, true]);
+  // Where Codex keeps its own files nothing has to name them. Below `worktrees` are ordinary projects.
+  const at = (command, cwd, codexHome = '/home/me/.codex') => isRelevant(bash(command, cwd), codexHome, '/home/me');
+  for (const cwd of ['/home/me/.codex', '/home/me/.codex/log', '/p/.codex', '/home/me/.agents', '/p/.agents', '/home/me/.codex/worktrees']) assert.equal(at('cat *.md', cwd), true, cwd);
+  for (const cwd of ['/p', '/home/me', '/home/me/.codex/worktrees/a1/shop']) assert.equal(at('cat *.md', cwd), false, cwd);
+  assert.equal(at('cat ../../../s*/x/*.md', '/home/me/.codex/worktrees/a1/shop'), true);
+  for (const [command, cwd] of [['rm ~/cfg/cx/*.json', '/p'], ['rm ~/cfg/c*/x', '/p'], ['rm h*', '/home/me/cfg/cx/log'], ['rm ../../../h*', '/home/me/cfg/cx/worktrees/a1/shop']]) assert.equal(at(command, cwd, '/home/me/cfg/cx'), true, command);
+  for (const cwd of ['/p', '/home/me/cfg/cx/worktrees/a1/shop']) assert.equal(at('npm test', cwd, '/home/me/cfg/cx'), false, cwd);
 });
 
 // Started exactly as build_command does in codex-rs/hooks/src/engine/command_runner.rs.
