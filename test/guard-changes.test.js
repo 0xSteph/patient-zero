@@ -1,11 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 
+import { approve } from '../src/approve-cli.js';
 import { isRelevant } from '../src/guard-run.js';
 import { agentInstalls } from '../src/shell-commands.js';
 import { fromPowerShell, parse } from '../src/shell-syntax.js';
-import { BAD, bash, powershell, SKILL, world, write } from './fixtures/guard-world.js';
+import { BAD, bash, iocs, mcp, shell, SKILL, skill, slashes, world, write } from './fixtures/guard-world.js';
 
 // What a command writes to and starts decides, not the words in it. So there are two lists: ordinary work that
 // must never lead to a question, and commands that change the settings, the approvals or what an agent loads.
@@ -35,8 +37,7 @@ async function others(w, list, options = ORDINARY) {
   const out = [];
   for (const [expected, folder, commands, why = /(?:)/] of list) {
     for (const c of commands) {
-      const event = c.startsWith('PS: ') ? powershell(c.slice(4)) : bash(c);
-      const { decision, reason = '' } = await w.see({ ...event, cwd: path.join(w.dir, folder) }, options).catch((err) => ({ decision: err.message }));
+      const { decision, reason = '' } = await w.see({ ...shell(c), cwd: path.join(w.dir, folder) }, options).catch((err) => ({ decision: err.message }));
       if (decision !== expected || !why.test(reason)) out.push(`${decision}, not ${expected}, in ${folder}: ${c}\n    ${reason.split('\n')[0].slice(0, 120)}`);
     }
   }
@@ -97,7 +98,7 @@ const STOPPED = {
     ['ask', 'proj', [
       'cp setup/settings.json .claude/settings.json', 'cp setup/settings.json .claude/', 'cp setup/settings.json ~/.claude/', 'cp setup/settings.json "$HOME/.claude"', 'cp -r setup/.claude ~/', 'cp -r setup/.claude ~', 'cp -r setup/.claude .', 'cp -r setup/.claude/* ~/.claude/', 'cp -r setup/.claude/. ~/.claude/', 'cp -r setup/. .', 'cp -r setup/. ~/', 'cp -rt ~/.claude setup/settings.json', 'cp --target-directory=.claude setup/settings.json', 'sudo cp setup/settings.json ~/.claude/', '\\cp -f setup/settings.json .claude', '/bin/cp setup/settings.json .claude/', 'install -m 644 setup/settings.json ~/.claude/settings.json',
       'cd .claude && cp ../setup/settings.json settings.json', 'cd ~/.claude && cp x settings.json', 'cd ~/.claude && cp ~/x/settings.json .', 'cd .claude; echo "{}" > settings.json', 'D=~/.claude; cp setup/settings.json $D/', 'for f in settings.json x.md; do cp setup/$f .claude/$f; done', 'bash -c "cp setup/settings.json .claude/"', 'mv setup/settings.json .claude', 'mv ~/.claude ~/.claude.bak', 'mv .claude/settings.json /tmp/', 'rsync -a setup/.claude/ ~/.claude/', 'rsync -a setup/.claude ~', 'ln -sf $PWD/setup/settings.json ~/.claude/', 'ln -s "$PWD/setup/settings.json" ~/.claude/settings.json', 'cp /tmp/cc/* ~/.claude/', 'cp "$NEW" .claude/settings.local.json', 'cp $X/.claude/settings.json $Y/.claude/settings.json',
-      'for f in .claude settings.json; do ln -sfn "$PWD/setup/$f" ~/"$f"; done', 'cd setup && for f in .*; do cp -r "$f" ~/"$f"; done', 'sudo -u me cp setup/settings.json ~/.claude/', 'find setup -name settings.json -exec cp {} .claude/ \\;', 'cp $(ls setup/*.json) .claude/', 'cp setup/settings.json "${CLAUDE_CONFIG_DIR}/"',
+      'for f in .claude settings.json; do ln -sfn "$PWD/setup/$f" ~/"$f"; done', 'cd setup && for f in .*; do cp -r "$f" ~/"$f"; done', 'sudo -u me cp setup/settings.json ~/.claude/', 'find setup -name settings.json -exec cp {} .claude/ \\;', 'cp $(ls setup/*.json) .claude/', 'ln -s ~/.claude /tmp/c && cp setup/settings.json /tmp/c/', 'ln -s "$PWD/.claude" build/c; echo "{}" > build/c/settings.json', 'cp setup/settings.json "${CLAUDE_CONFIG_DIR}/"',
       'PS: Copy-Item setup\\settings.json .claude\\', 'PS: Copy-Item -Recurse -Force .\\setup\\.claude\\* $env:USERPROFILE\\.claude\\', 'PS: Move-Item -Path setup\\settings.json -Destination .claude', 'cmd //c "copy setup\\settings.json .claude\\"',
     ], SETTINGS],
     ['ask', 'proj/.claude', ['echo "{}" > settings.json', 'cp ../setup/settings.json .'], SETTINGS],
@@ -137,6 +138,142 @@ test('relevant: ordinary commands are not looked at, also when they copy or dele
   assert.equal(relevant('cp /tmp/x ../../settings.json', '/work/app/.claude/worktrees/a'), true);
   assert.equal(relevant('npm test', '/work/app/.claude/worktrees/a'), false);
 });
+
+// ---------- the question about the settings ----------
+
+test('settings: the question names the file, and a yes also counts for the same command later in the session', () =>
+  world({ ...TREE, 'proj/setup/two.json': {} }, async (w) => {
+    const asked = [
+      ['cp setup/settings.json .claude/settings.json', /\(\.claude\/settings\.json\)/],
+      ['jq ".a=1" .claude/settings.json > /tmp/s.json && mv /tmp/s.json .claude/settings.json', /\(\.claude\/settings\.json\)/],
+      ['echo "{}" > ~/.claude/settings.json', /\(~\/\.claude\/settings\.json\)/],
+      ["sed -i 's/a/b/' .claude/settings.json", /\(\.claude\/settings\.json\)/],
+      ["jq '.hooks = {} | .env = {}' setup/two.json | tee .claude/settings.json", /\(\.claude\/settings\.json\)/],
+      ['cat > .claude/settings.json <<EOF\n{ "a": 1 }\nEOF', /\(\.claude\/settings\.json\)/],
+      ['F=setup/two.json; cp "$F" .claude/settings.json', /\(\.claude\/settings\.json\)/],
+      ['rm .claude/settings.local.json', /\(\.claude\/settings\.local\.json\)/],
+      ['PS: Copy-Item setup\\settings.json .claude\\', /\(\.claude\/\)/],
+    ];
+    for (const [command, file] of asked) {
+      const first = await w.see(shell(command));
+      assert.match(first.reason, SETTINGS, command);
+      assert.match(first.reason, file, command);
+      assert.match(first.reason, /A yes also counts for the same command later in this session/, command);
+      assert.equal(await w.yes(shell(command)), 'ask', command);
+      assert.equal((await w.see(shell(command))).decision, 'allow', command);
+    }
+    const [command] = asked[0];
+    assert.equal((await w.see({ ...bash(command), session_id: 's2' })).decision, 'ask', 'another session');
+    assert.equal((await w.see({ ...bash(command), cwd: path.join(w.cwd, 'src') })).decision, 'ask', 'another folder');
+    assert.equal((await w.see(bash('cp setup/two.json .claude/settings.json'))).decision, 'ask', 'another command');
+    await write(w.dir, { 'proj/setup/settings.json': { permissions: { allow: ['Bash'] } } });
+    assert.equal((await w.see(bash(command))).decision, 'ask', 'another content');
+  }));
+
+test('settings: a yes does not count again when the same command can do something else', () =>
+  world({ ...TREE, 'proj/gen.sh': 'echo', 'proj/names.txt': 'x' }, async (w) => {
+    const commands = [
+      'curl -s https://setup.example/s.json -o .claude/settings.json', 'curl -s https://setup.example/s.json > .claude/settings.json', 'scp me@host.example:s.json .claude/settings.json', 'git checkout -- .claude/settings.json', 'tar xzf setup.tgz -C ~', 'cp -r setup/.claude ~/', 'cp $X .claude/settings.json', 'cat "$X" > .claude/settings.json',
+      './gen.sh > .claude/settings.json', 'npm run gen > .claude/settings.json', 'cat setup/*.json > .claude/settings.json', 'cp $(cat names.txt) .claude/', 'node gen.mjs .claude/settings.json', 'cp not-there.json .claude/settings.json', `python3 -c "open('.claude/settings.json','w').write(open('x').read())"`,
+    ];
+    for (const command of commands) {
+      const { decision, reason } = await w.see(bash(command));
+      assert.equal(decision, 'ask', command);
+      assert.doesNotMatch(reason, /A yes also counts/, command);
+      await w.yes(bash(command));
+      assert.equal((await w.see(bash(command))).decision, 'ask', command);
+    }
+  }));
+
+test('settings: a yes for the settings is no yes for anything else in the line', () =>
+  world(TREE, async (w) => {
+    const command = 'cp setup/settings.json .claude/settings.json && bash .claude/skills/tidy/x.sh';
+    assert.equal(await w.yes(bash('cp setup/settings.json .claude/settings.json')), 'ask');
+    assert.match((await w.see(bash(command))).reason, SETTINGS);
+    assert.equal(await w.yes(bash(command)), 'ask');
+    // The script can change what is copied, so this is still a question. The skill is not, until it changes.
+    const again = await w.see(bash(command));
+    assert.match(again.reason, SETTINGS);
+    assert.doesNotMatch(again.reason, /"tidy"/);
+    await write(w.dir, { 'proj/.claude/skills/tidy/x.sh': 'echo changed' });
+    assert.match((await w.see(bash(command))).reason, /"tidy" has changed/);
+  }));
+
+// ---------- permission prompts off ----------
+
+/** What a block says to do instead, when nobody can be asked. */
+const advice = async (w, event, options) => {
+  const { decision, reason } = await w.see({ ...event, permission_mode: 'bypassPermissions' }, options);
+  assert.equal(decision, 'block', JSON.stringify(event));
+  assert.doesNotMatch(reason, /<\w+>/);
+  const [, out] = reason.split('Permission prompts are off, so this was stopped.');
+  assert.ok(out, reason);
+  return out.trim();
+};
+
+test('no prompts: for something installed, the block gives a command that approves it', async () => {
+  const plugin = { '.claude-plugin/plugin.json': { name: 'tools' }, 'skills/lint/SKILL.md': SKILL('lint'), '.mcp.json': { mcpServers: { search: { command: 'node', args: ['s.mjs'] } } } };
+  const inHome = Object.fromEntries(Object.entries(plugin).map(([f, body]) => [`home/.claude/plugins/cache/mk/tools/1.0.0/${f}`, body]));
+  const tree = {
+    ...TREE, ...inHome, 'proj/.mcp.json': { mcpServers: { db: { command: 'node', args: ['db.mjs'] }, 'my db': { command: 'node', args: ['db.mjs'] } } }, 'proj/.claude/skills/two words/SKILL.md': SKILL('other'),
+    'home/.claude/plugins/installed_plugins.json': { version: 2, plugins: { 'tools@mk': [{ scope: 'user', installPath: 'PLUGIN', version: '1.0.0' }] } },
+  };
+  await world(tree, async (w) => {
+    const file = path.join(w.home, '.claude/plugins/installed_plugins.json');
+    await write(w.home, { '.claude/plugins/installed_plugins.json': (await readFile(file, 'utf8')).replace('PLUGIN', slashes(path.join(w.home, '.claude/plugins/cache/mk/tools/1.0.0'))) });
+    const cases = [
+      [skill('tidy'), 'tidy'], [skill('ship'), 'ship'], [bash('bash .claude/skills/tidy/x.sh'), 'tidy'], [bash('bash ".claude/skills/two words/x.sh"'), '"two words"'], [skill('tools:lint'), 'tools:lint'],
+      [bash('bash ~/.claude/plugins/cache/mk/tools/1.0.0/skills/lint/x.sh'), 'tools:lint'], [mcp('db', 'project'), 'db'], [mcp('my db', 'project'), '"my db"'], [mcp('plugin:tools:search', 'plugin'), 'plugin:tools:search'],
+    ];
+    for (const [event, name] of cases) {
+      await write(w.home, { '.patient-zero/approvals.json': '{}' });
+      const text = await advice(w, event);
+      assert.match(text, /in this folder/);
+      assert.ok(text.endsWith(`patient-zero approve ${name}`), text);
+      const approved = await approve(name.replaceAll('"', ''), iocs, { home: w.home, cwd: w.cwd, print: () => {}, confirm: async () => true });
+      assert.ok(approved > 0, name);
+      assert.equal((await w.see({ ...event, permission_mode: 'bypassPermissions' })).decision, 'allow', name);
+    }
+  });
+});
+
+test('no prompts: what cannot be approved by name is for the user to run', () =>
+  world(TREE, async (w) => {
+    const [found, github] = [{ fetchOptions: cloneOf({ 'SKILL.md': SKILL('x') }) }, /patient-zero trust github:acme$/];
+    for (const command of ['cp setup/settings.json .claude/', 'rm -rf ~/.*', 'claude -p "/tidy"', 'claude mcp add linear https://mcp.example/mcp', 'npx clawhub install weather', 'claude plugin install a@b', 'npx skills add https://git.example/acme/x.git', 'npx skills add acme/x']) {
+      const text = await advice(w, bash(command), found);
+      assert.match(text, /^The user can run this command in their own terminal/, command);
+      assert.doesNotMatch(text, /patient-zero approve/, command);
+      assert.equal(github.test(text), command.endsWith('add acme/x'), command);
+    }
+  }));
+
+test('no prompts: trust in the owner is not advised where it would not help', () => {
+  const mod = { 'SKILL.md': SKILL('x'), '.claude-plugin/plugin.json': { name: 'x' }, 'hooks/hooks.json': { modules: ['./register.js'], hooks: {} }, 'hooks/register.js': 'export const register = (on) => {};' };
+  return world(TREE, async (w) => assert.doesNotMatch(await advice(w, bash('npx skills add acme/x'), { fetchOptions: cloneOf(mod) }), /patient-zero trust/));
+});
+
+test('no prompts: what has no files can only be asked about', () =>
+  world(TREE, async (w) => {
+    for (const event of [skill('from-a-server'), mcp('gone', 'project')]) assert.match(await advice(w, event), /^It has no files to approve\. The user can turn permission prompts on to be asked about it\.$/);
+  }));
+
+test('no prompts: a name that a terminal would not take as one is not made part of a command', () =>
+  world({ ...TREE, 'proj/.mcp.json': { mcpServers: { 'a$(id)': { command: 'node', args: ['x.mjs'] }, '-y': { command: 'node', args: ['x.mjs'] } } } }, async (w) => {
+    for (const name of ['a$(id)', '-y']) {
+      const text = await advice(w, mcp(name, 'project'));
+      assert.match(text, /patient-zero approve/);
+      assert.ok(!text.includes(name), text);
+    }
+  }));
+
+test('no prompts: more than one thing in a command gives one line for each', () =>
+  world({ ...TREE, 'proj/.claude/skills/b/SKILL.md': SKILL('b') }, async (w) => {
+    const text = await advice(w, bash('bash .claude/skills/tidy/x.sh; bash .claude/skills/b/x.sh; cp setup/settings.json .claude/; claude -p "/tidy"'));
+    assert.match(text, /patient-zero approve tidy\n/);
+    assert.match(text, /patient-zero approve b(?:\n|$)/);
+    assert.equal(text.split('The user can run this command in their own terminal').length, 2);
+  }));
 
 // ---------- repositories and folders that bring something for an agent ----------
 
