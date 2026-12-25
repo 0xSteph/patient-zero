@@ -8,7 +8,7 @@ A release that breaks a command is worse for a security tool than a late one. Ve
 2. **Set the version** in `package.json`, `package-lock.json` and the GitHub Action example in `README.md`. A test fails when they differ.
 3. **Every check on the pull request is green** on Windows, macOS and Linux. That includes `package`, which installs the packed tool and runs its commands.
 4. **Try the package on your own machine:** `node scripts/try-package.mjs`.
-5. **No new false alarms.** Run `check` on a few large collections of real skills. Nothing may be blocked, and every finding should have an explanation.
+5. **No new false alarms.** Run `node scripts/measure.mjs` on a few large collections of real skills. Nothing may be blocked, and every finding should have an explanation. Bring the numbers in [SKILLS.md](SKILLS.md#how-well-the-rules-do) up to date.
 6. **The documents are true.** Try each new sentence that promises something. If it is not true in every case, write down when it is not.
 7. **Someone else has attacked the change.** A person or an agent that did not write it, one area at a time, before the merge and not after it.
 8. **Nothing personal is in the package:** look at the list of files that `npm pack --dry-run` prints.

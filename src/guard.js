@@ -30,7 +30,7 @@ import { clean } from './text.js';
  *   - allow: approved and unchanged, trusted, or nothing to do with agent add-ons
  */
 
-const BLOCKING = new Set(['critical', 'high']);
+export const BLOCKING = new Set(['critical', 'high']);
 const SHELL_TOOLS = new Set(['Bash', 'PowerShell', 'Monitor']);
 const ON_DISK_SERVERS = new Set(['plugin', 'project', 'user', 'local']);
 /** A request that starts later than this before the deadline could get its answer after it. */

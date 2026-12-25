@@ -116,7 +116,7 @@ Measured for 0.5.0:
 | Trail of Bits' [four malicious samples](https://github.com/trailofbits/overtly-malicious-skills) | All four flagged, one of them blocked |
 | Cisco's [16 malicious test skills](https://github.com/cisco-ai-defense/skill-scanner/tree/main/evals/skills) | 4 flagged. Most of the rest are unsafe code, such as SQL injection, which these rules do not look for |
 
-The skills, plugins and commands were measured on 25 December 2026, without the internet, so packages were not looked up.
+The skills, plugins and commands were measured on 25 December 2026 with [`scripts/measure.mjs`](../scripts/measure.mjs), which you can run on any folder. It downloads nothing, so packages were not looked up.
 
 The Trail of Bits samples were read while the rules were written, so that row shows the rules work, not that they catch attacks nobody has seen. Expect new malware to get past them. That is why the guard asks about everything new, whatever the rules say.
 
