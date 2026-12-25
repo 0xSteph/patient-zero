@@ -69,12 +69,14 @@ export async function judgeRunning(iocs, plugin, { home }) {
 /**
  * The files of an installed plugin and what its marketplace adds, without looking up packages.
  * @returns {Promise<Object>} what checkTree returns for the installed files, with the verdict about all of it.
- *   `added` is what addedByMarketplace found
+ *   `added` is what addedByMarketplace found, and `itself` what the plugin starts without that
  */
 export async function loadedPlugin(iocs, plugin, home) {
   const tree = await checkTree(iocs, plugin.path);
   const added = await addedByMarketplace(plugin, home);
-  if (!added) return { ...tree, added };
+  // What is in the plugin's own files, to compare it with an approval later.
+  const itself = { autoruns: tree.autoruns, mcp: tree.mcp };
+  if (!added) return { ...tree, added, itself };
   let loaded = { dir: tree.root, cleanup: async () => {} };
   try {
     for (const hit of added.hits) loaded = await asLoaded({ ...loaded, revision: null }, { ...hit, root: loaded.dir });
@@ -89,10 +91,11 @@ export async function loadedPlugin(iocs, plugin, home) {
       errors: [...new Set([...tree.errors, ...errors])],
       unread: unread.map((u) => ({ ...u, path: here(u.path) })),
       added,
+      itself,
     };
   } catch (err) {
     // Said about this one, so that a plugin too large to copy does not end the check of all the others.
-    return { ...tree, errors: [...tree.errors, `could not check what the marketplace adds to it: ${err.message}`], added };
+    return { ...tree, errors: [...tree.errors, `could not check what the marketplace adds to it: ${err.message}`], added, itself };
   } finally {
     await loaded.cleanup();
   }

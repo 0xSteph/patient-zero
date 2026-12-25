@@ -32,6 +32,28 @@ export function parseSource(source) {
 }
 
 /**
+ * What a person means by a source they typed. A folder here can be written like a GitHub repository, and checking
+ * the wrong one would call it safe.
+ * @returns {Promise<{ type: string, url?: string, ref?: string, path?: string }>}
+ */
+export async function typedSource(source, { cwd = process.cwd() } = {}) {
+  // An empty name, from a variable that was not set, would be this folder.
+  const isFolder = Boolean(source) && (await stat(path.resolve(cwd, source)).then((s) => s.isDirectory(), () => false));
+  let parsed;
+  try {
+    parsed = parseSource(source);
+  } catch (err) {
+    if (isFolder) return { type: 'local', path: source };
+    throw new Error(`${err.message}. Write it as owner/repo, as an address that starts with https://, or as a folder: ./folder`);
+  }
+  if (isFolder && parsed.type === 'git' && !/^(?:github:|git@|\w+:\/\/)/.test(source)) throw new Error(`"${source}" is a folder here and could also be a GitHub repository. Say which: ./${source} or github:${source}`);
+  return parsed;
+}
+
+/** The address of a source that is not on this machine, for a report: without a login that is written into it. */
+export const shownAddress = ({ url }) => url?.replace(/^(\w+:\/\/)[^/@]*@/, '$1').replace(/^(https:\/\/github\.com\/.+)\.git$/, '$1');
+
+/**
  * Download a skill source into a temporary folder without running anything from it.
  * @param {string|{ type: string, url?: string, ref?: string, sha?: string, path?: string }} source as text, or
  *   already parsed. `inside` is the folder a local one belongs to. `sha` is an exact commit and goes before `ref`; `path` is a folder in the repository.

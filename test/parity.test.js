@@ -65,7 +65,7 @@ const installFrom = (w) => runInterceptor({ pkgs: ['github:o/r'], iocs, cwd: w.c
 /** Each returns null when it refuses, and otherwise what it said. */
 const ENTRANCES = {
   // The same marketplace looks the same to it, wherever it is.
-  check: async (w) => (w.again ? null : exits(await cli(w, 'check', w.source))),
+  check: async (w) => (w.checked ? null : exits(await cli(w, 'check', w.source))),
   scan: async (w) => exits(await cli(w, 'scan', '--dir', w.cwd)),
   'patient-zero install': async (w) => ((await installFrom(w)).passedThrough ? 'npm was started' : null),
   'the guard at the install': async (w) => refusal(await w.see(bash(w.install))),
@@ -112,7 +112,7 @@ function withPlugin(market, { files = {}, entry = {}, tool = false }, fn) {
       '.claude/plugins/installed_plugins.json': { version: 2, plugins: { 'p@mk': [{ scope: 'user', installPath: path.join(w.home, place), version: '1.0.0', entryDeclarations: { relativeSource: './plugins/p' } }] } },
     });
     const uses = [skill('p:s'), ...(tool ? [mcp('plugin:p:helper', 'plugin')] : [])];
-    return fn(Object.assign(w, { plugin: true, called: 'p', source: path.join(w.dir, 'mk'), install: 'claude plugin install p@mk', uses, again: market !== 'from GitHub' }));
+    return fn(Object.assign(w, { plugin: true, called: 'p', source: path.join(w.dir, 'mk'), install: 'claude plugin install p@mk', uses, checked: market !== 'from GitHub' }));
   });
 }
 
@@ -134,7 +134,7 @@ async function letThrough(w) {
 }
 
 async function refusedNowhere(w) {
-  for (const args of [...(w.again ? [] : [['check', w.source]]), ['scan', '--dir', w.cwd]]) {
+  for (const args of [...(w.checked ? [] : [['check', w.source]]), ['scan', '--dir', w.cwd]]) {
     const { code, out } = await cli(w, ...args);
     assert.equal(code, 0, out);
   }
@@ -144,7 +144,7 @@ async function refusedNowhere(w) {
     assert.equal(decision, 'ask', reason);
   }
   assert.deepEqual((await lookUp(w.called, iocs, w)).map((e) => e.blocked), [null]);
-  assert.deepEqual(await approveExisting(iocs, w), { passed: ['p'], review: [], failed: [] });
+  assert.deepEqual(await approveExisting(iocs, w), { passed: ['p'], waiting: [], revoked: [], review: [], failed: [] });
   // One yes covers the plugin, its skills and its servers.
   for (const event of w.uses) assert.equal((await w.see(event)).decision, 'allow');
   assert.equal(await sessionNotice({ ...w, iocs }), null);

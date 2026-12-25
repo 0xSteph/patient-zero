@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { lstat, readdir, readFile, realpath, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
+import { claudeDir, otherClaudeDir } from '../claude-dir.js';
 import { namesRun, plainPaths, wordsIn } from '../follow.js';
 import { follow, holdsSecrets, isLink, leftOut, markLink, onDisk, relativeTo, within } from '../paths.js';
 import { archiveOrProgram, describeMatch, RULES, TEXT_NAME } from '../skill-rules.js';
@@ -111,7 +112,8 @@ export async function scanOne(iocs, dir, { strict } = {}) {
  */
 async function userSkillRoots(home) {
   // The marketplaces folder is a catalogue of plugins that are available, not installed.
-  const roots = (await listDirs(path.join(home, '.claude/plugins'))).filter((d) => d !== 'marketplaces').map((d) => path.join(home, '.claude/plugins', d));
+  const roots = otherClaudeDir(home) ? [path.join(claudeDir(home), 'skills')] : [];
+  for (const plugins of new Set([path.join(home, '.claude'), claudeDir(home)].map((dir) => path.join(dir, 'plugins')))) roots.push(...(await listDirs(plugins)).filter((d) => d !== 'marketplaces').map((d) => path.join(plugins, d)));
   for (const entry of await listDirs(home)) {
     if (!entry.startsWith('.') || entry === '.git') continue;
     roots.push(path.join(home, entry, 'skills'));

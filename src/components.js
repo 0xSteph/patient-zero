@@ -46,8 +46,10 @@ const NAMES_KEY = /^[ \t]*(?:[?{][ \t]*)?["']?(?:hooks|allowed-tools|mcpServers|
 
 /**
  * @param {string} folder
- * @param {{ depth?: number, installScripts?: boolean, only?: string[] }} [options] `installScripts` includes the
- *   package.json scripts npm runs on install, those of workspaces too. `only` reads these files instead of looking for them.
+ * @param {{ depth?: number, installScripts?: boolean, only?: string[], settings?: string[], agents?: string[] }} [options]
+ *   `installScripts` includes the package.json scripts npm runs on install, those of workspaces too. `only` reads these
+ *   files instead of looking for them. `settings` and `agents` are files with settings of Claude Code and with agents,
+ *   in a folder that is not called ".claude".
  * @returns {Promise<{
  *   autoruns: Array<{ rel: string, when: string, command: string, prompt?: string }>,
  *   settings: Array<{ rel: string, rule: string, evidence: string, severity?: string }>,
@@ -64,14 +66,14 @@ const NAMES_KEY = /^[ \t]*(?:[?{][ \t]*)?["']?(?:hooks|allowed-tools|mcpServers|
  *   turn on, `unread` what is named here but could not be opened.
  *   `listed` has every file in the folders of `walked`, and `closed` the links and folders in them that were left alone.
  */
-export async function collect(folder, { depth = 8, installScripts = false, only } = {}) {
-  const out = nothingYet();
+export async function collect(folder, { depth = 8, installScripts = false, only, settings = [], agents = [] } = {}) {
+  const out = { ...nothingYet(), agents };
   const root = await realpath(folder).catch(() => folder);
   const files = only ?? (await listFiles(root, depth, out));
   out.listed = files;
   const jobs = new Map();
   for (const rel of files) {
-    if (SETTINGS.test(rel)) jobs.set(rel, readSettings);
+    if (SETTINGS.test(rel) || settings.includes(rel)) jobs.set(rel, readSettings);
     else if (HOOK_FILES.test(rel)) jobs.set(rel, readHooksFile);
     else if (MANIFEST.test(rel)) jobs.set(rel, readManifest);
     else if (MARKETPLACE.test(rel)) jobs.set(rel, readMarketplace);
@@ -429,7 +431,7 @@ async function readBody(text, rel, out, label = rel) {
   if (!doc || typeof doc !== 'object') return;
   readHooks(doc, rel, out);
   out.preapproved.push(...allowedRules(doc['allowed-tools']));
-  if (!AGENTS.test(rel)) return;
+  if (!AGENTS.test(rel) && !out.agents?.includes(rel)) return;
   if (doc.permissionMode === 'bypassPermissions') out.preapproved.push('everything an agent does (permission prompts off)');
   // In this list, a name alone stands for a server that is set up elsewhere.
   for (const servers of [doc.mcpServers].flat()) if (servers && typeof servers === 'object') await addServers({ mcpServers: servers }, rel, out);

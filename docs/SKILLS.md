@@ -165,8 +165,8 @@ What patient-zero does about it:
 - **`check` and `scan` list every mod** under "Changes Claude Code itself", wherever it is declared. The module, everything it imports and the other code in its plugin are read with the rules above.
 - **A mod alone is a warning, not a finding.** It does not make `check` exit with 1. Most mods are harmless, and a build that always fails for people who write them would only teach them to ignore it.
 - **The guard asks separately**, before an install, a copy into a skills folder, or first use. It never approves a mod by itself: not on the first run, and not because you trust the publisher. You gave that trust to things the guard keeps watching, and a mod can stop it from watching.
-- **An approval covers all of its code.** If any file changes, you are asked again.
-- **At the start of a session** you are told about mods you have not approved. By then they are running.
+- **An approval covers every file that was there.** If one changes, you are asked again, whatever its name: a mod can run a `.log` file as code. A new file counts too, except a log, database, table or JSON file that none of its code names. Those are taken for something the mod writes itself.
+- **At the start of a session** you are told about mods you have not approved, or that changed since. By then they are running.
 
 ### What a malicious mod can still do
 
@@ -200,9 +200,13 @@ There is no such switch in your own settings. `disableAllHooks` stops mods, but 
 | `UserPromptExpansion` | Skills and commands you type yourself |
 | `PreSkillShellCommand` | Commands inside a skill that run while it loads |
 | `PostToolUse`, `PostToolUseFailure` | Record what you said yes to, also when it then failed. After a call to an MCP server, its package is looked up again, at most once a day. Nothing waits for that |
-| `SessionStart` | Lists plugins, mods and MCP servers you have not approved, and known malware that is set up to start, approved or not |
+| `SessionStart` | Lists plugins, mods and MCP servers you have not approved, plugins that changed since, and known malware that is set up to start, approved or not |
 
 After you update patient-zero, run `install-guard` again. That adds events a newer version needs.
+
+**What you already have** is checked when you run `install-guard` for the first time, and approved if it passes, so that the first day is not all questions. The command lists what it approved, and what it left for you. Mods are always left for you. On later runs it lists what arrived since and asks once about all of it. Without a terminal it approves nothing then.
+
+**If you use `CLAUDE_CONFIG_DIR`**, for example for a second account, run `install-guard` in a terminal where it is set. The guard is then added to the settings in that folder, and looks there for your skills, plugins and MCP servers. Run it once for each folder you use, `~/.claude` included, and run `approve` in a terminal with the same setting. The folder must be a full path. It is written into the hook's own command, because the guard does not follow the variable itself: a project may be able to change it. With `--project` or `--managed`, one hook serves every account. It looks in the folder that was set when you ran the command, and tells you at the start of a session that uses another one. A scan reads the folder as well as `~/.claude`, when the variable is set where you start it.
 
 Install commands it reads: `skills`, `openskills`, `add-skill`, `gh skill`, `clawhub`, `claude plugin`, `claude mcp add` and `git clone` into a skills folder, also inside quotes that another shell will run, such as `bash -c "..."`. Copying, moving or linking a folder into a skills folder is checked for mods.
 
@@ -210,7 +214,9 @@ Install commands it reads: `skills`, `openskills`, `add-skill`, `gh skill`, `cla
 
 **A plugin's hooks and MCP servers run without asking the guard.** So when one of its skills is used, or a server of it is new, the guard also checks what the plugin starts, with what its marketplace adds. When the marketplace is a folder on your machine, Claude Code runs the plugin from there, and that is where the guard looks.
 
-**Commands that use a skill's files are read the way a shell reads them.** The guard follows `cd`, `$HOME`, `$PWD` and `$env:USERPROFILE`, paths such as `/c/Users/...` in Git Bash, variables set in the same command, text handed to another shell (`bash -c`, `cmd /c`, `eval`, a pipe, `<<EOF`), and `find`, `xargs` and loops over skills. There are other ways to write a command, and some will be missed. What the command does decides what happens:
+**Trust in a publisher does not cover everybody in its marketplace.** Many marketplaces, Anthropic's included, also list plugins that other people keep in their own repositories. An installed plugin counts as the publisher's when its files are in the marketplace itself or in a repository of a trusted account. You are asked about any other. There is one exception: a plugin that Anthropic's marketplace lists at an exact commit, which cannot change unnoticed.
+
+**Commands that use a skill's files are read the way a shell reads them.** The guard follows `cd`, `$HOME`, `$PWD` and `$env:USERPROFILE`, the `$CLAUDE_CONFIG_DIR` that was set for `install-guard`, paths such as `/c/Users/...` in Git Bash, variables set in the same command, text handed to another shell (`bash -c`, `cmd /c`, `eval`, a pipe, `<<EOF`), and `find`, `xargs` and loops over skills. There are other ways to write a command, and some will be missed. What the command does decides what happens:
 
 | The command | What the guard does |
 |---|---|
@@ -221,9 +227,13 @@ Install commands it reads: `skills`, `openskills`, `add-skill`, `gh skill`, `cla
 
 The text of a commit message, a pull request or a document is not taken for a command. A skill with more than 2,000 files is not read in full before a command that only looks. Then `SKILL.md` is read and the files that the command names, up to 100 for a pattern. The same goes when a command names more than 8 skills without running them. A command that names an extreme number of places, or is extremely long, is stopped.
 
+**A slow network does not hold up what you already approved.** The guard uses the threat list it has, and fetches a newer one at most once an hour, after a tool has run. Only when it has no downloaded list yet, it waits up to 1.5 seconds for one. The list that came with this version is always used as well.
+
 It stops the action if it fails, times out or is missing. It ignores `NODE_OPTIONS`, and the variables that name its rules and its cache folder, because a project's settings can set those. On Linux, a project that sets `LD_PRELOAD` might still get its own code into it. `check` reports that setting.
 
-**Approvals** live in `~/.patient-zero/approvals.json`. Each is tied to a location and to the hash of every file, never to a name. New logs, tables and JSON files don't count as a change, because skills write those themselves. Neither does any change to a log, database or temporary file. A table that came with the skill does count, since a skill can keep its instructions there. The rules do not look inside tables, and the question names them. The files git keeps in a skill's own `.git` folder don't count either. Python cache files are ignored only when they match the source on this machine. Approving an install also covers the first use of exactly those files for a day. When one command would run more than 8 skills that you have not approved, 8 are described, and a yes covers only those.
+**Approvals** live in `~/.patient-zero/approvals.json`. Each is tied to a location and to the hash of every file, never to a name. New logs, tables and JSON files don't count as a change, because skills write those themselves. One that starts something does count, such as a hooks file that `plugin.json` names. Neither does any change to a log, database or temporary file, except in something with a [mod](#mods). A table that came with the skill does count, since a skill can keep its instructions there. The rules do not look inside tables, and the question names them. The files git keeps in a skill's own `.git` folder don't count either. Python cache files are ignored only when they match the source on this machine. Approving an install also covers the first use of exactly those files for a day. When one command would run more than 8 skills that you have not approved, 8 are described, and a yes covers only those.
+
+**The same skill in another place** is not asked about again while every file is the same. That goes for a new version of a plugin, which gets a folder of its own, and for a git worktree of a project whose main checkout has the approval, with the MCP servers in its `.mcp.json`. When a file differs, the question shows what changed. Taking back the approval of a plugin covers all its versions.
 
 **A skill or command can start scripts outside its own folder**, in its project or plugin. Those are judged too, and the approval covers them. Files pulled in with `@path` are judged each time, but they are not part of the approval: they are often what you are working on, and a question after every edit would teach you to say yes.
 
@@ -236,6 +246,8 @@ Some skills have no files on your machine, such as those served by an MCP server
 ```
 
 Without that, a skill in such a folder counts as one whose files can't be found. If it has the name of a skill that is built into Claude Code, such as `verify`, it is taken for that one and let through.
+
+The name in a skill's header counts, in any spelling YAML allows. When a header cannot be read, and somebody uses the name of a built-in skill, you are asked, because that skill may have taken the name.
 
 In the subfolders of a project it looks 12 levels deep and into 5,000 folders at most, and not inside `node_modules` or a Python virtual environment. Skills that git tracks are found anywhere, unless they are in a submodule. When a name is also that of a built-in skill, nothing was found, and neither all folders nor git's list of files could be searched, you are asked. A skill with such a name that git does not track, and that lies beyond these limits, is missed without a question.
 
@@ -253,7 +265,7 @@ A package can turn out to be malware after you approved it. Before every call, a
 
 The guard also asks before a command changes Claude Code's own settings files.
 
-`revoke` also forgets everything you allowed in the last day, so nothing brings the approval back. An MCP server whose settings can't be found is remembered like a skill without files.
+`revoke` also forgets everything you allowed in the last day, and running `install-guard` again leaves out what you took back. Only a new yes from you brings the approval back. An MCP server whose settings can't be found is remembered like a skill without files.
 
 Claude cannot approve anything itself: `patient-zero approve`, `trust` and `install-guard --remove` need a terminal. Two things keep Claude away from the approvals. The guard stops commands that run these, or that change files in `~/.patient-zero`, also when the path is a pattern such as `~/.patient*`. And `install-guard` adds the rule `Edit(~/.patient-zero/**)` to `permissions.deny` in your settings, which Claude Code applies to its own tools for writing files. If you remove that rule, those tools can change the approvals, because the guard only looks at commands. Neither can stop a script that Claude writes and runs from changing that file.
 

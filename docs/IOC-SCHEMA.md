@@ -144,6 +144,8 @@ At least one of `path_patterns` or `project_files` is needed. `~` is expanded to
 
 ### `type: "network"`
 
+**Not used yet.** No scanner reads this type, so the aggregator refuses entries of it: listing an address that nobody looks for would tell people they are safe. The shape below is reserved.
+
 ```jsonc
 {
   /* ...common fields... */

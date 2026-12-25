@@ -2,6 +2,8 @@ import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { keyFor } from './approvals.js';
+import { inMainCheckout } from './approved-elsewhere.js';
+import { claudeDir, claudeJson, otherClaudeDir } from './claude-dir.js';
 import { collect, markdownBelow, partsOfEntry } from './components.js';
 import { parseJsonc } from './jsonc.js';
 import { launchedPackages, packagesOf } from './launchers.js';
@@ -36,9 +38,10 @@ export async function serversOnDisk({ home, cwd, plugins, agents = true }) {
   const add = (doc, file, source, place, start) => {
     for (const s of extractMcpServers(doc)) out.push({ ...s, name: String(s.name), file, source, place, bases: [start, cwd], home });
   };
-  const personal = path.join(home, '.claude.json');
+  const personal = claudeJson(home);
   const { mcpServers, projects } = (await read(personal)) ?? {};
-  add({ mcpServers }, personal, 'user', '', home);
+  // Two accounts can each have a server with this name.
+  add({ mcpServers }, personal, 'user', otherClaudeDir(home) ?? '', home);
   // Claude may have moved into a subfolder since the session started.
   const here = await realPath(cwd);
   for (const [dir, project] of Object.entries(projects ?? {})) {
@@ -58,12 +61,13 @@ export async function serversOnDisk({ home, cwd, plugins, agents = true }) {
 
 /** The servers that agents of the user and of the project bring along, in the header of their own file. */
 async function agentServers({ home, cwd }) {
-  const folders = [home, ...(await foldersBeside({ home, cwd }))];
+  const own = otherClaudeDir(home) && (await realPath(claudeDir(home)));
+  const folders = [...(own ? [] : [home]), ...(await foldersBeside({ home, cwd }))];
   for (let dir = cwd, last; dir !== last; last = dir, dir = path.dirname(dir)) folders.push(dir);
   const out = [];
-  for (const root of new Set(await Promise.all(folders.map(realPath)))) {
-    const { files } = await markdownBelow(root, ['.claude/agents']);
-    const { mcp } = files.length > 0 ? await collect(root, { only: files }) : { mcp: [] };
+  for (const root of new Set([...(own ? [own] : []), ...(await Promise.all(folders.map(realPath)))])) {
+    const { files } = await markdownBelow(root, [root === own ? 'agents' : '.claude/agents']);
+    const { mcp } = files.length > 0 ? await collect(root, { only: files, agents: files }) : { mcp: [] };
     // Two agents can each have a server with the same name, so it belongs to the file.
     for (const { server, rel } of mcp) out.push({ ...server, name: String(server.name), file: path.join(root, rel), source: 'agent', place: path.join(root, rel), bases: [root, cwd], home });
   }
@@ -104,6 +108,10 @@ export async function serverStatus(s, approved) {
     // Each version of a plugin has its own folder. A server that stayed the same is not a new one.
     const earlier = earlierKeys(s, approved).map((k) => approved[k]);
     before = earlier.find((v) => changedParts(v.files, parts)?.length === 0) ?? before ?? earlier.at(-1);
+  } else if (!before && s.source === 'project') {
+    // A worktree has a copy of the project's settings.
+    const place = await inMainCheckout(s.place);
+    before = place ? approved[serverKey({ ...s, place })] : undefined;
   }
   return { parts, before, changed: before ? changedParts(before.files, parts) : [] };
 }

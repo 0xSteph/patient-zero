@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { readFile, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
+import { claudeDir } from './claude-dir.js';
 import { DATA_NAME, givenToRun, scriptsOf, WORKSPACES } from './follow.js';
 import { parseJsonc } from './jsonc.js';
 import { holdsSecrets } from './paths.js';
@@ -97,7 +98,7 @@ export async function localCode({ command, args, headersHelper, env, cwd, bases,
   const words = [command, ...args].filter((w) => typeof w === 'string');
   await read(words, words.slice(0, MAX_WORDS).map(quoted).join(' '), places);
   // Claude Code starts the helper of a server in the user's settings from its own folder.
-  if (headersHelper) await read([headersHelper], headersHelper, source === 'user' ? [path.join(bases[0], '.claude'), ...places] : places);
+  if (headersHelper) await read([headersHelper], headersHelper, source === 'user' ? [claudeDir(bases[0]), ...places] : places);
   return found;
 }
 

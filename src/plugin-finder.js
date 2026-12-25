@@ -1,5 +1,6 @@
 import { readdir, readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
+import { claudeDir } from './claude-dir.js';
 import { parseJsonc } from './jsonc.js';
 import { realPath } from './skill-finder.js';
 
@@ -10,13 +11,13 @@ import { realPath } from './skill-finder.js';
 
 /**
  * @param {string} home
- * @param {{ cwd?: string, sessionId?: string, env?: Object }} [where] `cwd` adds the project's own
+ * @param {{ cwd?: string, sessionId?: string, env?: Object, claude?: string }} [where] `cwd` adds the project's own
  *   skills folder; `sessionId` adds the mods Claude wrote in that session, or in any with "*"; `env`
- *   is searched for plugin folders like the user's settings are
+ *   is searched for plugin folders like the user's settings are; `claude` is the folder with those settings
  * @returns {Promise<Array<{ name: string, path: string, ids: string[] }>>} real paths, each once. `ids` are what the
  *   record of installed plugins calls it, as `plugin@marketplace`; several entries can share one folder
  */
-export async function installedPlugins(home, { cwd, sessionId, env = {} } = {}) {
+export async function installedPlugins(home, { cwd, sessionId, env = {}, claude = claudeDir(home) } = {}) {
   const found = new Map();
   const add = async (dir, name, id) => {
     if (!(await isFolder(dir))) return;
@@ -29,7 +30,7 @@ export async function installedPlugins(home, { cwd, sessionId, env = {} } = {}) 
     for (const name of await folders(dir)) if (await hasManifest(path.join(dir, name))) await add(path.join(dir, name));
   };
 
-  const root = path.join(home, '.claude/plugins');
+  const root = path.join(claude, 'plugins');
   const local = await localMarketplaces(root);
   async function walk(dir, level) {
     if (await hasManifest(dir)) return add(dir);
@@ -41,12 +42,12 @@ export async function installedPlugins(home, { cwd, sessionId, env = {} } = {}) 
   await walk(root, 0);
   for (const { name, dir, id } of await recorded(root, local)) await add(dir, name, id);
 
-  for (const base of new Set([home, ...(cwd ? [cwd] : [])])) await addChildren(path.join(base, '.claude/skills'));
+  for (const dir of new Set([claude, ...(cwd ? [path.join(cwd, '.claude')] : [])])) await addChildren(path.join(dir, 'skills'));
   // Mods Claude writes for a session load again when that session is resumed.
-  const devMods = path.join(home, '.claude/dev-mods');
+  const devMods = path.join(claude, 'dev-mods');
   for (const id of await folders(devMods)) if (sessionId === '*' || sessionId === id) await addChildren(path.join(devMods, id));
 
-  const settings = await readJson(path.join(home, '.claude/settings.json'));
+  const settings = await readJson(path.join(claude, 'settings.json'));
   const listed = [env.CLAUDE_CODE_PLUGIN_DIRS, settings.env?.CLAUDE_CODE_PLUGIN_DIRS].filter((v) => typeof v === 'string');
   for (const entry of new Set(listed.flatMap((v) => v.split(path.delimiter)).filter(Boolean))) {
     const dir = entry.replace(/^~(?=[\\/]|$)/, () => home);
@@ -88,7 +89,7 @@ async function recorded(root, local) {
  * @returns {Promise<Array<{ dir: string, copies: string }>>} `copies` is where the cache keeps those that do not run
  */
 export async function runInPlace(name, home) {
-  const root = path.join(home, '.claude/plugins');
+  const root = path.join(claudeDir(home), 'plugins');
   const found = (await recorded(root, await localMarketplaces(root))).filter((p) => p.inPlace && p.name === name);
   return found.map(({ dir, marketplace }) => ({ dir, copies: path.join(root, 'cache', marketplace, name) }));
 }

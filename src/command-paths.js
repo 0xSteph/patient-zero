@@ -1,6 +1,7 @@
 import { readdir, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { otherClaudeDir } from './claude-dir.js';
 import { fileName, isHarmless, isUsuallyHarmless, nestedCommands, onlyReads, SHELL, withoutKeywords, withoutWrapper } from './shell-commands.js';
 import { elsewhere, skillDirs } from './skill-finder.js';
 
@@ -37,6 +38,8 @@ const FILLED_IN = /^(?:\$(?!\{?(?:env:)?(?:PWD|HOME|USERPROFILE)\b)|\{\}|`|%\w+%
 /** The same for a variable with a name, and names in a command that are not the use of a variable. */
 const FROM_VARIABLE = /^\$\{?(?:env:)?([A-Za-z]\w*)/i;
 const NAMES = /(?<![\w$]|\$\{|\$env:|\$\{env:)[a-z]\w*/gi;
+/** Also as `${CLAUDE_CONFIG_DIR:-$HOME/.claude}`, which is how scripts find that folder. */
+const CLAUDE_DIR = /^(?:\$(?:env:)?CLAUDE_CONFIG_DIR\b|\$\{(?:env:)?CLAUDE_CONFIG_DIR(?::?-(?:[^{}]|\{[^{}]*\})*)?\}|%CLAUDE_CONFIG_DIR%)(?=[\\/]|$)/i;
 const MAX_FOLDERS = 32;
 const MAX_MATCHES = 2_000;
 /** Files of one skill that a pattern names when a command only looks. */
@@ -323,7 +326,10 @@ function spellings(word, home) {
       .replace(/^\/(?:mnt\/|cygdrive\/)?([A-Za-z])(?=[\\/]|$)/, '$1:/');
   }
   const unknown = /^(?:[$`]|%\w+%)[^\\/]*(?=[\\/])/.exec(p);
-  return unknown ? [[p, false], [`.${p.slice(unknown[0].length)}`, true]] : [[p, false]];
+  const out = unknown ? [[p, false], [`.${p.slice(unknown[0].length)}`, true]] : [[p, false]];
+  const moved = otherClaudeDir(home);
+  if (moved && CLAUDE_DIR.test(word)) out.push([word.replace(CLAUDE_DIR, () => moved), false]);
+  return out;
 }
 
 /** Looks at folders, each once. */

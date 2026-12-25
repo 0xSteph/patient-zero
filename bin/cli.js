@@ -18,18 +18,20 @@ import { scan as scanMcp } from '../src/scanners/mcp.js';
 import { scan as scanLocalFiles } from '../src/scanners/local-files.js';
 import { scan as scanProcesses } from '../src/scanners/processes.js';
 import { scan as scanGithub } from '../src/scanners/github.js';
-import { OWN, scan as scanHome } from '../src/scanners/home.js';
+import { ownFiles, scan as scanHome } from '../src/scanners/home.js';
 import { scan as scanSkills } from '../src/scanners/skills.js';
 import { aiReview, isModelName } from '../src/ai-review.js';
 import { loadApprovals, setAi, stillCounts } from '../src/approvals.js';
-import { approve, approveExisting, needPerson, revoke, setTrust } from '../src/approve-cli.js';
+import { approve, approveExisting, askInTerminal, needPerson, revoke, setTrust } from '../src/approve-cli.js';
 import { describe } from '../src/capabilities.js';
+import { claudeDirFrom, useClaudeDir } from '../src/claude-dir.js';
 import { installGuard, MIN_CLAUDE_CODE, removeGuard } from '../src/guard-installer.js';
 import { realHome, runGuard } from '../src/guard-run.js';
 import { checkStarted, judgeFolder } from '../src/judge.js';
+import { within } from '../src/paths.js';
 import { execProgram } from '../src/programs.js';
 import { checkTree } from '../src/repo-check.js';
-import { fetchSource, parseSource } from '../src/skill-source.js';
+import { fetchSource, shownAddress, typedSource } from '../src/skill-source.js';
 import { realPath } from '../src/skill-finder.js';
 import { sourceAge } from '../src/source-age.js';
 import { clean } from '../src/text.js';
@@ -52,7 +54,9 @@ const program = new Command();
 program
   .name('patient-zero')
   .description('Finds malicious packages, AI agent skills and MCP servers, and blocks them before they run.')
-  .version(VERSION, '-v, --version');
+  .version(VERSION, '-v, --version')
+  // Commander uses 1 for wrong usage, which would read as a finding. Set before the commands, which take it over.
+  .exitOverride((err) => process.exit(err.exitCode === 0 ? EXIT_CLEAN : EXIT_ERROR));
 
 // Default "scan" command — invoked when no subcommand specified.
 program
@@ -61,22 +65,21 @@ program
   .option('--dir <path>', 'directory to scan (default: cwd)', process.cwd())
   .option('--depth <n>', 'max directory depth for lockfile search', '5')
   .option('--ecosystem <name>', 'restrict to one ecosystem: npm|pypi')
-  .option('--no-github', 'skip GitHub account scan (default off if non-TTY)')
-  .option('--github', 'force-enable GitHub account scan')
+  .option('--no-github', 'do not look at your GitHub account, which is the default')
+  .option('--github', 'also look for repositories created with stolen credentials in your GitHub account (needs the gh program, signed in)')
   .option('--offline', 'never reach the network: named campaigns only, no live OSV.dev lookup')
   .option('--no-user', 'check only --dir, not this machine\'s processes, home folder or user-level skills')
   .option('--json', 'emit JSON output instead of pretty terminal')
   .option('--report <file>', 'also write a markdown report to <file>')
   .option('--sarif <file>', 'also write a SARIF v2.1.0 file (for GitHub Security tab)')
   .option('--debug', 'verbose error output')
-  .allowExcessArguments(false) // `patient-zero some/repo` would scan this folder instead and look clean
   .action(runScan);
 
 // New v0.2 subcommand: install interceptor.
 program
   .command('install <pkg...>')
   .description('Resolve a proposed install, scan it against IoCs, block on hit')
-  .option('--pm <name>', 'force package manager: npm|pnpm|yarn (default: detect from lockfile)')
+  .option('--pm <name>', 'force package manager: npm|pnpm (default: detect from lockfile)')
   .option('--offline', 'never reach OSV.dev: check named campaigns only')
   .option('--allow-registry <url>', 'also accept packages from this registry, which the malware lists do not cover (can be repeated)', (url, all) => [...all, url], [])
   .option('--json', 'emit JSON output')
@@ -97,7 +100,7 @@ program
 program
   .command('install-guard')
   .description('Make Claude Code check skills, plugins and MCP servers before using them')
-  .option('--project', 'add to this project\'s .claude/settings.json instead of your user settings')
+  .option('--project', 'add to this project\'s .claude/settings.local.json, which is for you alone, instead of your user settings')
   .option('--managed', 'add to the machine-wide settings, which a project cannot switch off (needs administrator rights)')
   .option('--ai', 'also ask Claude Code for a second opinion on anything new or changed (sends the files to Anthropic and uses your plan)')
   .option('--ai-model <name>', 'which Claude model to ask (default: opus)')
@@ -137,16 +140,51 @@ program.parseAsync(process.argv).catch((err) => {
   process.exit(EXIT_ERROR);
 });
 
+/**
+ * Use the folder that CLAUDE_CONFIG_DIR names in this terminal. Only for commands a person types: the guard is
+ * told the folder on its own command line.
+ */
+function findClaudeDir(homes = [homedir(), realHome()]) {
+  const dir = claudeDirFrom();
+  for (const home of homes) useClaudeDir(home, dir);
+  return dir;
+}
+
 // ---------- scan (default) ----------
 
-async function runScan(opts) {
+async function runScan(opts, command) {
   try {
+    // `patient-zero some/repo` would otherwise scan this folder and look clean.
+    if (command.args.length > 0) throw new Error(notACommand(command.args));
     await runScanImpl(opts);
   } catch (err) {
     process.stderr.write(pc.red(`patient-zero: fatal: ${printable(err.message)}\n`));
     if (opts.debug) process.stderr.write(err.stack + '\n');
     process.exit(EXIT_ERROR);
   }
+}
+
+/** What to say about words after `scan`, or in the place of a command. */
+function notACommand([word]) {
+  if (process.argv[2] === 'scan') return `scan does not take "${word}". To scan another folder: patient-zero scan --dir ${word}`;
+  const names = program.commands.flatMap((c) => [c.name(), ...c.aliases()]).filter((n) => n !== 'guard');
+  if (names.includes(word)) return `Put the command first: patient-zero ${word}`;
+  const [closest] = names.map((n) => [n, typos(word, n)]).filter(([n, d]) => d <= 2 && d < n.length / 2).sort((a, b) => a[1] - b[1]);
+  const hint = closest ? `Did you mean "${closest[0]}"?` : /[\\/:.]/.test(word) ? `To check a repository or a folder: patient-zero check ${word}` : 'For all commands: patient-zero --help';
+  return `unknown command "${word}". ${hint}`;
+}
+
+/** How many letters are missing, wrong, too many or swapped in `a`, compared with `b`. */
+function typos(a, b) {
+  const d = [Array.from({ length: b.length + 1 }, (_, j) => j)];
+  for (let i = 1; i <= a.length; i++) {
+    d[i] = [i];
+    for (let j = 1; j <= b.length; j++) {
+      d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+      if (a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) d[i][j] = Math.min(d[i][j], d[i - 2][j - 2] + 1);
+    }
+  }
+  return d[a.length][b.length];
 }
 
 async function runScanImpl(opts) {
@@ -180,8 +218,14 @@ async function runScanImpl(opts) {
   if (!Number.isInteger(depth) || depth < 0) throw new Error(`--depth must be a whole number, got "${opts.depth}"`);
   if (!(await stat(root).catch(() => null))?.isDirectory()) throw new Error(`${root} is not a folder`);
   const nothing = { findings: [], scanned: {}, errors: [], mods: [], parts: 0, trees: [], unread: [] };
+  const unclear = [];
+  try {
+    if (opts.user) findClaudeDir();
+  } catch (err) {
+    unclear.push(`your skills, plugins and settings, if they are not in ~/.claude: ${err.message}`);
+  }
   // Started in the home folder, the user's own settings are not those of a project from somebody else.
-  const own = opts.user && root === (await realPath(homedir())) ? OWN : undefined;
+  const own = opts.user && root === (await realPath(homedir())) ? ownFiles(homedir()) : undefined;
   const results = await Promise.all([
     scanLockfiles(iocs, { root, depth, ecosystem: opts.ecosystem, osv: !opts.offline }),
     opts.user ? scanSkills(iocs, { depth }) : { ...nothing, dirs: [] },
@@ -213,7 +257,7 @@ async function runScanImpl(opts) {
   if (links > 0) skipped.push(`${links} link${links === 1 ? '' : 's'} or path${links === 1 ? '' : 's'} that could not be followed`);
 
   const durationMs = Number(process.hrtime.bigint() - start) / 1_000_000;
-  const notChecked = results.flatMap((r) => r.notChecked ?? []);
+  const notChecked = [...unclear, ...results.flatMap((r) => r.notChecked ?? [])];
   const reportArgs = { iocs, findings: allFindings, notChecked, mods: [...mods.values()], scanned, errors: allErrors, skipped, durationMs, iocSource, iocAgeMs };
 
   if (opts.json) process.stdout.write(renderJson(reportArgs) + '\n');
@@ -347,10 +391,10 @@ async function runCheck(source, opts) {
   try {
     const start = Date.now();
     const { iocs, source: iocSource, ageMs: iocAgeMs } = await loadIocs({ offline: Boolean(opts.offline) });
-    const parsed = parseSource(source);
+    const parsed = await typedSource(source);
     const [age] = await Promise.all([
       opts.offline || parsed.type === 'local' ? null : sourceAge(parsed),
-      fetchSource(source).then((f) => (fetched = f)),
+      fetchSource(parsed).then((f) => (fetched = f)),
     ]);
     const [result, locks] = await Promise.all([
       judgeFolder(iocs, fetched.dir, { strict: true, installScripts: true, online: !opts.offline }),
@@ -362,7 +406,7 @@ async function runCheck(source, opts) {
     // Report paths inside the source, not the temporary download folder.
     const inside = ({ path: full, config, ...artifact }) => ({ ...artifact, ...(config ? { config: path.relative(result.root, config) } : { path: path.relative(result.root, full) || artifact.file }) });
     const findings = [...result.findings.map((f) => ({ ...f, artifact: inside(f.artifact) })), ...locks.findings.map((f) => withFamilyRemediation(f, iocs)), ...(ai?.findings ?? [])];
-    const report = { iocs, findings, scanned: { ...result.scanned, ...locks.scanned }, errors: result.errors, notChecked: [...result.notChecked, ...locks.notChecked], capabilities: result.capabilities, sourceAge: age, ai, skipped: [], durationMs: Date.now() - start, iocSource, iocAgeMs };
+    const report = { iocs, source: shownAddress(parsed) ?? result.root, findings, scanned: { ...result.scanned, ...locks.scanned }, errors: result.errors, notChecked: [...result.notChecked, ...locks.notChecked], capabilities: result.capabilities, sourceAge: age, ai, skipped: [], durationMs: Date.now() - start, iocSource, iocAgeMs };
     if (opts.json) {
       process.stdout.write(renderJson(report) + '\n');
     } else {
@@ -400,6 +444,7 @@ function print(text) {
 function approvalCommand(fn) {
   return async (...args) => {
     try {
+      findClaudeDir();
       await fn(...args);
     } catch (err) {
       process.stderr.write(pc.red(`patient-zero: ${printable(err.message)}\n`));
@@ -428,7 +473,8 @@ async function runApprovals() {
 function runTrust(on) {
   return async (what) => {
     if (on) needPerson('trusting someone');
-    const { value, kind } = await setTrust(what, on, { home: realHome(), cwd: process.cwd() });
+    const { value, kind, changed } = await setTrust(what, on, { home: realHome(), cwd: process.cwd() });
+    if (!on && !changed) return print(`The ${kind} ${clean(value)} was not trusted, so nothing changed. To see who is: patient-zero approvals\n`);
     print(pc.green(`✅  The ${kind} ${value} is ${on ? 'trusted: still checked for threats, but you will not be asked about it' : 'no longer trusted'}\n`));
   };
 }
@@ -439,6 +485,11 @@ async function runInstallGuard(opts) {
   const where = { project: opts.project, managed: opts.managed, ...(opts.home ? { home: opts.home } : {}) };
   const home = opts.home ?? realHome();
   try {
+    let own = claudeDirFrom();
+    // A home folder made up for a test must not lead to somebody's real settings.
+    if (opts.home && own && !within(path.resolve(opts.home), own)) own = null;
+    // The settings are found through HOME and the approvals through the account, and those can differ.
+    for (const h of [home, opts.home ?? homedir()]) useClaudeDir(h, own);
     if (opts.remove) {
       needPerson('removing the guard');
       const { removed, path: file } = await removeGuard(where);
@@ -452,13 +503,21 @@ async function runInstallGuard(opts) {
     if (version && semver.lt(version, MIN_CLAUDE_CODE)) {
       print(pc.yellow(`⚠️  You have Claude Code ${version}. Some checks need ${MIN_CLAUDE_CODE} or later. Run "claude update".\n`));
     }
-    const { iocs } = await loadIocs();
+    // Put where the guard looks, so that its first question does not have to wait for it.
+    const { iocs } = await loadIocs({ cacheDir: path.join(home, '.patient-zero/cache') });
     const { action, path: file } = await installGuard({ ...where, guardPath: path.join(HERE, 'guard.js') });
     print(pc.green(`✅  Guard ${action} in ${file}\n`));
+    if (own) print(`CLAUDE_CONFIG_DIR is set, so this guard looks for your skills, plugins and MCP servers in ${own}. If you also use Claude Code with another folder, run this again in a terminal where that one is set.\n`);
     const config = await setAi(home, wantsAi(opts) ? { command: opts.aiCommand, model: opts.aiCommand ? undefined : opts.aiModel } : null);
 
-    const { passed, review, failed } = await approveExisting(iocs, { home, cwd: process.cwd(), online: true });
-    if (passed.length > 0) print(`\nChecked and approved what you already have:\n  ${passed.map((n) => clean(n)).join(', ')}\n`);
+    const listed = (names) => `  ${names.map((n) => clean(n)).join(', ')}\n`;
+    const inTerminal = process.stdin.isTTY && process.stdout.isTTY;
+    let asked = false;
+    const confirm = inTerminal ? (names) => (asked = true) && askInTerminal(`\nThis arrived since you added the guard, and passes the check:\n${listed(names)}Approve all of it? [y/N] `) : undefined;
+    const { passed, waiting, revoked, review, failed } = await approveExisting(iocs, { home, cwd: process.cwd(), online: true, again: action === 'updated', confirm });
+    if (passed.length > 0) print(`\nChecked and approved ${asked ? 'what arrived since' : 'what you already have'}:\n${listed(passed)}`);
+    if (waiting.length > 0) print(`\nNot approved yet, although it passes the check:\n${listed(waiting)}You will be asked when it is used. To review one now, run "patient-zero approve <name>".\n`);
+    if (revoked.length > 0) print(`\nNot approved, because you took this back:\n${listed(revoked)}To approve one again, run "patient-zero approve <name>".\n`);
     for (const r of review) print(pc.yellow(`\nLeft for you to decide: ${clean(r.name)}\n  ${r.reason}\n`));
     for (const f of failed) print(pc.red(`\nNot approved: ${clean(f.name)}\n${f.reason}\n`));
 

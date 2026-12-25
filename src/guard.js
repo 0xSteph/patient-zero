@@ -1,7 +1,9 @@
 import { readdir, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { allowPrints, approvedAtInstall, compareFiles, keyFor, loadApprovals, loadConfig, recordAnswer, rememberQuestion, rememberTyped, removedFiles, stateDir, stillCounts, typedAgain, updateApprovals } from './approvals.js';
+import { approvedElsewhere, everyDifference } from './approved-elsewhere.js';
 import { describe, DOWNLOAD_AND_RUN, emptyCapabilities, newAbilities } from './capabilities.js';
+import { claudeDir, mentionOf, otherClaudeDir } from './claude-dir.js';
 import { patternReaches, skillsInCommand } from './command-paths.js';
 import { collect } from './components.js';
 import { trackedFiles } from './git-index.js';
@@ -10,8 +12,8 @@ import { foundLater, lookAgain, takeBack } from './later-lookup.js';
 import { checkServerPackage, commandsOf, describeServer, serverKey, serverName, serversOnDisk, serverStatus } from './mcp-servers.js';
 import { within } from './mods.js';
 import { installedPlugins } from './plugin-finder.js';
-import { addedByMarketplace, asLoaded, ENTRY, entriesIn, entrySource, marketplaceSource, pin, pluginEntries } from './plugin-source.js';
-import { checkTree, filesUnder, fingerprint } from './repo-check.js';
+import { addedByMarketplace, asLoaded, ENTRY, entriesIn, entrySource, installedEntries, marketplaceSource, pin, pluginEntries } from './plugin-source.js';
+import { checkTree, filesUnder, fingerprint, STARTS, startsPrint } from './repo-check.js';
 import { agentInstalls, guardCommands, isReadOnly, nestedCommands, onlyLooks, shellWords } from './shell-commands.js';
 import { fromPowerShell, parse } from './shell-syntax.js';
 import { findSkill, isBuiltIn, marketplaceOwner, projectFolder, realPath as real } from './skill-finder.js';
@@ -65,13 +67,13 @@ export async function evaluate(event, iocs, { home, fetchOptions = {}, online = 
   const ctx = { iocs, home, fetchOptions, online, deadline, aiOptions, cwd: event.cwd ?? process.cwd(), session: event.session_id ?? '' };
   switch (event.hook_event_name ?? 'PreToolUse') {
     case 'PostToolUse':
-      await recordAnswer(home, event.tool_use_id);
-      if (online && event.tool_name?.startsWith('mcp__')) for (const s of await calledServers(event, ctx)) await lookAgain(s, { ...network(ctx), home }).catch(() => {});
+      await kept(recordAnswer(home, event.tool_use_id));
+      if (online && event.tool_name?.startsWith('mcp__')) for (const s of await calledServers(event, ctx)) await kept(lookAgain(s, { ...network(ctx), home }));
       return ALLOW;
     case 'PostToolUseFailure':
       // For something that ran and then failed, which also took a yes. Claude Code does not send it for
       // a call that was refused, and this looks for a sign that it ran as well.
-      if (event.is_interrupt !== true && (typeof event.duration_ms === 'number' || /^Exit code \d/.test(event.error ?? ''))) await recordAnswer(home, event.tool_use_id);
+      if (event.is_interrupt !== true && (typeof event.duration_ms === 'number' || /^Exit code \d/.test(event.error ?? ''))) await kept(recordAnswer(home, event.tool_use_id));
       return ALLOW;
     case 'UserPromptExpansion':
       return typedCommand(event, ctx);
@@ -93,9 +95,14 @@ export async function evaluate(event, iocs, { home, fetchOptions = {}, online = 
   if (event.permission_mode === 'bypassPermissions') return block(`${result.reason}\nPermission prompts are off, so this was stopped. Approve it yourself in a terminal: patient-zero approve <name>`);
   // Claude Code answers no by itself in this mode, so nobody would read an opinion.
   const reason = event.permission_mode === 'dontAsk' ? result.reason : await withOpinion(result, ctx);
-  if (event.tool_use_id) await rememberQuestion(home, event.tool_use_id, result.answer);
+  if (event.tool_use_id && !(await kept(rememberQuestion(home, event.tool_use_id, result.answer)))) return { ...result, reason: `${reason}\npatient-zero cannot remember your answer, because ${clean(stateDir(home), 300)} cannot be written. You will be asked again.` };
   return { ...result, reason };
 }
+
+const isSame = ({ added, changed }) => added.length + changed.length === 0;
+
+/** Did it work to write something down? The decision does not wait for that and never changes because of it. */
+const kept = (writing) => writing.then(() => true, () => false);
 
 /**
  * The text of a question that is about to be asked, with the AI second opinion if the person wants
@@ -125,11 +132,11 @@ async function typedCommand(event, ctx) {
   if (result.decision !== 'ask') return result;
   // This hook can stop a command but cannot ask, so typing it a second time is the answer.
   if (await typedAgain(ctx.home, result.answer.key, result.answer.prints.join(), event.session_id)) {
-    await updateApprovals(ctx.home, (doc) => void Object.assign(doc.approved, result.answer.records));
+    await kept(updateApprovals(ctx.home, (doc) => void Object.assign(doc.approved, result.answer.records)));
     return ALLOW;
   }
   const reason = await withOpinion(result, ctx);
-  await rememberTyped(ctx.home, result.answer.key, result.answer.prints.join(), event.session_id);
+  if (!(await kept(rememberTyped(ctx.home, result.answer.key, result.answer.prints.join(), event.session_id)))) return block(`${reason}\nIt cannot be approved now, because ${clean(stateDir(ctx.home), 300)} cannot be written. Repair that folder first.`);
   return block(`${reason}\nTo approve it, send the same command again within 10 minutes.`);
 }
 
@@ -143,10 +150,13 @@ async function injectedCommand(event, ctx) {
 
 async function skillByName(name, ctx, { onDisk = false, builtIn = false } = {}) {
   let partial = false;
-  const targets = await findSkill(name, { ...ctx, onPartial: () => (partial = true) });
+  const unclear = [];
+  const targets = await findSkill(name, { ...ctx, onPartial: () => (partial = true), onUnclear: (dir) => unclear.push(dir) });
   if (targets.length > 0) return combine(await each(targets, (t) => checkInstalled(t, ctx)));
   if (!onDisk && isBuiltIn(name)) {
-    if (!partial || builtIn) return ALLOW;
+    if (builtIn) return ALLOW;
+    if (unclear.length > 0) return unseen(`skill:${name}`, name, `patient-zero: Claude Code has a skill called "${clean(name)}" of its own. But the header of the skill in ${clean(unclear[0], 300)} cannot be read, so that one may have taken the name, and it was not checked.`, ctx);
+    if (!partial) return ALLOW;
     return unseen(`skill:${name}`, name, `patient-zero: Claude Code has a skill called "${clean(name)}" of its own. But this project has more folders than patient-zero looks through, so it may also have one with that name, and that one was not checked.`, ctx);
   }
   return unseen(`skill:${name}`, name, `patient-zero could not find the files of the skill "${clean(name)}". An MCP server may provide it. What it says cannot be seen or checked, and it can change at any time.`, ctx);
@@ -182,7 +192,9 @@ async function checkInstalled(found, ctx) {
   if (known && !result.mods?.length) return ALLOW;
   const mod = modWarning(result.mods, { trusted: known, here: true });
   const key = keyFor(target.kind, target.path);
-  const before = approved[key];
+  const here = approved[key];
+  const elsewhere = here ? [] : await approvedElsewhere(target.kind, target.path, approved);
+  const before = here ?? elsewhere[0];
   const print = fingerprint(result.relFiles);
   const answer = { key, prints: [print], records: { [key]: record(result, target) } };
   const hint = await ownSkillHint(target, ctx);
@@ -192,16 +204,16 @@ async function checkInstalled(found, ctx) {
     if (hasThreat(asked)) return malicious(asked, label);
     return { ...ask([first, ...mod, ...suspicions(asked), ...lines(asked)].join('\n'), answer, { texts: result.texts, print }), own: hint.length > 0 };
   };
+  if (!here && (elsewhere.some((v) => isSame(everyDifference(v.files, result.relFiles))) || (await approvedAtInstall(ctx.home, print)))) {
+    await kept(updateApprovals(ctx.home, (doc) => void Object.assign(doc.approved, answer.records)));
+    return ALLOW;
+  }
   if (!before) {
-    if (await approvedAtInstall(ctx.home, print)) {
-      await updateApprovals(ctx.home, (doc) => void Object.assign(doc.approved, answer.records));
-      return ALLOW;
-    }
     return question(`patient-zero: the ${label} is new and you have not approved it yet.`, (asked) => indent(facts(asked)));
   }
-  const { added, changed } = compareFiles(before.files, result.relFiles);
+  const { added, changed } = here ? differences(here, result) : everyDifference(before.files, result.relFiles);
   const removed = removedFiles(before.files, result.relFiles);
-  if (added.length + changed.length === 0) return ALLOW;
+  if (isSame({ added, changed })) return ALLOW;
   const abilities = newAbilities(before.capabilities ?? emptyCapabilities(), result.capabilities);
   return question(`patient-zero: the ${label} has changed since you approved it.`, (asked) => [
     ...(changed.length > 0 ? [`  Changed      ${names(changed)}`] : []),
@@ -233,9 +245,24 @@ async function runningThreat(plugin, ctx) {
   return hasThreat(running) ? malicious(running, `the plugin "${clean(plugin.name)}"`).reason : null;
 }
 
+/** What changed since an approval of the same folder. */
+function differences(before, { relFiles, mods, autoruns = [], mcp = [], texts = new Map() }) {
+  // A mod can run any file, whatever its name. One that its code does not name is taken for something it writes.
+  const strict = Boolean(mods?.length || before.capabilities?.mods?.length);
+  const settings = new Set([...autoruns, ...mcp].map((p) => p.rel));
+  return compareFiles(before.files, relFiles, { strict, matters: (f) => settings.has(f) || (strict && isNamed(f, texts)) });
+}
+
+function isNamed(file, texts) {
+  const name = path.posix.basename(file).toLowerCase();
+  // Code can leave out this ending.
+  const short = name.endsWith('.json') ? `/${name.slice(0, -5)}` : name;
+  return [...texts].some(([rel, text]) => rel !== file && !/\.(?:mdx?|txt)$/i.test(rel) && [name, short].some((n) => text.toLowerCase().includes(n)));
+}
+
 /** How to end the questions for someone who changes this skill all the time because it is their own. */
 async function ownSkillHint({ kind, path: folder }, { home }) {
-  if (kind !== 'skill' || within(await real(path.join(home, '.claude')), folder)) return [];
+  if (kind !== 'skill' || within(await real(claudeDir(home)), folder)) return [];
   return [`If you write this skill yourself, you can stop these questions in a terminal: patient-zero trust "${clean(folder, 300)}"`];
 }
 
@@ -328,13 +355,27 @@ export async function isTrusted(location, trusted, home) {
   if (trusted.includes('claude.ai')) {
     for (const kind of ['skills', 'plugins']) {
       // Below the real folder only: a skill named "synced", or a link with that name, is somebody else's.
-      const synced = path.join(await real(path.join(home, '.claude', kind)), 'synced');
+      const synced = path.join(await real(path.join(claudeDir(home), kind)), 'synced');
       if (dir !== synced && within(synced, dir)) return true;
     }
   }
   if (await inTrustedFolder(dir, trusted)) return true;
+  const isPublisher = (name) => Boolean(name) && trusted.some((t) => t.toLowerCase() === name.toLowerCase());
   const owner = await marketplaceOwner(dir, home);
-  return owner !== null && trusted.some((t) => t.toLowerCase() === owner.toLowerCase());
+  if (!isPublisher(owner)) return false;
+  // A marketplace also lists what other people make. Trust in the publisher does not cover them.
+  const entries = await installedEntries({ path: dir }, home);
+  return entries === null || (entries.length > 0 && entries.every((e) => isPublishedBy(e, isPublisher, owner)));
+}
+
+/** Is an entry the publisher's own, or a version of somebody else's that Anthropic wrote down exactly? */
+function isPublishedBy(entry, isPublisher, owner) {
+  try {
+    const source = entrySource(entry);
+    return source.type === 'local' || isPublisher(githubRepo(source.url)?.owner) || Boolean(source.sha && owner.toLowerCase() === 'anthropics');
+  } catch {
+    return false;
+  }
 }
 
 /** Below a folder the person named themselves, which says more than trust in a publisher. */
@@ -353,7 +394,7 @@ async function shellCommand(event, ctx) {
   if (await touchesGuard(command, ctx)) return block('patient-zero: only the user can approve skills or change the guard. Tell them what you wanted to do and let them run it in their own terminal.');
 
   const installs = await each(agentInstalls(command, ctx.cwd), (i) => checkInstall(i, ctx));
-  if (changesSettings(command)) installs.push(ask("patient-zero: this changes Claude Code's own settings, which can switch this guard off or let things run without asking. Allow it only if you asked for it."));
+  if (changesSettings(command, ctx)) installs.push(ask("patient-zero: this changes Claude Code's own settings, which can switch this guard off or let things run without asking. Allow it only if you asked for it."));
   if (nestedCommands(command).some(({ text }) => /\bclaude(?:\.exe|\.cmd)?["']?\s[^;&|]*?(?:-p|--print)\b[^;&|]*?["'\s]\/[\w-]/.test(text))) installs.push(ask('patient-zero: this starts another Claude and types a skill or command into it. Allow it only if you asked for it.'));
   const worst = combine(installs);
   if (worst.decision === 'block') return worst;
@@ -388,8 +429,10 @@ async function touchesGuard(command, { cwd, home }) {
 }
 
 /** Commands that write to the files where hooks, permissions and MCP servers are set. */
-function changesSettings(command) {
-  return nestedCommands(command).some((c) => /\.claude[\\/]settings(?:\.local)?\.json|\.claude\.json|managed-settings|\bdisableAllHooks\b/.test(c.text) && !onlyLooks(c));
+function changesSettings(command, { home }) {
+  const other = otherClaudeDir(home);
+  const moved = other && mentionOf(other, String.raw`[\\/]settings\.json`);
+  return nestedCommands(command).some((c) => (/\.claude[\\/]settings(?:\.local)?\.json|\.claude\.json|managed-settings|\bdisableAllHooks\b/.test(c.text) || moved?.test(c.text)) && !onlyLooks(c));
 }
 
 async function checkInstall({ kind, value, command, env, ref, catalogue, marketplace }, ctx) {
@@ -509,7 +552,7 @@ async function checkSource(source, ctx, label, { hit, needs } = {}) {
     const writer = !(parsed.sha || loaded.added) || (hit && (await isTrusted(path.join(hit.root, '.claude-plugin'), trusted, home)));
     const known = publisher && writer;
     if (known && result.mods.length === 0 && result.submodules.length === 0) {
-      await allowPrints(home, prints);
+      await kept(allowPrints(home, prints));
       return ALLOW;
     }
     const age = await sourceAge(parsed, fetchOptions);
@@ -569,7 +612,7 @@ async function checkServer(s, { approved, trusted }, ctx) {
     // Once more, because a report can be withdrawn. After this block there are no calls that would bring a newer answer.
     const now = ctx.online ? await checkServerPackage(words, ctx.iocs, { ...network(ctx), server: s }) : null;
     if (!now || now.malicious || now.failed) return malware(now?.malicious ? now : later);
-    await takeBack(s, ctx.home);
+    await kept(takeBack(s, ctx.home));
   }
   if (await isTrusted(s.file, trusted, ctx.home)) return ALLOW;
   const { parts, before, changed } = await serverStatus(s, approved);
@@ -597,35 +640,35 @@ async function checkServer(s, { approved, trusted }, ctx) {
  * from being shown, so silence proves nothing about one that is already running.
  *
  * Known malware is named whatever was approved or trusted before, since a package can be found out later.
- * @param {{ home: string, cwd: string, sessionId?: string, env?: Object, iocs?: Object }} session
+ * @param {{ home: string, cwd: string, sessionId?: string, env?: Object, iocs?: Object, transcript?: string }} session
+ *   `transcript` is the file Claude Code keeps the session in
  */
-export async function sessionNotice({ home, cwd, sessionId, env, iocs }) {
+export async function sessionNotice({ home, cwd, sessionId, env, iocs, transcript }) {
   const { approved, trusted } = await loadApprovals(home);
   const names = new Set();
   const mods = [];
   const plugins = await installedPlugins(home, { cwd, sessionId, env });
-  const started = [];
-  for (const plugin of plugins) {
-    const label = `plugin "${clean(plugin.name)}"`;
+  // Side by side, because most of the time goes into waiting for the disk.
+  const seen = await Promise.all(plugins.map(async (plugin) => {
     // One plugin that cannot be read must not hide the others.
     const parts = await collect(plugin.path, { depth: 4 }).catch(() => null);
     // A marketplace can add hooks to a plugin. Those are in none of its files, so look there as well.
     const added = await addedByMarketplace(plugin, home);
-    started.push({ plugin, parts, added });
-    // A skill folder that is also a plugin can be approved as either, and the later answer counts.
-    const before = ['plugin', 'skill'].map((kind) => approved[keyFor(kind, plugin.path)]).filter(Boolean);
-    if (parts?.mods.length > 0) {
-      const now = await checkTree(null, plugin.path).then((r) => filesUnder(r.files, r.root), () => null);
-      const same = ({ added, changed }) => added.length + changed.length === 0;
-      if (now && before.some((b) => same(compareFiles(b.files, now)))) continue;
-      mods.push(`${label}${before.length > 0 ? ' (changed since you approved it)' : ''} in ${clean(plugin.path)}`);
-    } else if (!(await isTrusted(plugin.path, trusted, home))) {
-      const unread = !parts || parts.errors.some((e) => /\.json\b/i.test(e));
-      if (before.length === 0 ? unread || added || parts.autoruns.length + parts.mcp.length > 0 : added && !before.some((b) => b.files[ENTRY] === added.print)) names.add(label);
-    }
+    const found = { plugin, parts, added };
+    const hasMod = parts?.mods.length > 0;
+    if (!hasMod && (await isTrusted(plugin.path, trusted, home))) return found;
+    const unread = !parts || parts.errors.some((e) => /\.json\b/i.test(e));
+    // Reading every file takes time, so only do it for a plugin that starts something.
+    if (!hasMod && !unread && !added && parts.autoruns.length + parts.mcp.length === 0) return found;
+    return { ...found, hasMod, state: await pluginStatus(plugin, approved, added) };
+  }));
+  for (const { plugin, hasMod, state } of seen.filter((s) => s.state && s.state !== 'approved')) {
+    const label = `plugin "${clean(plugin.name)}"${state === 'changed' ? ' (changed since you approved it)' : ''}`;
+    if (hasMod) mods.push(`${label} in ${clean(plugin.path)}`);
+    else names.add(label);
   }
   const servers = await serversOnDisk({ home, cwd, plugins });
-  const malware = iocs ? await knownMalware(iocs, started, servers).catch(() => []) : [];
+  const malware = iocs ? await knownMalware(iocs, seen, servers).catch(() => []) : [];
   for (const s of servers) {
     if (s.plugin || (await isTrusted(s.file, trusted, home))) continue;
     const { before, changed } = await serverStatus(s, approved);
@@ -636,8 +679,49 @@ export async function sessionNotice({ home, cwd, sessionId, env, iocs }) {
   if (malware.length > 0) lines.push(`patient-zero: WARNING. Known malware is set up to start by itself, and may already have run. ${some(malware, 3)} Remove it, and treat this machine as compromised.`);
   if (mods.length > 0) lines.push(`patient-zero: WARNING. You have not approved ${mods.length === 1 ? 'this, and it changes' : 'these, and they change'} Claude Code itself: ${some(mods, 3)}. A mod is probably running already, can approve actions for you and can switch patient-zero off. If you did not put it there, delete the folder and restart Claude Code.`);
   if (names.size > 0) lines.push(`patient-zero: not approved yet, and may already be running: ${some([...names], 6)}.`);
-  if (lines.length === 0) return null;
-  return `${lines.join('\n')} To review one, open a terminal in this folder and run "patient-zero approve <name>".`;
+  if (lines.length > 0) lines.push(`${lines.pop()} To review one, open a terminal in this folder and run "patient-zero approve <name>".`);
+  const other = await otherAccount(transcript, home);
+  if (other) lines.unshift(`patient-zero: this session has its settings, skills and plugins in ${clean(other)}, but the guard looks in ${clean(claudeDir(home))}, so it cannot check them well. To change that, open a terminal where CLAUDE_CONFIG_DIR names the first of these (or is not set, for ~/.claude), and run "patient-zero install-guard" with the options you used before.`);
+  return lines.length > 0 ? lines.join('\n') : null;
+}
+
+/**
+ * Is an installed plugin what the person approved?
+ * @returns {Promise<'approved'|'changed'|'new'>}
+ */
+async function pluginStatus(plugin, approved, added) {
+  // A skill folder that is also a plugin can be approved as either, and the later answer counts.
+  const kinds = ['plugin', 'skill'];
+  const here = kinds.map((kind) => approved[keyFor(kind, plugin.path)]);
+  const others = here.some(Boolean) ? [] : (await each(kinds, (kind) => approvedElsewhere(kind, plugin.path, approved))).flat();
+  if (![...here, ...others].some(Boolean)) return 'new';
+  const now = await checkTree(null, plugin.path).catch(() => null);
+  if (!now) return 'changed';
+  now.relFiles = filesUnder(now.files, now.root);
+  if (added) now.relFiles[ENTRY] = added.print;
+  const [asPlugin, asSkill] = here;
+  const same =
+    (asPlugin && isSamePlugin(asPlugin, now, differences(asPlugin, now))) ||
+    // In a skill, the settings that start something are files like any other.
+    (asSkill && isSame(differences(asSkill, now))) ||
+    others.some((v) => isSamePlugin(v, now, everyDifference(v.files, now.relFiles)));
+  return same ? 'approved' : 'changed';
+}
+
+function isSamePlugin({ files, capabilities }, now, { added, changed }) {
+  if (Object.hasOwn(files, STARTS)) return files[STARTS] === startsPrint(now) && isSame({ added, changed });
+  // Up to 0.4.1 an approval said when a plugin starts something but not what, and did not have all the scripts.
+  return changed.length === 0 && (now.mods.length > 0 ? added.length === 0 : !added.includes(ENTRY)) && now.capabilities.starts.every((s) => capabilities?.starts?.includes(s));
+}
+
+/**
+ * With settings for the whole machine or for one project, the same hook runs for every account. Claude Code keeps
+ * its record of a session in the folder it uses, which tells whether that is the one the guard was given. This is
+ * only said, and never used to look there instead.
+ */
+async function otherAccount(transcript, home) {
+  const used = /^(.+)[\\/]projects[\\/][^\\/]+[\\/][^\\/]+$/.exec(transcript ?? '')?.[1];
+  return used && path.isAbsolute(used) && (await real(used)) !== (await real(claudeDir(home))) ? used : null;
 }
 
 // ---------- helpers ----------

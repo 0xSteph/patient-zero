@@ -45,6 +45,12 @@ export async function world(tree, fn) {
   }
 }
 
+/**
+ * The environment for a program that must find no Claude Code and no git to start. Windows gives a program the PATH of
+ * the one that started it when there is none, so it has to name a folder that is not there.
+ */
+export const NO_PROGRAMS = { ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(?:path|claude_config_dir)$/i.test(k))), PATH: path.join(ROOT, 'no-such-folder') };
+
 /** Git with a name and an address, and without the settings of whoever runs the tests. */
 export const gitIn = (cwd) => (...args) => {
   const run = () => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t.example', '-c', 'commit.gpgsign=false', '-c', 'core.autocrlf=false', ...args], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
