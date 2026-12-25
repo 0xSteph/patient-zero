@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -131,18 +131,55 @@ test('ai: padding cannot stall the reader', async () => {
   assert.ok(Date.now() - start < 5_000, `${Date.now() - start} ms`);
 });
 
+/** A program that never ends, and a way to see whether it is still there. */
+async function slowProgram(dir, name) {
+  const file = path.join(dir, `${name}.mjs`);
+  await writeFile(file, `import { writeFileSync } from 'node:fs'; writeFileSync(${JSON.stringify(`${file}.pid`)}, String(process.pid)); setInterval(() => {}, 1000);`);
+  const pid = () => readFile(`${file}.pid`, 'utf8').then(Number, () => 0);
+  const until = async (done) => {
+    for (let i = 0; i < 100 && !(await done()); i += 1) await new Promise((resolve) => setTimeout(resolve, 100));
+    return done();
+  };
+  return {
+    command: `"${process.execPath}" "${file}"`,
+    started: () => until(async () => (await pid()) > 0),
+    /** Stops it as well, so that a test that fails does not leave it behind. */
+    ended: async () => {
+      const id = await pid();
+      const gone = () => { try { return !process.kill(id, 0); } catch { return true; } };
+      const alone = await until(gone);
+      if (!alone) process.kill(id, 'SIGKILL');
+      return alone;
+    },
+  };
+}
+
 test('ai: a program that takes too long is stopped, with everything it started', () =>
-  withSkill(async (dir) => {
-    await writeFile(path.join(dir, 'slow.mjs'), `import { writeFileSync } from 'node:fs'; writeFileSync(new URL('./pid', import.meta.url), String(process.pid)); setInterval(() => {}, 1000);`);
-    const start = Date.now();
-    const r = await aiReview(files(), { command: `"${process.execPath}" "${path.join(dir, 'slow.mjs')}"`, timeoutMs: 3_000, isolate: true });
-    assert.match(describeAi(r).join(' '), /No opinion: it took too long\. This is not a pass\./);
-    assert.ok(Date.now() - start < 60_000);
-    const pid = Number(await readFile(path.join(dir, 'pid'), 'utf8').catch(() => 0));
-    const running = () => { try { return pid > 0 && process.kill(pid, 0); } catch { return false; } };
-    for (let i = 0; i < 100 && running(); i += 1) await new Promise((resolve) => setTimeout(resolve, 100));
-    assert.equal(running(), false);
-  }));
+  withSkill((dir) =>
+    // The shell makes way for a single command in some systems. With something behind it, it has to stay.
+    Promise.all(['', ' && echo done', ' || echo done'].map(async (rest, i) => {
+      const slow = await slowProgram(dir, `slow${i}`);
+      const start = Date.now();
+      const r = await aiReview(files(), { command: slow.command + rest, timeoutMs: 5_000, isolate: true });
+      const took = Date.now() - start;
+      assert.equal(await slow.started(), true, `it never ran: ${rest}`);
+      assert.equal(await slow.ended(), true, `still running: ${rest}`);
+      assert.match(describeAi(r).join(' '), /No opinion: it took too long\. This is not a pass\./);
+      assert.ok(took < 60_000);
+    }))));
+
+for (const signal of ['SIGINT', 'SIGTERM']) {
+  test(`ai: the program ends with patient-zero (${signal})`, { skip: process.platform === 'win32' && 'Windows has no such signals' }, () =>
+    withSkill(async (dir) => {
+      const slow = await slowProgram(dir, 'slow');
+      const us = spawn(process.execPath, [CLI, 'check', './.claude/skills/demo', '--offline', '--ai-command', `${slow.command} && echo done`], { cwd: dir, stdio: 'ignore' });
+      const end = new Promise((resolve) => us.on('close', (code, by) => resolve(by)));
+      assert.equal(await slow.started(), true);
+      us.kill(signal);
+      assert.equal(await end, signal);
+      assert.equal(await slow.ended(), true);
+    }));
+}
 
 async function withSkill(fn) {
   const dir = await mkdtemp(path.join(tmpdir(), 'p0-ai-test-'));

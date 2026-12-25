@@ -223,10 +223,30 @@ async function inEmptyFolder(fn) {
   }
 }
 
+/** Outside Windows, a program gets a group of its own with everything it starts, so that all of it can be stopped. */
+const OWN_GROUP = process.platform !== 'win32';
+
+/** A program in a group of its own does not notice Ctrl+C in the terminal. */
+function stopWithUs(child) {
+  if (!OWN_GROUP) return () => {};
+  const signals = ['SIGINT', 'SIGTERM', 'SIGHUP'];
+  const onExit = () => stopAll(child);
+  const onSignal = (name) => {
+    stopAll(child);
+    process.kill(process.pid, name); // nobody listens any more, so this ends us the usual way
+  };
+  process.once('exit', onExit);
+  for (const name of signals) process.once(name, onSignal);
+  return () => {
+    process.off('exit', onExit);
+    for (const name of signals) process.off(name, onSignal);
+  };
+}
+
 function run({ file, args, options }, input, extra, signal) {
   return new Promise((resolve, reject) => {
     if (signal.aborted) return void reject(new Error(TOO_LONG));
-    const child = spawn(options.shell ? file : findProgram(file), args, { ...options, ...extra, stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true });
+    const child = spawn(options.shell ? file : findProgram(file), args, { ...options, ...extra, detached: OWN_GROUP, stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true });
     const chunks = [];
     let size = 0;
     let stopped = null;
@@ -234,9 +254,11 @@ function run({ file, args, options }, input, extra, signal) {
       if (stopped) return;
       stopped = new Error(why);
       stopAll(child);
+      child.stdout.destroy(); // something that got away can hold on to it, and would keep this program waiting
     };
     const onAbort = () => stop(TOO_LONG);
-    const ended = () => signal.removeEventListener('abort', onAbort);
+    const release = stopWithUs(child);
+    const ended = () => (release(), signal.removeEventListener('abort', onAbort));
     signal.addEventListener('abort', onAbort);
     child.stdout.on('data', (d) => {
       size += d.length;
@@ -255,10 +277,18 @@ function run({ file, args, options }, input, extra, signal) {
   });
 }
 
-/** Windows stops only the shell when asked to, and the program it started would go on using the plan. */
+/** Asked to stop, a shell leaves the program it started running, and that would go on using the plan. */
 function stopAll(child) {
+  if (child.pid === undefined) return; // it never started
+  if (OWN_GROUP) {
+    try {
+      process.kill(-child.pid, 'SIGKILL');
+    } catch {
+      // all of it had ended already
+    }
+    return;
+  }
   if (child.exitCode !== null) return; // its number may belong to another program by now
-  if (process.platform !== 'win32') return void child.kill();
   const taskkill = path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'taskkill.exe');
   spawn(taskkill, ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true }).on('error', () => child.kill());
 }
