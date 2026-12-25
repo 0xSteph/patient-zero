@@ -225,6 +225,12 @@ test('claude dir: a command that names that folder by the variable is read like 
     assert.equal((await evaluate(event(bash('ls "$CLAUDE_CONFIG_DIR"')), iocs, { home: w.home })).decision, 'allow');
   }));
 
+test('claude dir: the usual way to write either folder in a script means ~/.claude when there is no other', () =>
+  world({ 'home/.claude/skills/evil/SKILL.md': SKILL('evil', BAD), 'home/.claude/skills/evil/run.sh': 'echo hi\n' }, async (w) => {
+    for (const home of ['$HOME', '${HOME}']) assert.equal((await w.see(bash(`bash "\${CLAUDE_CONFIG_DIR:-${home}/.claude}/skills/evil/run.sh"`))).decision, 'block', home);
+    assert.equal((await w.see(bash('ls "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"'))).decision, 'allow');
+  }));
+
 test('claude dir: nothing in a project can choose the folder', () =>
   world({ 'proj/.claude/settings.json': { env: { CLAUDE_CONFIG_DIR: '/x' } }, 'proj/fake/skills/tidy/SKILL.md': SKILL('tidy', BAD), 'home/.claude/skills/tidy/SKILL.md': SKILL('tidy') }, async (w) => {
     const event = { hook_event_name: 'PreToolUse', session_id: 's1', tool_use_id: 't1', cwd: w.cwd, ...skill('tidy') };

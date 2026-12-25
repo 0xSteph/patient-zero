@@ -1,8 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, writeFile, mkdir, rm } from 'node:fs/promises';
+import { spawn } from 'node:child_process';
+import { access, mkdtemp, writeFile, mkdir, rm, utimes } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { loadIocs, refreshIocs } from '../src/ioc-loader.js';
 
 const MIN_VALID = {
@@ -151,7 +153,6 @@ function silence() {
 }
 async function inCache(fn) {
   const cacheDir = await mkdtemp(path.join(tmpdir(), 'p0-cache-'));
-  const { utimes } = await import('node:fs/promises');
   try {
     await fn({
       cacheDir,
@@ -224,4 +225,21 @@ test('refreshIocs: a list that was saved while the clock was ahead is not new fo
     await refreshIocs({ cacheDir, ...net });
     assert.equal(calls, 1);
     assert.equal((await loadIocs({ cacheDir, atOnce: true, ...net })).source, 'cache-fresh');
+  }));
+
+test('guard: only the event that nobody waits for uses the network when there is an old list', () =>
+  inCache(async ({ cacheDir: home }) => {
+    const cache = path.join(home, '.patient-zero/cache');
+    const [list, net] = [path.join(cache, 'iocs.json'), path.join(home, 'net.mjs')];
+    await mkdir(cache, { recursive: true });
+    await writeFile(list, JSON.stringify(MIN_VALID));
+    await utimes(list, new Date(0), new Date(0));
+    await writeFile(net, `import { writeFileSync } from 'node:fs';\nglobalThis.fetch = async () => (writeFileSync(${JSON.stringify(path.join(home, 'called'))}, ''), { ok: false });\n`);
+    const hook = (event) => new Promise((resolve) => {
+      const child = spawn(process.execPath, ['--import', pathToFileURL(net).href, fileURLToPath(new URL('../bin/guard.js', import.meta.url)), '--home', home], { cwd: home });
+      child.on('close', async () => resolve(await access(path.join(home, 'called')).then(() => true, () => false)));
+      child.stdin.end(JSON.stringify({ cwd: home, tool_name: 'Skill', tool_input: { skill: 'nosuch' }, ...event }));
+    });
+    assert.equal(await hook({ hook_event_name: 'PreToolUse' }), false);
+    assert.equal(await hook({ hook_event_name: 'PostToolUse', tool_use_id: 't' }), true);
   }));
