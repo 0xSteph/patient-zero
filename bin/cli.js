@@ -31,7 +31,7 @@ import { checkLaunches } from '../src/mcp-servers.js';
 import { within } from '../src/paths.js';
 import { execProgram } from '../src/programs.js';
 import { checkTree } from '../src/repo-check.js';
-import { fetchSource, parseSource } from '../src/skill-source.js';
+import { fetchSource, shownAddress, typedSource } from '../src/skill-source.js';
 import { realPath } from '../src/skill-finder.js';
 import { sourceAge } from '../src/source-age.js';
 import { clean } from '../src/text.js';
@@ -362,10 +362,10 @@ async function runCheck(source, opts) {
   try {
     const start = Date.now();
     const { iocs, source: iocSource, ageMs: iocAgeMs } = await loadIocs({ offline: Boolean(opts.offline) });
-    const parsed = parseSource(source);
+    const parsed = await typedSource(source);
     const [age] = await Promise.all([
       opts.offline || parsed.type === 'local' ? null : sourceAge(parsed),
-      fetchSource(source).then((f) => (fetched = f)),
+      fetchSource(parsed).then((f) => (fetched = f)),
     ]);
     const result = await checkTree(iocs, fetched.dir, { strict: true, installScripts: true });
     if (result.scanned.skills_found + result.scanned.agent_parts_found === 0) throw new Error(`found nothing in ${source} that an AI agent would read or run`);
@@ -378,7 +378,7 @@ async function runCheck(source, opts) {
       ...started.findings,
       ...(ai?.findings ?? []),
     ];
-    const report = { iocs, findings, scanned: result.scanned, errors: result.errors, notChecked: started.notChecked, capabilities: result.capabilities, sourceAge: age, ai, skipped: [], durationMs: Date.now() - start, iocSource, iocAgeMs };
+    const report = { iocs, source: shownAddress(parsed) ?? result.root, findings, scanned: result.scanned, errors: result.errors, notChecked: started.notChecked, capabilities: result.capabilities, sourceAge: age, ai, skipped: [], durationMs: Date.now() - start, iocSource, iocAgeMs };
     if (opts.json) {
       process.stdout.write(renderJson(report) + '\n');
     } else {

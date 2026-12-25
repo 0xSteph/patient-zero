@@ -27,6 +27,8 @@ npx patient-zero@latest check owner/repo
 npx patient-zero@latest check https://some-site.example
 ```
 
+A name such as `skills/pdf` is taken for a GitHub repository. If there is also a folder with that name where you are, you are asked to say which: `./skills/pdf` or `github:skills/pdf`. The report starts with what was checked.
+
 It reads what Claude Code would act on: skills, rules, hooks, plugins, mods, MCP servers, commands, agents and project settings, and the scripts those start or tell Claude to run. Then it tells you what the thing can do:
 
 ```text

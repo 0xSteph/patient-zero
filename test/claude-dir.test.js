@@ -14,7 +14,7 @@ import { defaultConfigPaths, scan as scanMcp } from '../src/scanners/mcp.js';
 import { scan as scanSkills } from '../src/scanners/skills.js';
 import { ownerOf } from '../src/owner.js';
 import { realPath } from '../src/skill-finder.js';
-import { BAD, bash, FETCH_AND_RUN, iocs, mcp, ROOT, skill, SKILL, world } from './fixtures/guard-world.js';
+import { BAD, bash, FETCH_AND_RUN, iocs, mcp, NO_PROGRAMS, ROOT, skill, SKILL, world } from './fixtures/guard-world.js';
 
 // CLAUDE_CONFIG_DIR moves everything Claude Code keeps for a user to another folder. People use it to keep a work
 // account and a private one apart.
@@ -34,11 +34,10 @@ const moved = (tree, fn) =>
     }
   });
 
-/** Starts the program with a home folder of its own, and without a PATH: there is no Claude Code to ask for its version. */
-const NO_PATH = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^path$/i.test(k)));
+/** Starts the program with a home folder of its own. */
 function run(program, args, { home, cwd, env = {}, input = '' }) {
   return new Promise((resolve) => {
-    const child = spawn(process.execPath, [path.join(ROOT, program), ...args], { cwd, env: { ...NO_PATH, HOME: home, USERPROFILE: home, P0_SAFE_HOME: home, NO_COLOR: '1', PATIENT_ZERO_IOCS_PATH: path.join(ROOT, 'test/fixtures/iocs-test.json'), ...env } });
+    const child = spawn(process.execPath, [path.join(ROOT, program), ...args], { cwd, env: { ...NO_PROGRAMS, HOME: home, USERPROFILE: home, P0_SAFE_HOME: home, NO_COLOR: '1', PATIENT_ZERO_IOCS_PATH: path.join(ROOT, 'test/fixtures/iocs-test.json'), ...env } });
     let out = '';
     child.stdout.on('data', (d) => (out += d));
     child.stderr.on('data', (d) => (out += d));

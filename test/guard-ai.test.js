@@ -11,6 +11,7 @@ import { CONCERNS } from '../src/ai-review.js';
 import { loadConfig, setAi } from '../src/approvals.js';
 import { approve, setTrust } from '../src/approve-cli.js';
 import { evaluate } from '../src/guard.js';
+import { NO_PROGRAMS } from './fixtures/guard-world.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const IOCS = path.join(ROOT, 'data/iocs.json');
@@ -319,8 +320,7 @@ test('guard ai: nothing for it is loaded until it is needed', async () => {
 
 test('install-guard: --ai turns it on and says where files go, and leaving it out turns it off', () =>
   inProject(async ({ dir, home }) => {
-    // Without a PATH there is no Claude Code to ask for its version.
-    const env = { ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^path$/i.test(k))), PATIENT_ZERO_IOCS_PATH: IOCS };
+    const env = { ...NO_PROGRAMS, PATIENT_ZERO_IOCS_PATH: IOCS };
     const run = async (...args) => {
       const r = await promisify(execFile)(process.execPath, [path.join(ROOT, 'bin/cli.js'), 'install-guard', '--home', home, ...args], { cwd: dir, env }).catch((e) => e);
       return { code: r.code ?? 0, out: stripVTControlCharacters(`${r.stdout}${r.stderr}`), ai: (await loadConfig(home)).ai };
