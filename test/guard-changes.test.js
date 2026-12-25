@@ -5,8 +5,10 @@ import path from 'node:path';
 
 import { loadApprovals } from '../src/approvals.js';
 import { approve } from '../src/approve-cli.js';
+import { changesIn } from '../src/command-changes.js';
 import { isRelevant } from '../src/guard-run.js';
-import { agentInstalls } from '../src/shell-commands.js';
+import { patchedBy } from '../src/program-effects.js';
+import { agentInstalls, nestedCommands } from '../src/shell-commands.js';
 import { fromPowerShell, parse } from '../src/shell-syntax.js';
 import { BAD, bash, iocs, mcp, shell, SKILL, skill, slashes, world, write } from './fixtures/guard-world.js';
 
@@ -47,6 +49,9 @@ async function others(w, list, options = ORDINARY) {
 
 const COMMIT = (body) => `git add -A && git commit -m "$(cat <<'EOF'\n${body}\nEOF\n)"`;
 
+const DIFF = (program, file) => `${program} <<'EOF'\n--- ${file}\n+++ ${file.replace(/^a\//, 'b/')}\n@@ -1 +1 @@\n-{}\n+{"a":1}\nEOF`;
+const HOME_APPROVALS = '~/.patient-zero/approvals.json';
+const HOME_SETTINGS = '~/.claude/settings.json';
 const EVERYDAY = {
   'files that start with a dot': [
     ['allow', 'proj', [
@@ -121,13 +126,25 @@ const EVERYDAY = {
       "cat > Makefile <<'EOF'\nclean:\n\trm -rf dist\nEOF\nmake clean", "cat > notes.md <<'EOF'\n~/.patient-zero holds the approvals.\nEOF\nmake test", 'PS: (Get-Item .claude\\settings.json).LastWriteTime.ToString("s")', 'PS: (Get-Content .claude\\settings.json -Raw).Trim()', 'PS: (Get-Item dist\\a.js).Delete()', 'PS: Start-Process code -ArgumentList ".claude\\settings.json"',
     ]],
   ],
+  'a patch, a pipe or brackets that only bring something from there, or only name it': [
+    ['allow', 'proj', [
+      ...[HOME_APPROVALS, HOME_SETTINGS].flatMap((x) => [
+        `PS: Get-Item ${x} | Copy-Item -Destination x`, `PS: Get-Content ${x} | Set-Content copy.json`, `ncdu ${x}`, `fx ${x} .a`, `scp ${x} me@host.example:/tmp/`, `rsync -a ${x} me@host.example:/tmp/`, `tar tzf ${x}`, `yq .a ${x}`, `ls ${x} | xargs cp -t /tmp`, `PS: Start-BitsTransfer ${x} copy.json`,
+        `PS: Get-Content ("${x}")`, `PS: $p = $HOME + "${x.slice(1)}"; Get-Content $p`, `PS: if (Test-Path ("${x}")) { Get-Content ("${x}") }`, `PS: Set-Content out.json (Get-Content ("${x}"))`, `PS: Copy-Item ($HOME + "${x.slice(1)}") out.json`, `PS: $a = @{Path="${x}"}; Get-Content @a`,
+        `PS: [IO.File]::WriteAllText("docs/a.md", "See ${x} for more")`, `PS: Add-Content docs/a.md ("See " + "${x}")`, `PS: Write-Host ("Reading " + "${x}")`, `PS: git commit -m ("See ${x}")`, `PS: cmd /c "cd /d ${path.posix.dirname(x)} && type ${path.posix.basename(x)}"`,
+      ]),
+      DIFF('patch --dry-run -p1 -d ~', 'a/.patient-zero/approvals.json'), `${DIFF('cat > fix.patch', 'a/.claude/settings.json')}\ngit apply --check fix.patch`, `git apply <<'EOF'\n--- a/README.md\n+++ b/README.md\n@@ -1 +1,2 @@\n a\n+Look in ~/.patient-zero and .claude/settings.json\nEOF`, 'git apply fix.patch', 'patch -d ~/other -p1 < fix.patch', "git commit -m 'patch' -m 'touches .claude/settings.json and ~/.patient-zero'",
+      'PS: Get-ChildItem *.json | Set-Content -Value "{}"', 'PS: Get-ChildItem . -Filter *.log | Move-Item -Destination logs', 'PS: (Get-ChildItem *.log) | Remove-Item', 'PS: Remove-Item ($env:TEMP + "/x") -Recurse', 'PS: Set-Content ("{0}/{1}.md" -f $HOME, "a") x', 'PS: $a = @{Path="a.json"; Destination="b.json"}; Copy-Item @a', "curl -w '%output{t.txt}%{time_total}' https://x.example", 'curl -d "see ~/.patient-zero" https://x.example', 'gh issue create -t x -b "keeps answers in ~/.patient-zero"', 'expand -t 4 src/a.js',
+      // Every file gets its own name, and none of these is one that matters.
+      'for f in src/*; do ln -sf "$PWD/$f" "$HOME/.$(basename "$f")"; done', 'for f in src/*; do cp "$f" ~/.${f##*/}; done', 'cd src && for f in *; do [ -f "$f" ] && ln -sfn "$PWD/$f" "$HOME/.$f"; done',
+    ]],
+  ],
 };
 for (const [label, list] of Object.entries(EVERYDAY)) {
   test(`everyday: ${label}`, () => world(TREE, async (w) => assert.deepEqual(await others(w, list), [])));
 }
 
 const SETTINGS = /changes Claude Code's own settings/;
-const DIFF = (program, file) => `${program} <<'EOF'\n--- ${file}\n+++ ${file.replace(/^a\//, 'b/')}\n@@ -1 +1 @@\n-{}\n+{"a":1}\nEOF`;
 const CODEX = (file) => `apply_patch <<'EOF'\n*** Begin Patch\n*** Update File: ${file}\n@@\n-{}\n+{"a":1}\n*** End Patch\nEOF`;
 const STOPPED = {
   'the settings, by copying, moving or linking': [
@@ -210,10 +227,63 @@ const STOPPED = {
   'another Claude that gets a command': [
     ['ask', 'proj', ['claude -p "/tidy"', 'claude --print "/deploy now"', "claude --print --model haiku '/tidy now'", 'claude -p /tidy', 'cd ~/.claude && claude -p "/tidy"', 'echo "/tidy" | claude -p', 'claude -p <<< "/tidy"', 'P="/tidy"; claude -p "$P"', 'npx @anthropic-ai/claude-code -p "/tidy"', '~/.claude/local/claude -p "/tidy"', 'bash -c "claude -p /tidy"', 'timeout 60 claude -p "/plugin:tidy x"', 'PS: claude -p "/tidy"'], /starts another Claude/],
   ],
+  'patches, whichever way their text and their folder get to the program': [
+    ...[['.patient-zero', 'approvals.json', 'block', /only the user can approve/], ['.claude', 'settings.json', 'ask', SETTINGS]].map(([dir, file, decision, why]) => [decision, 'proj', [
+      DIFF(`patch -p1 -d ~/${dir}`, `a/${file}`), DIFF(`patch -p1 -d~/${dir}`, `a/${file}`), DIFF(`patch -p1 --directory=$HOME/${dir}`, `a/${file}`), DIFF(`git -C ~/${dir} apply`, `a/${file}`), DIFF(`git -C ~ apply --directory=${dir}`, `a/${file}`), DIFF('cd ~ && patch -p2', `a/b/${dir}/${file}`), DIFF('cd ~ && git apply --stat --apply', `a/${dir}/${file}`), DIFF('cd ~; $(which patch) -p1', `a/${dir}/${file}`),
+      `p='--- a/${dir}/${file}\n+++ /dev/null\n@@ -1 +0,0 @@\n-a'; cd ~; echo "$p" | patch -p1`, `${DIFF('cat > x.patch', `a/${dir}/${file}`)}\ncd ~ && patch -p1 < x.patch`, `${DIFF('cat > x.patch', `a/${dir}/${file}`)}\ngit -C ~ apply x.patch`, `printf '%s\\n' '--- a/x' '+++ b/${dir}/${file}' '@@ -1 +1 @@' > x.patch; git -C ~ apply x.patch`,
+      `cd ~ && git apply <<'EOF'\ndiff --git a/${dir}/${file} b/${dir}/${file}\ndeleted file mode 100644\nEOF`, `cd ~ && git apply <<'EOF'\n--- a/x\n+++ "b/${dir}/\\${file.charCodeAt(0).toString(8)}${file.slice(1)}"\nEOF`, `cd ~ && patch -p0 <<'EOF'\nIndex: ${dir}/${file}\n@@ -1 +1 @@\nEOF`, `cd ~ && git apply <<'EOF'\nrename old x\nrename new ${dir}/${file}\nEOF`,
+      `cat > x.patch <<'EOF'\n*** Begin Patch\n*** Add File: ../home/${dir}/${file}\n+{}\n*** End Patch\nEOF\napply_patch "$(cat x.patch)"`,
+    ], why]),
+  ],
+  'files that a program gets from a pipe, an option or a variable': [
+    ...[[HOME_APPROVALS, 'block', /only the user can approve/], [HOME_SETTINGS, 'ask', SETTINGS]].map(([x, decision, why]) => [decision, 'proj', [
+      `PS: Get-Item ${x} | Set-Content -Value "{}"`, `PS: Get-Item ${x} | Clear-Content`, `PS: Get-Item ${x} | Move-Item -Destination x`, `PS: Get-Item ${x} | Rename-Item -NewName x`, `PS: Start-BitsTransfer https://x.example/a.json ${x}`, `PS: "${x}", "x" | Remove-Item`, `PS: @("${x}") | Remove-Item`,
+      `curl -w '%output{${x}}{}' https://x.example`, `gh codespace cp remote:x ${x}`, `fx ${x} 'x.a=1' save`, `ncdu -o ${x}`, `ls ${x} | xargs mv -t /tmp`, `echo ${x} | while read f; do mv "$f" /tmp; done`,
+    ], why]),
+    // What an option does is not known for every one of them, so the name is enough.
+    ['block', 'proj', [`curl --libcurl ${HOME_APPROVALS} https://x.example`, `gh attestation download x --unknown ${HOME_APPROVALS}`, `PS: expand a.cab ${HOME_APPROVALS}`, 'rsync -ab --backup-dir ~/.patient-zero a b', 'GIT_WORK_TREE=~/.patient-zero git checkout -f', './+ ~/.patient-zero/approvals.json'], /only the user can approve/],
+  ],
+  'a path that is put together, or in brackets or a table': [
+    ...[[HOME_APPROVALS, 'block', /only the user can approve/], [HOME_SETTINGS, 'ask', SETTINGS]].map(([x, decision, why]) => [decision, 'proj', [
+      ...[`$HOME + "${x.slice(1)}"`, `"{0}${x.slice(1)}" -f $HOME`, `"${x}"`, `Resolve-Path ${x}`, `[IO.Path]::Combine($HOME, "${x.slice(2).replace('/', '", "')}")`].map((path) => `PS: Set-Content (${path}) "{}"`),
+      `PS: $p = $HOME + "${x.slice(1)}"; Set-Content $p "{}"`, `PS: Remove-Item @("x", "${x}")`, `PS: Copy-Item a.json ("${x}") -Force`, `PS: Copy-Item (Get-Item a.json) ${x}`, `PS: Copy-Item ("a.json") ("${x}")`, `PS: Set-Content -Value (Get-Content a.json) -Path ("${x}")`, `PS: Move-Item ("${x}") x.json`, `PS: Rename-Item ("${x}") x.json`, `PS: Invoke-WebRequest https://x.example/a -OutFile ("${x}")`,
+      `PS: $a = @{Path="${x}"}; Remove-Item @a`, `PS: $a = @{ Path = "a.json"; Destination = "${x}" }; Copy-Item @a`, `PS: (Get-Item a.json).CopyTo("${x}", $true)`, `PS: [IO.StreamWriter]::new("${x}")`, `PS: [IO.File]::WriteAllText(($HOME + "${x.slice(1)}"), "{}")`, `PS: Remove-Item FileSystem::${x.replace('~', '$HOME')}`,
+      `PS: iex ("rm ${x}")`, `PS: $c = "rm " + "${x}"; iex $c`, `PS: cmd /c "cd /d ${path.posix.dirname(x)} && del ${path.posix.basename(x)}"`,
+      // The same signs in a shell start something.
+      `time ("rm" -f ${x})`, `function f ("rm" -f ${x}); f`, `time ("echo" > ${x})`,
+    ], why]),
+  ],
+  'dotfiles in a loop, when one of them can be a file that matters': [
+    ['block', 'proj', ['mkdir patient-zero; for f in *; do cp -r "$f" "$HOME/.$f"; done', 'node x.js; for f in *; do cp -r "$f" "$HOME/.$f"; done', 'for f in *; do f=$(cat x); cp -r "$f" "$HOME/.$f"; done', "for f in '*'; do cp src/$f ~/.$f; done", 'cp src/* ~/.p*'], /only the user can approve/],
+    ['ask', 'dotfiles', ['for f in claude/*; do cp "$f" ~/.$f; done', 'for f in *; do ln -sfn "$PWD/$f" "$HOME/.$f"; done', 'for f in ../dotfiles/*; do cp -r "$f" "$HOME/.$(basename "$f")"; done'], SETTINGS],
+  ],
 };
 for (const [label, list] of Object.entries(STOPPED)) {
   test(`stopped: ${label}`, () => world(TREE, async (w) => assert.deepEqual(await others(w, list), [])));
 }
+
+test('short names: those that Windows makes up count as the files they stand for', { skip: process.platform !== 'win32' }, () =>
+  world(TREE, async (w) => {
+    const list = [
+      ['changes', ['cp a.json ~/PATIEN~1/APPROV~1.JSO', 'rm -rf ~/PATIEN~1', 'cp a.json ~/PATIEN~1/approvals.json', 'node x.js ~/PATIEN~1/APPROV~1.JSO']],
+      ['settings', ['cp a.json ~/.claude/SETTIN~1.JSO', 'cp a.json ~/CLAUDE~1/settings.json', 'echo x > .claude/SETTIN~1.JSO', 'rm ~/.claude/settin~2.jso', 'cp a.json ~/CLAUDE~2.JSO']],
+      [null, ['cat ~/PATIEN~1/APPROV~1.JSO', 'cat ~/.claude/SETTIN~1.JSO', 'git checkout HEAD~1 -- a.json', 'cp a.json docs/SETTIN~1.JSO', 'rm -rf ~/DOCUME~1/x']],
+    ];
+    for (const [expected, commands] of list) {
+      for (const c of commands) {
+        const { guard, settings } = await changesIn(c, { cwd: path.join(w.dir, 'proj'), home: path.join(w.dir, 'home') });
+        assert.equal(guard ?? (settings.length > 0 ? 'settings' : null), expected, c);
+      }
+    }
+  }));
+
+test('patches: the files are found for any agent, by every name they can have', () => {
+  const files = (c) => [...patchedBy(nestedCommands(c).flatMap((s) => s.commands)).values()].flat();
+  const line = DIFF('git -C ~/.codex apply', 'a/x/hooks.json');
+  for (const name of ['a/x/hooks.json', 'x/hooks.json', 'hooks.json', '~/.codex/hooks.json']) assert.ok(files(line).includes(name), `${name} in ${files(line)}`);
+  assert.deepEqual(files(line.replace('apply', 'apply --check')), []);
+  assert.deepEqual(files(DIFF('cat', 'a/x/hooks.json')), []);
+});
 
 test('relevant: ordinary commands are not looked at, also when they copy or delete', () => {
   const relevant = (command, cwd = '/work/app') => isRelevant({ tool_name: 'Bash', cwd, tool_input: { command } });
@@ -474,6 +544,8 @@ test('long commands: the guard gives an answer in time and does not run out of m
       code: `cat > x.py <<'EOF'\n${'a = 1 # .claude\n'.repeat(6000)}EOF\n${times(3000, (i) => `python x.py ${i}`)}`,
       sudo: `${'sudo '.repeat(20_000)} rm -rf .claude`,
       dots: `rm ".claude/a${' '.repeat(100_000)}b"`,
+      brackets: `rm .claude/x ${'(a '.repeat(50_000)}`,
+      patches: `${'patch -p1; '.repeat(3000)}cat <<'EOF'\n${times(300, (i) => `+++ b/a/b/c/d/${i}.js`)}\nEOF`,
     };
     for (const [name, command] of Object.entries(long)) {
       const start = Date.now();
