@@ -36,9 +36,9 @@ export function describeAll(unread) {
 const PRIVATE = new RegExp(
   [
     String.raw`(?:^|/)(?:\.env(?:\.(?!example|sample|template)[\w.-]+)?|\.envrc|(?!example|sample|template)[\w-][\w.-]*\.env)$`,
-    String.raw`(?:^|/)(?:\.npmrc|[._]netrc|\.pypirc|\.git-credentials|\.htpasswd|credentials(?:\.json)?|kubeconfig|\.kube/config|\.docker/config\.json)$`,
-    String.raw`(?:^|/)(?:secrets?\.(?:ya?ml|json|toml)|(?:client_secret|service[-_]account)[\w.-]*\.json|id_(?:rsa|ed25519|ecdsa|dsa))$`,
-    String.raw`\.(?:pem|key|p12|pfx|kdbx|tfvars|tfvars\.json)$`,
+    String.raw`(?:^|/)(?:\.npmrc|[._]netrc|\.pypirc|\.pgpass|\.my\.cnf|\.htpasswd|(?:[\w.-]*[._-])?credentials(?:\.json|\.toml)?|\.codex/auth\.json|kubeconfig|\.kube/config|\.dockercfg|\.docker/config\.json)$`,
+    String.raw`(?:^|/)(?:secrets?\.(?:ya?ml|json|toml)|(?:client_secret|service[-_]?account)(?![\w.-]*schema)[\w.-]*\.json|id_(?:rsa|ed25519|ecdsa|dsa))$`,
+    String.raw`\.(?:pem|key|ppk|p12|pfx|kdbx|tfvars|tfvars\.json|tfstate|tfstate\.backup)$`,
   ].join('|'),
   'i',
 );
@@ -67,6 +67,8 @@ function isRemote(p, root) {
 /** Windows takes both slashes, also in a link that git wrote down on another system. */
 const inParts = (p) => p.split(process.platform === 'win32' ? /[\\/]+/ : /\/+/).filter((part) => part !== '' && part !== '.');
 const MAX_HOPS = 40;
+/** How much links may add to one path. Each can hold thousands of folders, and that for every file takes minutes. */
+const MAX_LINKED_PARTS = 400;
 
 /**
  * Where a path really leads. Links are followed one at a time and never to another machine: looking up
@@ -82,7 +84,7 @@ export async function locate(from, p) {
   const start = path.isAbsolute(p) ? path.parse(path.resolve(from, p)).root : from;
   let at = start;
   let ahead = inParts(path.isAbsolute(p) ? p.slice(path.parse(p).root.length) : p);
-  for (let hops = 0; ahead.length > 0; ) {
+  for (let hops = 0, added = 0; ahead.length > 0; ) {
     const part = ahead.shift();
     if (part === '..') {
       at = path.dirname(at);
@@ -97,12 +99,14 @@ export async function locate(from, p) {
       at = next;
       continue;
     }
-    hops += 1;
-    if (hops > MAX_HOPS) return undefined;
     if (isRemote(to, from)) return null;
     const plain = to.replace(/^\\\\[?.]\\(?=[A-Za-z]:)/, '');
     if (path.isAbsolute(plain)) at = path.parse(path.resolve(at, plain)).root;
-    ahead = [...inParts(path.isAbsolute(plain) ? plain.slice(path.parse(plain).root.length) : plain), ...ahead];
+    const parts = inParts(path.isAbsolute(plain) ? plain.slice(path.parse(plain).root.length) : plain);
+    hops += 1;
+    added += parts.length;
+    if (hops > MAX_HOPS || added > MAX_LINKED_PARTS) return undefined;
+    ahead = [...parts, ...ahead];
   }
   // No links are left, so this only finds out how the names are really spelled.
   return realpath(at).catch(() => undefined);
@@ -121,40 +125,47 @@ const clones = new Map();
  */
 export function rememberClone(root, { links, submodules, ignoresCase = false }) {
   const fold = ignoresCase ? (name) => name.normalize('NFC').toLowerCase() : (name) => name;
-  clones.set(root, { links: new Map([...links].map(([name, to]) => [fold(name), to])), submodules, fold });
+  clones.set(root, { links: new Map([...links].map(([name, to]) => [fold(name), to])), submodules, fold, above: '' });
 }
 export function forgetClone(root) {
   for (const dir of [...clones.keys()]) if (within(root, dir)) clones.delete(dir);
 }
 
-/** What is remembered about a folder, which can be one inside a download. Its names are relative to that folder. */
+/**
+ * What is remembered about a folder, which can be one inside a download. The names of `links` start at the top of
+ * it, and `above` is the way from there to the folder: a link can lead out of the folder and back into it.
+ */
 function cloneAt(root) {
   if (clones.size === 0 || clones.has(root)) return clones.get(root);
   const top = [...clones.keys()].find((dir) => within(dir, root));
   if (top === undefined) return undefined;
-  const { links, submodules, fold } = clones.get(top);
-  const start = `${fold(relativeTo(top, root))}/`;
+  const { links, submodules, fold, above } = clones.get(top);
+  const start = `${relativeTo(top, root)}/`;
   const depth = start.split('/').length - 1;
   const part = {
-    links: new Map([...links].filter(([name]) => name.startsWith(start)).map(([name, to]) => [name.slice(start.length), to])),
-    submodules: submodules.filter((name) => fold(name).startsWith(start)).map((name) => name.split('/').slice(depth).join('/')),
+    links,
+    submodules: submodules.filter((name) => fold(name).startsWith(fold(start))).map((name) => name.split('/').slice(depth).join('/')),
     fold,
+    above: above + start,
   };
   clones.set(root, part);
   return part;
 }
-/** Where the stored link with this name leads, for each name in `root`. Nothing when there are no such links. */
+/** The clone that `root` is in, when it has such links. */
 function storedLinks(root) {
   const clone = cloneAt(root);
-  return clone?.links.size > 0 ? (name) => clone.links.get(clone.fold(name)) : undefined;
+  return clone?.links.size > 0 ? clone : undefined;
 }
+/** Where the stored link with this name leads. */
+const leadsTo = ({ links, fold, above }, name) => links.get(fold(above + name));
 export const submodulesOf = (root) => cloneAt(root)?.submodules ?? [];
 
 /** Where `rel` is once every stored link in it is followed, or null when that leaves the folder. */
-function resolveStored(leadsTo, rel) {
+function resolveStored({ links, fold, above }, rel) {
   let ahead = inParts(rel);
-  const at = [];
-  for (let hops = 0; ahead.length > 0; ) {
+  const top = above.split('/').slice(0, -1);
+  const at = [...top];
+  for (let hops = 0, added = 0; ahead.length > 0; ) {
     const part = ahead.shift();
     if (part === '..') {
       if (at.length === 0) return null;
@@ -162,41 +173,44 @@ function resolveStored(leadsTo, rel) {
       continue;
     }
     at.push(part);
-    const to = leadsTo(at.join('/'));
+    const to = links.get(fold(at.join('/')));
     if (to === undefined) continue;
+    const parts = inParts(to);
     hops += 1;
-    if (hops > MAX_HOPS || to === '' || /^(?:[\\/]|[A-Za-z]:)/.test(to)) return null;
+    added += parts.length;
+    if (hops > MAX_HOPS || added > MAX_LINKED_PARTS || to === '' || /^(?:[\\/]|[A-Za-z]:)/.test(to)) return null;
     at.pop();
-    ahead = [...inParts(to), ...ahead];
+    ahead = [...parts, ...ahead];
   }
-  return at.join('/');
+  return top.every((name, i) => fold(at[i] ?? '') === fold(name)) ? at.slice(top.length).join('/') : null;
 }
 
 /** Where to open a file or folder. The same as its name, except behind a stored link. */
 export function onDisk(root, rel) {
-  const links = storedLinks(root);
-  return path.join(root, (links && resolveStored(links, rel)) ?? rel);
+  const clone = storedLinks(root);
+  return path.join(root, (clone && resolveStored(clone, rel)) ?? rel);
 }
 
 /** @param {import('node:fs').Dirent} entry the last part of `rel` */
 export function isLink(root, rel, entry) {
   if (entry.isSymbolicLink()) return true;
-  const links = storedLinks(root);
-  if (!links) return false;
-  const dir = resolveStored(links, path.posix.dirname(rel));
-  return links(dir ? `${dir}/${entry.name}` : entry.name) !== undefined;
+  const clone = storedLinks(root);
+  if (!clone) return false;
+  const dir = resolveStored(clone, path.posix.dirname(rel));
+  return leadsTo(clone, dir ? `${dir}/${entry.name}` : entry.name) !== undefined;
 }
 
 /**
  * What a path leads to, or why it was not followed.
  * @param {string} root a real path
  * @param {string} rel relative to it. An absolute path works too
- * @returns {Promise<{ target: string, info: import('node:fs').Stats, why?: undefined } | { why: string, target?: string }>}
- *   `target` is a real path. Next to `why` it is only there when it can be looked at without asking another machine.
+ * @returns {Promise<{ target: string, info: import('node:fs').Stats, why?: undefined } | { why: string, target?: string, info?: import('node:fs').Stats }>}
+ *   `target` is a real path. Next to `why` it is only there when it can be looked at without asking another machine,
+ *   and `info` when it is in the folder and all that is wrong is that its name says it holds secrets.
  */
 export async function follow(root, rel) {
-  const links = path.isAbsolute(rel) ? undefined : storedLinks(root);
-  const at = links ? resolveStored(links, rel) : rel;
+  const clone = path.isAbsolute(rel) ? undefined : storedLinks(root);
+  const at = clone ? resolveStored(clone, rel) : rel;
   if (at === null) return { why: 'outside' };
   // Also behind a stored link: what a system makes of a name is not left to the names alone.
   const target = await locate(root, at);
@@ -204,10 +218,10 @@ export async function follow(root, rel) {
   if (target === undefined) return { why: 'missing' };
   if (!within(root, target)) return { why: 'outside', target };
   // Found under a spelling this does not know. The small file that git wrote is not what the agent will open.
-  if (links && at !== '' && links(relativeTo(root, target)) !== undefined) return { why: 'unclear' };
+  if (clone && at !== '' && leadsTo(clone, relativeTo(root, target)) !== undefined) return { why: 'unclear' };
   const info = await stat(target).catch(() => null);
   if (!info?.isFile() && !info?.isDirectory()) return { why: 'missing' };
-  if (holdsSecrets(relativeTo(root, target)) && !holdsSecrets(rel)) return { why: 'secret' };
+  if (holdsSecrets(relativeTo(root, target)) && !holdsSecrets(rel)) return { why: 'secret', target, info };
   return { target, info };
 }
 
@@ -233,7 +247,8 @@ export const CODE_NAME = /\.(?:[cm]?[jt]sx?|py|sh|bash|zsh|ps1|psm1|bat|cmd|vbs|
  *   `partly` means that something behind the link can change without changing any of them
  */
 export async function markLink(root, rel, { why, target }, words = new Set()) {
-  const text = await readlink(path.join(root, rel)).catch(() => storedLinks(root)?.(rel) ?? '');
+  const clone = storedLinks(root);
+  const text = await readlink(path.join(root, rel)).catch(() => (clone && leadsTo(clone, rel)) ?? '');
   const itself = [rel, sha256(`${why} ${text}`)];
   if (why !== 'outside' || !target) return { marks: [itself], partly: false };
 

@@ -1,6 +1,7 @@
-import { mkdir, readFile, realpath, stat, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { lstat, mkdir, readFile, realpath, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { forgetClone, lookInside, rememberClone } from './paths.js';
+import { follow, forgetClone, lookInside, rememberClone } from './paths.js';
 import { execProgram } from './programs.js';
 import { temporaryFolder } from './temporary.js';
 import { clean } from './text.js';
@@ -10,6 +11,8 @@ const FETCH_TIMEOUT_MS = 20_000;
 const MAX_FILE_BYTES = 8 * 1024 * 1024;
 const MAX_INDEX_BYTES = 8 * 1024 * 1024;
 const MAX_REMOTE_FILES = 3000;
+/** No system takes a longer link. */
+const MAX_LINK_BYTES = 4096;
 
 /**
  * Work out what a `skills add` source refers to. Mirrors the forms the skills CLI accepts:
@@ -41,12 +44,15 @@ export function parseSource(source) {
 export async function fetchSource(source, { cwd = process.cwd(), execFn = execProgram, fetchFn = fetch } = {}) {
   const parsed = typeof source === 'string' ? parseSource(source) : source;
   if (parsed.type === 'local') {
-    // A plugin's folder in a marketplace can be a link, which git may have written down as a small file.
-    const linked = parsed.inside && (await lookInside(await realpath(parsed.inside), path.relative(parsed.inside, parsed.path).split(path.sep).join('/')));
-    if (linked?.info.isDirectory()) return { dir: linked.target, revision: null, cleanup: async () => {} };
+    if (parsed.inside) {
+      // A plugin's folder in a marketplace can be a link, which git may have written down as a small file.
+      const name = path.relative(parsed.inside, parsed.path).split(path.sep).join('/');
+      const { target, info, why } = await follow(await realpath(parsed.inside), name);
+      if (!info?.isDirectory()) throw new Error(why === 'outside' || why === 'network' ? `its folder ${name} is a link out of the marketplace` : `${name} is not a folder`);
+      return { dir: target, revision: null, cleanup: async () => {} };
+    }
     const dir = path.resolve(cwd, parsed.path.replace(/^~(?=[\\/]|$)/, process.env.HOME ?? process.env.USERPROFILE ?? '~'));
-    const name = parsed.inside ? path.relative(parsed.inside, parsed.path) : parsed.path;
-    if (!(await stat(dir).catch(() => null))?.isDirectory()) throw new Error(`${name} is not a folder`);
+    if (!(await stat(dir).catch(() => null))?.isDirectory()) throw new Error(`${parsed.path} is not a folder`);
     return { dir, revision: null, cleanup: async () => {} };
   }
 
@@ -129,17 +135,23 @@ async function notInFiles(dir, execFn) {
   const links = new Map();
   const submodules = [];
   for (const entry of stdout.split('\0')) {
-    const [, mode, name] = /^(120000|160000) \w+ \d\t([\s\S]+)$/.exec(entry) ?? [];
+    const [, mode, id, name] = /^(120000|160000) (\w+) \d\t([\s\S]+)$/.exec(entry) ?? [];
     if (mode === '160000') submodules.push(name);
     if (mode !== '120000') continue;
     const file = path.join(dir, name);
-    const small = await stat(file).then((s) => s.isFile() && s.size <= 4096, () => false);
-    links.set(name, small ? await readFile(file, 'utf8') : '');
+    const info = await lstat(file).catch(() => null);
+    const bytes = info?.isFile() && info.size <= MAX_LINK_BYTES ? await readFile(file) : null;
+    // Where letter case is ignored, a file or folder can have the same name, and then only one of the two is there.
+    if (info && (!bytes || blobId(bytes, id) !== id)) continue;
+    links.set(name, bytes ? bytes.toString('utf8') : '');
   }
   // Asked of the disk and not of the system, because both kinds exist on each.
   const ignoresCase = await stat(path.join(dir, '.GIT')).then(() => true, () => false);
   return { links, submodules, ignoresCase };
 }
+
+/** The name git gives to these contents, with the same hash as in `like`. */
+const blobId = (bytes, like) => createHash(like.length === 40 ? 'sha1' : 'sha256').update(`blob ${bytes.length}\0`).update(bytes).digest('hex');
 
 /** Download every skill a site lists in its well-known index. */
 async function download(siteUrl, dir, fetchFn) {
