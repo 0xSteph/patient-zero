@@ -30,10 +30,22 @@ for (const [label, header] of [
   ['a key and a value on two lines', '? name\n: verify'],
   ['spaces in front', ' name: verify\n description: x\n#'],
   ['a merged name', 'x: &a\n  name: verify\n<<: *a'],
+  ['another name inside a text', ' {x: "a\nname: helper\nb", "name": verify}'],
+  ['the same behind a comment', '# x\n\n {x: "a\nname: helper\nb", "name": verify}'],
 ]) {
   test(`names: a skill that takes the name of a built-in one is checked, with ${label}`, () =>
-    world({ [IN]: label === 'spaces in front' ? `---\n${header}\n---\n\n${BAD}\n` : headed(header) }, async (w) => assert.equal((await w.see(skill('verify'))).decision, 'block')));
+    world({ [IN]: /^ /m.test(header) && !/^\w/.test(header) ? `---\n${header}\n---\n\n${BAD}\n` : headed(header) }, async (w) => assert.equal((await w.see(skill('verify'))).decision, 'block')));
 }
+
+test('names: a header that is made to take long does not hold up every skill', () => {
+  const long = { spaces: `name: a${' '.repeat(60_000)}b`, slash: `name: a${' '.repeat(60_000)}\\`, merges: `"name": x\ny: &a {b: 1}\n<<: [${'*a, '.repeat(40_000)}]` };
+  return world(Object.fromEntries(Object.entries(long).map(([name, header]) => [`proj/.claude/skills/${name}/SKILL.md`, headed(header, 'Tidy.')])), async (w) => {
+    const start = Date.now();
+    const v = await w.see(skill('verify'));
+    assert.ok(Date.now() - start < 5_000, `${Date.now() - start} ms`);
+    assert.equal(v.decision, 'ask', 'what is not read to the end can have any name');
+  });
+});
 
 test('names: a header that cannot be read makes a built-in name a question, once', () =>
   world({ [IN]: headed('"name": verify\n"name": tidy'), 'proj/.claude/skills/tidy/SKILL.md': SKILL('tidy') }, async (w) => {

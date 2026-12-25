@@ -194,14 +194,19 @@ async function commandFiles(root, leaf, depth) {
   return out;
 }
 
-/** How much of a file is read to find the end of its header. */
+/**
+ * How much of a file is read to find the end of its header. The first is also the longest header that is read as YAML,
+ * because one that was made for it can keep a YAML reader busy for minutes.
+ */
 const QUICK_HEADER = 8 * 1024;
 const MAX_HEADER = 256 * 1024;
-const PLAIN_NAME = /^name\s*:\s*(.+?)\s*$/gm;
+const PLAIN_NAME = /^name\s*:\s*(\S.*)$/gm;
 /** Without a backslash, a type, an anchor or a block, YAML and a simple reading agree. */
 const PLAIN_VALUE = /^(?:[\w.-][^\\]*|"[^"\\]*"|'[^'\\]*')$/;
 /** The start of a line that can set a key in a way that does not look like one. */
 const UNUSUAL_KEY = /^[?{"'&!*]/m;
+/** After comments, a plain key at the margin. Inside a `{` that is not there, a line can look like a key and be text. */
+const PLAIN_START = /^(?:[ \t]*(?:#[^\r\n]*)?[\r\n])*\w/;
 
 /**
  * The names a skill gives itself. Nearly every header has one plain line for it. Any other is read the way YAML
@@ -221,9 +226,11 @@ async function declaredNames(file) {
     if (!whole && !frontmatter(text)) ({ text, whole } = await read(MAX_HEADER));
     const header = frontmatter(text);
     if (!header) return { names: [], unclear: !whole };
-    const found = [...header.matchAll(PLAIN_NAME)].map((m) => m[1].replace(/\s+#.*$/, ''));
+    const found = [...header.matchAll(PLAIN_NAME)].map((m) => m[1].split(/\s#/, 1)[0].trim());
     const names = found.map((v) => v.replace(/^(["'])(.*)\1$/, '$2'));
-    if (names.length > 0 ? found.every((v) => PLAIN_VALUE.test(v)) && !UNUSUAL_KEY.test(header) : !/\bname\b|\\/.test(header)) return { names, unclear: false };
+    const plain = PLAIN_START.test(header) && !UNUSUAL_KEY.test(header) && found.every((v) => PLAIN_VALUE.test(v));
+    if (names.length > 0 ? plain : !/\bname\b|\\/.test(header)) return { names, unclear: false };
+    if (header.length > QUICK_HEADER) return { names, unclear: true };
     try {
       const { name } = (await import('yaml')).parse(header, { merge: true, logLevel: 'error' }) ?? {};
       return { names: [...names, String(name ?? '').trim()].filter(Boolean), unclear: false };
