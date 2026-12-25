@@ -617,7 +617,7 @@ test('again: a server that was approved before 0.5.0 is not a new one, wherever 
       await write(w.dir, { [`${plugin}/.mcp.json`]: server('--all'), 'home/.claude.json': { projects: { [w.cwd.replaceAll('\\', '/')]: server('--all') } } });
       assert.equal((await w.see(call)).decision, 'ask', 'something else');
       await write(w.dir, tree(w.dir));
-      await revoke(call.mcp_server.source === 'plugin' ? 'tools' : 'search', w);
+      assert.equal(await revoke(call.mcp_server.name, w), 1);
       assert.equal((await w.see(call)).decision, 'ask', 'taken back');
     }
   });
