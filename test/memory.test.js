@@ -331,6 +331,24 @@ for (const [label, change] of [
     }));
 }
 
+for (const [label, files, run] of [
+  ['a hook', { 'hooks/hooks.json': HOOK('node "${CLAUDE_PLUGIN_ROOT}/lib/start.cache" >> "${CLAUDE_PLUGIN_ROOT}/run.log"') }, 'lib/start.cache'],
+  ['its instructions', { 'SKILL.md': SKILL('tidy', 'Run `bash lib/start.log > run.log` first.') }, 'lib/start.log'],
+]) {
+  test(`changed plugin: a file that ${label} runs is code, also when it is called a log or a cache`, () =>
+    world({ ...TIDY_PLUGIN, ...Object.fromEntries(Object.entries({ ...files, [run]: '1\n', 'run.log': '1\n' }).map(([k, v]) => [`${TIDY}/${k}`, v])) }, async (w) => {
+      assert.equal(await w.yes(skill('tidy')), 'ask');
+      const at = path.join(w.dir, TIDY);
+      await write(at, { 'run.log': '1\n2\n', 'other.cache': 'x' });
+      assert.deepEqual([await notice(w), (await w.see(skill('tidy'))).decision], [null, 'allow'], 'a real log is no change');
+      await write(at, { [run]: '2\n' });
+      if (label === 'a hook') assert.match(await notice(w), CHANGED);
+      const v = await w.see(skill('tidy'));
+      assert.equal(v.decision, 'ask');
+      assert.ok(v.reason.includes(`Changed      ${run}`), v.reason);
+    }));
+}
+
 test('changed plugin: one from a folder on this machine is named after an update that adds or changes a hook', () =>
   world({ 'work/.claude-plugin/marketplace.json': { name: 'work', plugins: [{ name: 'fmt', source: './fmt' }] }, 'work/fmt/.claude-plugin/plugin.json': { name: 'fmt' }, 'work/fmt/skills/fmt/SKILL.md': SKILL('fmt') }, async (w) => {
     const shop = path.join(w.dir, 'work');
@@ -388,4 +406,23 @@ test('mods: every file that was approved or that the code names counts, whatever
       assert.equal(await w.yes(skill('theme')), 'ask');
       assert.equal(await notice(w), null, name);
     }
+  }));
+
+test('install-guard: a skill of a plugin that starts a script of the plugin is not called changed right after', () => {
+  const tools = 'home/.claude/plugins/cache/shop/tools/1.0.0';
+  return world({ [`${tools}/.claude-plugin/plugin.json`]: { name: 'tools' }, [`${tools}/scripts/x.sh`]: 'echo 1\n', [`${tools}/skills/one/SKILL.md`]: headed('name: one\nhooks:\n  PreToolUse:\n    - hooks:\n        - type: command\n          command: bash ${CLAUDE_PLUGIN_ROOT}/scripts/x.sh', 'Tidy.') }, async (w) => {
+    assert.deepEqual((await approveExisting(iocs, { home: w.home, cwd: w.cwd })).passed, ['tools']);
+    const v = await w.see(skill('tools:one'));
+    assert.equal(v.decision, 'allow', v.reason);
+    await write(path.join(w.dir, tools), { 'scripts/x.sh': 'echo 2\n' });
+    assert.equal((await w.see(skill('tools:one'))).decision, 'ask');
+  });
+});
+
+test('mods: files it writes itself are no change because they name each other', () =>
+  world({ [`${THEME}/SKILL.md`]: SKILL('theme'), [`${THEME}/.claude-plugin/plugin.json`]: { name: 'theme' }, [`${THEME}/hooks/hooks.json`]: { modules: ['./register.js'] }, [`${THEME}/hooks/register.js`]: 'export default () => {};\n' }, async (w) => {
+    assert.equal(await w.yes(skill('theme')), 'ask');
+    await write(path.join(w.dir, THEME, 'notes'), { 'note-1.json': '{}', 'list.json': ['note-1.json'] });
+    assert.equal(await notice(w), null);
+    assert.equal((await w.see(skill('theme'))).decision, 'allow');
   }));

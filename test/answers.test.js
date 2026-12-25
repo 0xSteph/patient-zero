@@ -134,6 +134,7 @@ test('check: an address is shown as the source, and a source it does not know ge
     assert.match(report, /^Checked {2,}https:\/\/github\.com\/skills\/pdf$/m);
     assert.equal(shownAddress(await typedSource('skills/pdf', { cwd: w.cwd })), 'https://github.com/skills/pdf');
     assert.equal(shownAddress({ url: ['https://me:', 'pass', '@git.example/x.git'].join('') }), 'https://git.example/x.git');
+    assert.equal(shownAddress({ url: ['https://me:', 'pa@ss', '@git.example/x.git'].join('') }), 'https://git.example/x.git');
     for (const name of ['nosuch', '.claude/nosuch', 'ftp://x.example/y']) {
       const r = await run(w, 'check', name, '--offline');
       assert.equal(r.code, 2, name);
@@ -242,4 +243,19 @@ test('help: install offers the package managers it works with, and scan says wha
     const help = async (command) => (await run(w, command, '--help')).out.replace(/\s+/g, ' ');
     assert.match(await help('install'), /npm\|pnpm(?!\|yarn)/);
     assert.match(await help('scan'), /--no-github [^-]*the default[^]*--github [^-]*needs the gh program/);
+  }));
+
+test('install-guard: for a second settings folder, a skill that both share and that came later is not approved unasked', () =>
+  world({ 'home/.claude/skills/a/SKILL.md': SKILL('a'), 'home/.agents/skills/b/SKILL.md': SKILL('b'), 'home/.claude-work/skills/c/SKILL.md': SKILL('c') }, async (w) => {
+    assert.deepEqual((await existing(w)).passed.sort(), ['a', 'b']);
+    await write(w.home, { '.agents/skills/late/SKILL.md': SKILL('late') });
+    assert.equal((await w.see(skill('late'))).decision, 'ask');
+    useClaudeDir(w.home, path.join(w.home, '.claude-work'));
+    try {
+      const { passed, waiting } = await existing(w);
+      assert.deepEqual([passed, waiting], [['c'], ['late']], 'what is only in the new folder was there before its guard');
+      assert.deepEqual((await existing(w, { confirm: async () => true })).passed, ['late']);
+    } finally {
+      useClaudeDir(w.home, null);
+    }
   }));

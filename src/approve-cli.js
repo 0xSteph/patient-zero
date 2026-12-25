@@ -13,7 +13,7 @@ import { within } from './mods.js';
 import { installedPlugins } from './plugin-finder.js';
 import { ENTRY } from './plugin-source.js';
 import { filesUnder, STARTS, startsPrint } from './repo-check.js';
-import { skillDirs, findSkill } from './skill-finder.js';
+import { findSkill, realPath, skillDirs } from './skill-finder.js';
 import { clean } from './text.js';
 
 /**
@@ -57,7 +57,12 @@ async function pluginEntry(plugin, iocs, how) {
   // What the marketplace adds is in none of its files, so it is written down separately.
   records[key].files[STARTS] = startsPrint(result.itself);
   if (result.added) records[key].files[ENTRY] = result.added.print;
-  for (const dir of result.skillDirs) records[keyFor('skill', dir)] = record({ relFiles: filesUnder(result.files, dir), capabilities: result.capabilities }, { path: dir });
+  const starts = [...result.itself.autoruns, ...result.itself.mcp].map(({ rel }) => path.join(result.root, rel));
+  for (const dir of result.skillDirs) {
+    // One that starts something is looked at the way the guard does it, because scripts elsewhere in the plugin then belong to it.
+    const { relFiles } = starts.some((file) => within(dir, file)) ? await inspect({ kind: 'skill', path: dir }, iocs) : { relFiles: filesUnder(result.files, dir) };
+    records[keyFor('skill', dir)] = record({ relFiles, capabilities: result.capabilities }, { path: dir });
+  }
   for (const s of await pluginServers(plugin, how.home)) Object.assign(records, await serverRecord(s));
   return { label: `plugin ${plugin.path}`, key, records, ...verdictOn(result, clean(plugin.name)) };
 }
@@ -175,7 +180,8 @@ const locationOf = (key) => anyVersion(key).replace(/^(?:plugin|skill|command):/
 /**
  * What is already installed when the guard is added. Approve what passes, so day one is not all
  * prompts. Never a mod: it could undo the guard, so that takes a yes of its own, trusted or not.
- * Nor what the person took back. When it runs again, what arrived in between needs a yes as well.
+ * Nor what the person took back. When it runs again, what arrived in between needs a yes as well. So does a skill
+ * that every settings folder shares, when only the one in use is new: it was no part of what the first run approved.
  * @param {{ again?: boolean, confirm?: (names: string[]) => Promise<boolean> }} options `again` when there is a guard
  *   already. `confirm` asks about everything that arrived since, at once
  */
@@ -187,6 +193,7 @@ export async function approveExisting(iocs, { home, cwd, online = false, fetchFn
   const revoked = [];
   const { approved, trusted, revoked: takenBack, guarded } = await loadApprovals(home);
   const first = !again && !guarded.includes(claudeDir(home));
+  const arrived = ({ shared }) => !first || (shared && guarded.length > 0);
   const left = new Set(Object.keys(takenBack).map(locationOf));
   const add = (entry, name) => {
     if (approved[entry.key]) return;
@@ -196,7 +203,7 @@ export async function approveExisting(iocs, { home, cwd, online = false, fetchFn
     else if (entry.odd?.length > 0) review.push({ name, reason: entry.odd[0] });
     // Nobody is there to weigh it, and without the answer this is not something that passed.
     else if (entry.open) review.push({ name, reason: `Not approved, because this is still open: ${entry.open}` });
-    else passed.push({ name, records: Object.fromEntries(Object.entries(entry.records).filter(([key]) => !left.has(locationOf(key)))) });
+    else passed.push({ name, shared: entry.shared, records: Object.fromEntries(Object.entries(entry.records).filter(([key]) => !left.has(locationOf(key)))) });
   };
   const plugins = await installedPlugins(home, { cwd: home });
   for (const plugin of plugins) {
@@ -206,18 +213,19 @@ export async function approveExisting(iocs, { home, cwd, online = false, fetchFn
   // A skill inside one of those was looked at with it. Approving it here would skip that answer.
   const inPlugin = (p) => plugins.some((x) => within(x.path, p));
   const seen = new Set();
+  const ownDir = await realPath(claudeDir(home));
   for (const root of [path.join(claudeDir(home), 'skills'), path.join(home, '.agents/skills')]) {
     for (const dir of await skillDirs(root, 3)) {
       const [target] = (await findSkill(path.basename(dir), { home, cwd: home })).filter((t) => t.kind === 'skill');
       if (!target || seen.has(target.path) || inPlugin(target.path) || (await isTrusted(target.path, trusted, home))) continue;
       seen.add(target.path);
-      add(await skillEntry(target, iocs, how, clean(path.basename(dir))), path.basename(dir));
+      add({ ...(await skillEntry(target, iocs, how, clean(path.basename(dir)))), shared: !within(ownDir, target.path) }, path.basename(dir));
     }
   }
   for (const s of await serversOnDisk({ home, cwd: home, plugins })) if (!s.plugin) add(await serverEntry(s, iocs, how), `${s.name} (MCP server)`);
-  const names = passed.map((p) => p.name);
-  const waiting = first || names.length === 0 || (await confirm(names)) ? [] : names;
-  if (waiting.length > 0) passed = [];
+  const names = passed.filter(arrived).map((p) => p.name);
+  const waiting = names.length === 0 || (await confirm(names)) ? [] : names;
+  if (waiting.length > 0) passed = passed.filter((p) => !arrived(p));
   await updateApprovals(home, (doc) => {
     Object.assign(doc.approved, ...passed.map((p) => p.records));
     doc.guarded = [...new Set([...doc.guarded, claudeDir(home)])];
