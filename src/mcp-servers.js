@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { readFile, stat } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { keyFor } from './approvals.js';
 import { collect, markdownBelow } from './components.js';
@@ -8,6 +8,7 @@ import { launchedPackages, packagesOf } from './launchers.js';
 import { within } from './mods.js';
 import { loadsExtraCode } from './patterns.js';
 import { installedPlugins } from './plugin-finder.js';
+import { coversCode, localCode } from './server-code.js';
 import { foldersBeside, realPath } from './skill-finder.js';
 import { clean } from './text.js';
 
@@ -16,9 +17,7 @@ import { clean } from './text.js';
  * whether that is still what was approved.
  */
 
-const MAX_SCRIPT_BYTES = 64 * 1024 * 1024;
 const LOOKUP_TIMEOUT_MS = 8_000;
-const SCRIPT = /\.(?:[cm]?[jt]sx?|py|sh|bash|zsh|ps1|bat|cmd|rb|pl|php|jar|json|toml|ya?ml)$/i;
 /** A new key or password is not a new server. Any other value can change what it does. */
 const CREDENTIAL = /KEY|TOKEN|SECRET|PASS(?:WORD|WD)?\b|CREDENTIAL|AUTH/i;
 
@@ -121,49 +120,34 @@ export async function serverParts(s) {
   const parts = { 'how it starts': hash([s.command, s.args, s.url, s.type, s.cwd, s.headersHelper]) };
   if (s.env) parts['its environment settings'] = hash(withoutCredentials(s.env));
   if (s.headers) parts['its request headers'] = hash(withoutCredentials(s.headers));
-  for (const [name, sha] of await scriptHashes(s)) parts[name] = sha;
+  for (const [name, sha] of await localCode(s)) parts[name] = sha;
+  parts[COVERS] = 'files by name';
   return parts;
 }
 
 const hash = (value) => createHash('sha256').update(JSON.stringify(value) ?? '').digest('hex');
 const withoutCredentials = (map) => Object.entries(map).sort(([a], [b]) => a.localeCompare(b)).map(([k, v]) => (CREDENTIAL.test(k) ? [k] : [k, v]));
 
+/** Not a part of the server: which files were looked for when it was approved. */
+const COVERS = 'what is covered';
+
 /** What differs from the approval, in words. `null` when the approval predates these checks. */
 export function changedParts(approved, now) {
   // Up to 0.4.0 only the launch command was recorded.
   if ('server' in approved) return null;
-  return [...new Set([...Object.keys(approved), ...Object.keys(now)])].filter((k) => approved[k] !== now[k]);
+  const changed = [...new Set([...Object.keys(approved), ...Object.keys(now)])].filter((k) => k !== COVERS && approved[k] !== now[k]);
+  // Before 0.5.0, a file only counted when the command had its full name.
+  const isMore = approved[COVERS] !== now[COVERS] && changed.length > 0 && changed.every((k) => /^the (?:file|script) /.test(k) && !(k in approved));
+  return isMore ? null : changed;
 }
 
-/** Local files the launch command names. What those files load in turn is not followed. */
-async function scriptHashes({ command, args, headersHelper, cwd, bases }) {
-  const words = [command, ...args, headersHelper].filter((w) => typeof w === 'string').flatMap((w) => [w, ...(/\s/.test(w) ? w.split(/\s+/) : []), ...(w.includes('=') ? [w.slice(w.indexOf('=') + 1)] : [])]);
-  const places = [...(cwd ? bases.map((b) => path.resolve(b, cwd)) : []), ...bases];
-  const expand = (w) => w.replace(/\$\{?(?:CLAUDE_PLUGIN_ROOT|CLAUDE_PROJECT_DIR)\}?/g, () => bases[0]).replace(/^["']|["']$/g, '');
-  // `uv --directory ./server run main.py`: a folder in the arguments is where the next file is.
-  for (const w of words) for (const b of bases) if (/[\\/.]/.test(w) && (await stat(path.resolve(b, expand(w))).then((s) => s.isDirectory(), () => false))) places.push(path.resolve(b, expand(w)));
-  const found = new Map();
-  for (const w of words) {
-    const name = expand(w);
-    if (!name || name.startsWith('-') || name.includes('\0')) continue;
-    // A program such as /usr/bin/node is updated by the system. Only files that belong to the server count.
-    if (path.isAbsolute(name) && !SCRIPT.test(name)) continue;
-    if (!SCRIPT.test(name) && !/^\.{1,2}[\\/]/.test(name)) continue;
-    for (const place of new Set(places)) {
-      const file = path.resolve(place, name);
-      const info = await stat(file).catch(() => null);
-      if (!info?.isFile()) continue;
-      const label = `the file ${clean(path.basename(file), 60)}`;
-      found.set(label, info.size > MAX_SCRIPT_BYTES ? `size ${info.size}` : createHash('sha256').update(await readFile(file)).digest('hex'));
-      break;
-    }
-  }
-  return found;
-}
-
-/** The server in plain lines, for a person deciding whether to allow it. */
-export function describeServer(s) {
+/**
+ * The server in plain lines, for a person deciding whether to allow it.
+ * @param {Object} [parts] from `serverParts`, when the answer is remembered
+ */
+export function describeServer(s, parts) {
   const pkg = serverPackage([s.command, ...s.args]);
+  const isUncovered = parts && !s.url && packagesOf({ words: [s.command, ...s.args] }).length === 0 && !coversCode(parts, launchLine(s));
   const env = Object.keys(s.env ?? {});
   const extra = Object.entries(s.env ?? {}).find(([k, v]) => loadsExtraCode(k, v));
   return [
@@ -172,6 +156,7 @@ export function describeServer(s) {
     ...(env.length > 0 ? [`Is given     ${env.slice(0, 6).map((k) => clean(k, 40)).join(', ')}${env.length > 6 ? ` and ${env.length - 6} more` : ''}`] : []),
     ...(extra ? [`Warning: ${clean(extra[0], 40)} loads extra code into it: ${clean(extra[1], 80)}`] : []),
     ...(pkg && !pkg.version ? ['Not pinned   it downloads the newest version each time, so it can change without asking'] : []),
+    ...(isUncovered ? ['Its code     is not covered by this approval, so you will not be asked when it changes'] : []),
   ];
 }
 

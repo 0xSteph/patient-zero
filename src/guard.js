@@ -515,7 +515,7 @@ async function checkServer(s, approved, ctx) {
     [
       `patient-zero: the ${label} ${why}.`,
       ...(changed?.length > 0 ? [`  Changed      ${names(changed)}`] : []),
-      ...indent(describeServer(s)),
+      ...indent(describeServer(s, parts)),
       ...(pkg ? [`  ${pkg.line}`] : []),
     ].join('\n'),
     { key, prints: [fingerprint(parts)], records: { [key]: { name: clean(serverName(s)), files: parts, at: now() } } },

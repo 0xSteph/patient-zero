@@ -5,6 +5,7 @@ import { mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 
+import { updateApprovals } from '../src/approvals.js';
 import { approve } from '../src/approve-cli.js';
 import { describe as summary } from '../src/capabilities.js';
 import { sessionNotice } from '../src/guard.js';
@@ -171,3 +172,99 @@ async function approveText(w, name) {
   await approve(name, iocs, { ...w, print: (line) => said.push(line), confirm: async () => false });
   return said.join('\n');
 }
+
+// ---------- the local code behind a server ----------
+
+const SCRIPTS = { scripts: { mcp: 'npm run serve -- --quiet', serve: 'tsx tools/mcp', start: 'node tools/mcp' } };
+
+for (const [words, file, more = {}] of [
+  [['python3', '-m', 'tools.server'], 'tools/server.py'],
+  [['uv', 'run', 'python', '-m', 'tools.server'], 'tools/server.py'],
+  [['uv', '--directory', './srv', 'run', '-m', 'app'], 'srv/app.py', { 'proj/app.py': 'another one' }],
+  [['python', '-m', 'tools'], 'tools/__main__.py'],
+  [['python3', '-m', 'pkg.server'], 'src/pkg/server.py'],
+  [['python3', 'app'], 'app/__main__.py'],
+  [['node', '.'], 'index.js'],
+  [['node', '.'], 'dist/main.js', { 'proj/package.json': { main: './dist/main' }, 'proj/index.js': 'another one' }],
+  [['node', 'server'], 'server.js', { 'proj/server/index.js': 'another one' }],
+  [['node', '--env-file', '.env', 'build/index'], 'build/index.js'],
+  [['node', './mcp'], 'mcp/index.js'],
+  [['/usr/local/bin/node', 'build/index'], 'build/index.cjs'],
+  [['C:\\Program Files\\nodejs\\node.exe', 'build\\index'], 'build/index.js'],
+  [['bash', '-c', 'cd srv && exec node main'], 'srv/main.mjs', { 'proj/main.js': 'another one' }],
+  [['cmd', '/c', 'node server'], 'server.js'],
+  [['npm', 'start'], 'tools/mcp.js', { 'proj/package.json': SCRIPTS }],
+  [['npm', 'run', '--silent', 'mcp'], 'tools/mcp.ts', { 'proj/package.json': SCRIPTS }],
+  [['pnpm', 'mcp'], 'tools/mcp.ts', { 'proj/package.json': SCRIPTS }],
+  [['npm', '--prefix', './srv', 'run', 'mcp'], 'srv/tools/mcp.ts', { 'proj/srv/package.json': SCRIPTS }],
+  [['node', '--import', './a/index.js', './b/index.js'], 'a/index.js', { 'proj/b/index.js': 'another one' }],
+]) {
+  test(`guard: ${words.join(' ')} is asked about again when ${file} changes`, () =>
+    project({ command: words[0], args: words.slice(1) }, { [`proj/${file}`]: '1', 'proj/.env': 'A=1', ...more }, async (w, call) => {
+      assert.doesNotMatch((await w.see(call)).reason, /Its code/);
+      await w.yes(call);
+      await write(w.cwd, { '.env': 'A=2' });
+      assert.equal((await w.see(call)).decision, 'allow');
+      await write(w.cwd, { [file]: '2' });
+      const { reason } = await w.see(call);
+      assert.match(reason, /has changed since you approved it/);
+      assert.ok(reason.includes(`the file ${path.basename(file)}`), reason);
+    }));
+}
+
+test('guard: of a package.json, only the script that starts the server counts', () =>
+  project({ command: 'npm', args: ['run', 'mcp'] }, { 'proj/package.json': SCRIPTS, 'proj/tools/mcp.js': '1' }, async (w, call) => {
+    await w.yes(call);
+    await write(w.cwd, { 'package.json': { version: '2.0.0', scripts: { ...SCRIPTS.scripts, start: 'x' } } });
+    assert.equal((await w.see(call)).decision, 'allow');
+    await write(w.cwd, { 'package.json': { scripts: { ...SCRIPTS.scripts, preserve: 'node tools/other.js' } } });
+    assert.match((await w.see(call)).reason, /Changed +the script serve in package\.json\n/);
+  }));
+
+for (const [words, isSaid, files = {}] of [
+  [['npm', 'run', 'gone'], true],
+  [['docker', 'run', '-i', 'some/image'], true],
+  [['/opt/tools/server', '--config', './conf.yaml'], true, { 'proj/conf.yaml': 'a: 1' }],
+  [['uv', 'run', 'my-server'], true],
+  [['node', '-e', 'start()'], false],
+  [['npx', '-y', 'good@1.0.0'], false],
+]) {
+  test(`guard: ${isSaid ? 'says' : 'does not say'} that the approval leaves out the code of ${words.join(' ')}`, () =>
+    project({ command: words[0], args: words.slice(1) }, files, async (w, call) => {
+      assert.equal(/Its code +is not covered by this approval, so you will not be asked when it changes/.test((await w.see(call)).reason), isSaid);
+    }));
+}
+
+test('guard: a folder that is handed to a package is not the code of the server', () =>
+  project({ command: 'npx', args: ['-y', 'good@1.0.0', './src'] }, { 'proj/src/index.js': '1' }, async (w, call) => {
+    await w.yes(call);
+    await write(w.cwd, { 'src/index.js': '2' });
+    assert.equal((await w.see(call)).decision, 'allow');
+  }));
+
+test('guard: an approval from before these files counted asks once more, and only when there are any', () =>
+  world({ 'proj/.mcp.json': { mcpServers: { db: { command: 'node', args: ['server'] }, plain: { command: 'node', args: ['main.js'] } } }, 'proj/server.js': '1', 'proj/main.js': '1' }, async (w) => {
+    const [db, plain] = [mcp('db', 'project'), mcp('plain', 'project')];
+    for (const call of [db, plain]) await w.yes(call);
+    await updateApprovals(w.home, (doc) => {
+      for (const { files } of Object.values(doc.approved)) for (const part of Object.keys(files)) if (!/^how it starts$|main\.js/.test(part)) delete files[part];
+    });
+    assert.equal((await w.see(plain)).decision, 'allow');
+    assert.match((await w.see(db)).reason, /needs your approval once more, because patient-zero now checks more/);
+    await w.yes(db);
+    assert.equal((await w.see(db)).decision, 'allow');
+    await write(w.cwd, { 'main.js': '2' });
+    assert.match((await w.see(plain)).reason, /has changed since you approved it/);
+  }));
+
+test('guard: commands written to be slow are not', () => {
+  const long = 20_000;
+  return project({ command: 'x' }, { 'proj/package.json': { scripts: { a: 'npm run a && npm run b', b: 'npm run a' } } }, async (w, call) => {
+    const started = Date.now();
+    for (const args of [['-c', 'cd . && '.repeat(long)], ['-c', 'node x '.repeat(long)], Array(long).fill('./x'), ['a/'.repeat(long)], ['run', 'a']]) {
+      await write(w.cwd, { '.mcp.json': { mcpServers: { db: { command: args[0] === 'run' ? 'npm' : 'bash', args } } } });
+      assert.equal((await w.see(call)).decision, 'ask');
+    }
+    assert.ok(Date.now() - started < 10_000, `${Date.now() - started} ms`);
+  });
+});
