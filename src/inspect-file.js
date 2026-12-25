@@ -53,7 +53,7 @@ export async function inspectFile(iocs, given, options = {}) {
   const lost = started.lost.map((rel) => ({ rel, why: lostWhy(personal) }));
   capabilities.not_read.push(...describeAll([...lost, ...started.unread, ...imported]));
   if (started.packages) capabilities.not_opened.push('installed packages');
-  return { findings, errors: [...results.flatMap((r) => r.errors), ...parts.errors], capabilities, relFiles, texts };
+  return { findings, errors: [...results.flatMap((r) => r.errors), ...parts.errors], capabilities, relFiles, texts, root: dir, autoruns: parts.autoruns, derived: started.derived };
 }
 
 /** For a command of a plugin, or one in no known place: the folder that holds "commands", since that has the scripts too. */

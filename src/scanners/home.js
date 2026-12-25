@@ -6,9 +6,11 @@ import { addServers, collect, markdownBelow } from '../components.js';
 import { followImports, startedFiles } from '../follow.js';
 import { parseJsonc } from '../jsonc.js';
 import { KEY_FILES } from '../patterns.js';
+import { loadedPlugin } from '../judge.js';
+import { within } from '../paths.js';
 import { installedPlugins } from '../plugin-finder.js';
 import { checkTree, flagInto, judgeCommands, judgeStarted, scanText } from '../repo-check.js';
-import { realPath } from '../skill-finder.js';
+import { realPath, skillDirs } from '../skill-finder.js';
 import { scanFiles } from './skills.js';
 
 /** Read in every session, in every project, so malware that writes here stays after the project is gone. */
@@ -16,6 +18,7 @@ const INSTRUCTIONS = ['.claude/CLAUDE.md', '.codex/AGENTS.md', '.gemini/GEMINI.m
 /** Settings that start commands in every project. */
 const SETTINGS = ['.claude/settings.json', '.claude/settings.local.json', '.cursor/hooks.json', '.codex/hooks.json', '.gemini/settings.json'];
 const FOLDERS = ['.claude/commands', '.claude/agents', '.claude/rules', '.claude/output-styles'];
+const SKILLS = ['.claude/skills', '.agents/skills'];
 /**
  * The user's own settings and instructions, when the home folder itself is scanned like a project. Somebody
  * may well tell their own agent not to ask, or send it through their company's server.
@@ -35,15 +38,15 @@ const ANTHROPIC = /^(?:api\.anthropic\.com|console\.anthropic\.com|platform\.cla
 const OWN_KEYS = 'A script that your own settings start opens saved logins or private keys and contacts the internet. Did you write it, or do you know who did? Then this is fine.';
 
 /**
- * What applies to this user in every project, apart from skills, which have a scanner of their own: the user's
- * instruction files, the commands and MCP servers their settings start, and installed plugins with their hooks
- * and mods.
+ * What applies to this user in every project: the user's instruction files, the commands and MCP servers their
+ * settings start, installed plugins with their hooks and mods, and skills that start something. What the other
+ * skills say has a scanner of its own.
  *
  * @param {Object} iocs
  * @param {{ home?: string }} [options]
  * @returns {Promise<{ findings: Array, errors: string[], scanned: { installed_plugins: number, own_hooks: number },
  *   parts: number, mods: Array<{ name: string, path: string }>, unread: Array, trees: Array }>}
- *   `trees` holds what each plugin, and the user's own settings, start
+ *   `trees` holds what each plugin and skill, and the user's own settings, start
  */
 export async function scan(iocs, { home = homedir() } = {}) {
   const root = await realPath(home);
@@ -69,14 +72,33 @@ export async function scan(iocs, { home = homedir() } = {}) {
   const trees = [own];
   const plugins = await installedPlugins(root, { sessionId: '*', env: process.env });
   for (const plugin of plugins) {
-    const result = await checkTree(iocs, plugin.path);
+    const result = await loadedPlugin(iocs, plugin, root);
     results.push(result);
     unread.push(...result.unread);
     parts += result.scanned.agent_parts_found;
     trees.push(result);
     mods.push(...result.mods.map((m) => ({ name: plugin.name, path: path.join(result.root, m) })));
   }
+  for (const dir of await startingSkills(root, plugins)) {
+    const result = await checkTree(iocs, dir);
+    results.push(result);
+    trees.push(result);
+  }
   return { findings: results.flatMap((r) => r.findings), errors: results.flatMap((r) => r.errors), scanned: { installed_plugins: plugins.length, own_hooks: own.hooks }, parts, mods, unread, trees };
+}
+
+/** Skills of the user's own with hooks or servers. Those of a plugin were looked at with it. */
+async function startingSkills(root, plugins) {
+  const out = new Set();
+  for (const place of SKILLS) {
+    for (const dir of await skillDirs(path.join(root, place), 3)) {
+      const real = await realPath(dir);
+      if (out.has(real) || plugins.some((p) => within(p.path, real))) continue;
+      const { autoruns, mcp } = await collect(real);
+      if (autoruns.length + mcp.length > 0) out.add(real);
+    }
+  }
+  return out;
 }
 
 /** Commands that the user's settings, commands and agents start by themselves, and the scripts behind them. */
@@ -107,6 +129,7 @@ async function ownCommands(iocs, root, settings) {
     // The scanner for MCP servers has those in the user's settings.
     mcp: [],
     autoruns: found.autoruns,
+    derived: started.derived,
     parts: markdown.files.length + found.autoruns.length + found.mcp.length,
   };
 }

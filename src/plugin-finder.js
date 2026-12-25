@@ -13,14 +13,16 @@ import { realPath } from './skill-finder.js';
  * @param {{ cwd?: string, sessionId?: string, env?: Object }} [where] `cwd` adds the project's own
  *   skills folder; `sessionId` adds the mods Claude wrote in that session, or in any with "*"; `env`
  *   is searched for plugin folders like the user's settings are
- * @returns {Promise<Array<{ name: string, path: string }>>} real paths, each once
+ * @returns {Promise<Array<{ name: string, path: string, ids: string[] }>>} real paths, each once. `ids` are what the
+ *   record of installed plugins calls it, as `plugin@marketplace`; several entries can share one folder
  */
 export async function installedPlugins(home, { cwd, sessionId, env = {} } = {}) {
   const found = new Map();
-  const add = async (dir, name) => {
+  const add = async (dir, name, id) => {
     if (!(await isFolder(dir))) return;
     const real = await realPath(dir);
-    if (!found.has(real)) found.set(real, { name: (await manifestName(real)) ?? name ?? path.basename(real), path: real });
+    if (!found.has(real)) found.set(real, { name: (await manifestName(real)) ?? name ?? path.basename(real), path: real, ids: [] });
+    if (id && !found.get(real).ids.includes(id)) found.get(real).ids.push(id);
   };
   /** Folders of plugins: each child with a manifest is one. Links count, since installers link skills between agents. */
   const addChildren = async (dir) => {
@@ -37,7 +39,7 @@ export async function installedPlugins(home, { cwd, sessionId, env = {} } = {}) 
     await Promise.all(names.filter((n) => !(path.basename(dir) === 'cache' && local.has(n))).map((n) => walk(path.join(dir, n), level + 1)));
   }
   await walk(root, 0);
-  for (const { name, dir } of await recorded(root, local)) await add(dir, name);
+  for (const { name, dir, id } of await recorded(root, local)) await add(dir, name, id);
 
   for (const base of new Set([home, ...(cwd ? [cwd] : [])])) await addChildren(path.join(base, '.claude/skills'));
   // Mods Claude writes for a session load again when that session is resumed.
@@ -74,10 +76,21 @@ async function recorded(root, local) {
       const source = install?.entryDeclarations?.relativeSource;
       const inPlace = local.has(marketplace) && typeof source === 'string' ? path.resolve(local.get(marketplace), source) : null;
       const dir = inPlace && (await isFolder(inPlace)) ? inPlace : install?.installPath;
-      if (typeof dir === 'string') out.push({ name, dir });
+      if (typeof dir === 'string') out.push({ name, dir, id, marketplace, inPlace: dir === inPlace });
     }
   }
   return out;
+}
+
+/**
+ * Installed plugins with this name that run from a marketplace in a folder on this machine, and not from the
+ * copy in the cache.
+ * @returns {Promise<Array<{ dir: string, copies: string }>>} `copies` is where the cache keeps those that do not run
+ */
+export async function runInPlace(name, home) {
+  const root = path.join(home, '.claude/plugins');
+  const found = (await recorded(root, await localMarketplaces(root))).filter((p) => p.inPlace && p.name === name);
+  return found.map(({ dir, marketplace }) => ({ dir, copies: path.join(root, 'cache', marketplace, name) }));
 }
 
 const readJson = (file) => readFile(file, 'utf8').then(parseJsonc).then((doc) => (doc && typeof doc === 'object' ? doc : {}), () => ({}));

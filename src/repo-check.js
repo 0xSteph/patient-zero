@@ -30,11 +30,12 @@ const OWN_SKILL = /["']?\$\{?CLAUDE_SKILL_DIR\}?["']?[\\/][^\s"'`;|&<>()]*/g;
  *   the home folder judges them, more mildly.
  *   `strict` is for something that is not installed yet, so that nothing in it was put there by npm.
  * @returns {Promise<{ findings: Array, errors: string[], scanned: Object, capabilities: Object,
- *   root: string, files: Map<string, string>, skillDirs: string[], mcp: Array, autoruns: Array, mods: string[], unread: Array }>}
+ *   root: string, files: Map<string, string>, skillDirs: string[], mcp: Array, autoruns: Array, derived: Array, mods: string[], unread: Array }>}
  *   `files` maps each file's full path to its SHA-256, `texts` its relative path to its contents. All paths are real ones, below the returned `root`.
  *   For a link, that is the path of the link. When `folder` is an installed skill, scripts elsewhere in its project
  *   that it starts are in `files` as well, below a folder "(project)" that does not exist. `mods` lists the modules that would run inside Claude Code, relative to `root`.
- *   `unread` has links that were not followed and files that are named but could not be opened.
+ *   `unread` has links that were not followed and files that are named but could not be opened. `derived` has the commands
+ *   behind `npm run` and the like. The packages that all these commands download are not looked up here, see judge.js.
  */
 export async function checkTree(iocs, folder, { depth = 12, strict = false, installScripts = false, own } = {}) {
   // The scanner reports real paths. Compare against anything else and every file seems to be outside.
@@ -121,6 +122,7 @@ export async function checkTree(iocs, folder, { depth = 12, strict = false, inst
     skillDirs: skills.dirs,
     mcp: parts.mcp,
     autoruns: parts.autoruns,
+    derived: [...started.derived, ...(outside?.derived ?? [])],
     mods,
     submodules: submodules.map(({ rel }) => rel),
     unread: unread.map((u) => ({ ...u, path: at(u.rel) })),

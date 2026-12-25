@@ -60,7 +60,7 @@ const NAMES_KEY = /^[ \t]*(?:[?{][ \t]*)?["']?(?:hooks|allowed-tools)["']?[ \t]*
  *   `listed` has every file in the folders of `walked`, and `closed` the links and folders in them that were left alone.
  */
 export async function collect(folder, { depth = 8, installScripts = false, only } = {}) {
-  const out = { autoruns: [], settings: [], mods: [], mcp: [], preapproved: [], instructions: [], inline: [], programs: [], skillFolders: [], plugins: [], elsewhere: 0, unread: [], errors: [], listed: [], walked: new Set(), closed: new Set() };
+  const out = nothingYet();
   const root = await realpath(folder).catch(() => folder);
   const files = only ?? (await listFiles(root, depth, out));
   out.listed = files;
@@ -83,6 +83,18 @@ export async function collect(folder, { depth = 8, installScripts = false, only 
     const doc = await readJson(root, rel, out.errors);
     if (doc && typeof doc === 'object') await read(doc, rel, out, { root, files });
   }
+  return out;
+}
+
+const nothingYet = () => ({ autoruns: [], settings: [], mods: [], mcp: [], preapproved: [], instructions: [], inline: [], programs: [], skillFolders: [], plugins: [], elsewhere: 0, unread: [], errors: [], listed: [], walked: new Set(), closed: new Set() });
+
+/**
+ * What an entry in a marketplace adds to the plugin in `folder`, read like the plugin's own manifest.
+ * @param {string} rel what to call the entry in the result
+ */
+export async function partsOfEntry(folder, entry, rel) {
+  const out = nothingYet();
+  await readManifest(entry, rel, out, { root: await realpath(folder).catch(() => folder), files: [] }, '.');
   return out;
 }
 

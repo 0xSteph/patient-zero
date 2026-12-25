@@ -4,20 +4,23 @@ import { createInterface } from 'node:readline/promises';
 import { opinionLines } from './ai-lines.js';
 import { forgetRecent, keyFor, loadApprovals, updateApprovals } from './approvals.js';
 import { collect } from './components.js';
-import { facts, inspect, isTrusted, malicious, modWarning, record } from './guard.js';
+import { facts, inspect, isTrusted, malicious, modWarning, placeOf, record } from './guard.js';
+import { judgePlugin } from './judge.js';
 import { checkServerPackage, describeServer, pluginServers, serverKey, serverName, serverParts, serversOnDisk } from './mcp-servers.js';
 import { within } from './mods.js';
 import { installedPlugins } from './plugin-finder.js';
-import { addedByMarketplace, asLoaded, ENTRY } from './plugin-source.js';
-import { checkTree, filesUnder } from './repo-check.js';
+import { ENTRY } from './plugin-source.js';
+import { filesUnder } from './repo-check.js';
 import { skillDirs, findSkill } from './skill-finder.js';
 import { clean } from './text.js';
 
 /**
  * Everything on this machine that a name could mean.
- * @returns {Promise<Array<{ label: string, key: string, records: Object, lines: string[], blocked: string|null, mods?: string[] }>>}
+ * @returns {Promise<Array<{ label: string, key: string, records: Object, lines: string[], blocked: string|null, open?: string, mods?: string[] }>>}
+ *   `open` says what could not be looked up, although it should have been
  */
-export async function lookUp(name, iocs, { home, cwd, online = false }) {
+export async function lookUp(name, iocs, { home, cwd, online = false, fetchFn }) {
+  const how = { home, online, fetchFn };
   const out = [];
   const plugins = await installedPlugins(home, { cwd, sessionId: '*' });
   const targets = await findSkill(name, { home, cwd });
@@ -25,55 +28,50 @@ export async function lookUp(name, iocs, { home, cwd, online = false }) {
   const also = new Set(targets.map((t) => t.path));
   const isPlugin = new Set(plugins.map((p) => p.path));
   for (const target of targets.filter((t) => !isPlugin.has(t.path))) {
-    const result = await inspect(target, iocs);
-    const key = keyFor(target.kind, target.path);
-    out.push({ label: `${target.kind} ${target.path}`, key, records: { [key]: record(result, target) }, lines: facts(result), blocked: malicious(result, clean(name))?.reason ?? null, odd: oddities(result), texts: result.texts, mods: result.mods ?? [] });
+    out.push({ ...(await skillEntry(target, iocs, how, clean(name))), label: `${target.kind} ${target.path}` });
   }
   // `plugin:tools:search` is what the guard calls a server that the plugin "tools" brings.
-  for (const plugin of plugins.filter((p) => p.name === name || name.startsWith(`plugin:${p.name}:`) || also.has(p.path))) out.push(await pluginEntry(plugin, iocs, home));
-  for (const s of (await serversOnDisk({ home, cwd, plugins })).filter((x) => x.name === name && !x.plugin)) out.push(await serverEntry(s, iocs, { online }));
+  for (const plugin of plugins.filter((p) => p.name === name || name.startsWith(`plugin:${p.name}:`) || also.has(p.path))) out.push(await pluginEntry(plugin, iocs, how));
+  for (const s of (await serversOnDisk({ home, cwd, plugins })).filter((x) => x.name === name && !x.plugin)) out.push(await serverEntry(s, iocs, how));
   return out;
 }
 
+/** What every entry says about the thing that was checked. */
+const verdictOn = (result, name) => ({ lines: facts(result), blocked: malicious(result, name)?.reason ?? null, odd: oddities(result), open: result.doubts[0], texts: result.texts, mods: result.mods ?? [] });
+
+/** A skill or a command. */
+async function skillEntry(target, iocs, how, name) {
+  const result = await inspect(target, iocs, how);
+  const key = keyFor(target.kind, target.path);
+  return { key, records: { [key]: record(result, target) }, ...verdictOn(result, name) };
+}
+
 /** A plugin, together with the skills and MCP servers inside it. */
-async function pluginEntry(plugin, iocs, home) {
-  const result = await checkTree(iocs, plugin.path);
-  const added = await addedByMarketplace(plugin.path, home);
-  const seen = added ? await withAdditions(plugin, added, iocs) : result;
+async function pluginEntry(plugin, iocs, how) {
+  const result = await judgePlugin(iocs, plugin, how);
   const target = { kind: 'plugin', path: plugin.path };
   const key = keyFor('plugin', plugin.path);
   const records = { [key]: { ...record({ ...result, relFiles: filesUnder(result.files, result.root) }, target), name: clean(plugin.name) } };
-  if (added) records[key].files[ENTRY] = added.print;
+  if (result.added) records[key].files[ENTRY] = result.added.print;
   for (const dir of result.skillDirs) records[keyFor('skill', dir)] = record({ relFiles: filesUnder(result.files, dir), capabilities: result.capabilities }, { path: dir });
-  for (const s of await pluginServers(plugin)) Object.assign(records, await serverRecord(s));
-  return { label: `plugin ${plugin.path}`, key, records, lines: facts(seen), blocked: malicious(seen, clean(plugin.name))?.reason ?? null, odd: oddities(seen), texts: seen.texts, mods: seen.mods };
-}
-
-/** The plugin as Claude Code loads it, with the hooks and servers its marketplace adds. */
-async function withAdditions(plugin, { hits }, iocs) {
-  let loaded = { dir: plugin.path, cleanup: async () => {} };
-  try {
-    for (const hit of hits) loaded = await asLoaded({ ...loaded, revision: null }, { ...hit, root: loaded.dir });
-    return await checkTree(iocs, loaded.dir);
-  } finally {
-    await loaded.cleanup();
-  }
+  for (const s of await pluginServers(plugin, how.home)) Object.assign(records, await serverRecord(s));
+  return { label: `plugin ${plugin.path}`, key, records, ...verdictOn(result, clean(plugin.name)) };
 }
 
 /** Things worth a look that are not enough to block. */
-const oddities = ({ findings }) => findings.filter((f) => f.indicator.severity === 'medium').map((f) => `${f.indicator.description} (${clean(f.artifact.file)})`);
+const oddities = ({ findings }) => findings.filter((f) => f.indicator.severity === 'medium').map((f) => `${f.indicator.description} (${placeOf(f)})`);
 
 const serverRecord = async (s) => ({ [serverKey(s)]: { name: clean(serverName(s)), files: await serverParts(s), at: new Date().toISOString() } });
 
-async function serverEntry(s, iocs, { online }) {
+async function serverEntry(s, iocs, { online, fetchFn }) {
   const records = await serverRecord(s);
-  const pkg = await checkServerPackage([s.command, ...s.args], iocs, { online });
-  return { label: `MCP server in ${s.file}`, key: Object.keys(records)[0], records, lines: [...describeServer(s), ...(pkg && !pkg.malicious ? [pkg.line] : [])], blocked: pkg?.malicious ? `patient-zero blocked this: ${pkg.line}.` : null };
+  const pkg = await checkServerPackage([s.command, ...s.args], iocs, { online, fetchFn });
+  return { label: `MCP server in ${s.file}`, key: Object.keys(records)[0], records, lines: [...describeServer(s), ...(pkg && !pkg.malicious ? [pkg.line] : [])], blocked: pkg?.malicious ? `patient-zero blocked this: ${pkg.line}.` : null, open: pkg?.failed ? pkg.line.replace(/^Package\s+/, '') : undefined };
 }
 
 /** Show what `name` is and record it as approved if the person at the terminal agrees. */
-export async function approve(name, iocs, { home, cwd, print, confirm = askInTerminal, review = async () => null, online = false }) {
-  const entries = await lookUp(name, iocs, { home, cwd, online });
+export async function approve(name, iocs, { home, cwd, print, confirm = askInTerminal, review = async () => null, online = false, fetchFn }) {
+  const entries = await lookUp(name, iocs, { home, cwd, online, fetchFn });
   if (entries.length === 0) throw new Error(`nothing called "${name}" was found on this machine`);
   let approved = 0;
   for (const entry of entries) {
@@ -139,7 +137,8 @@ export async function setTrust(what, on, { home, cwd }) {
  * What is already installed when the guard is added. Approve what passes, so day one is not all
  * prompts. Never a mod: it could undo the guard, so that takes a yes of its own, trusted or not.
  */
-export async function approveExisting(iocs, { home, cwd, online = false }) {
+export async function approveExisting(iocs, { home, cwd, online = false, fetchFn }) {
+  const how = { home, online, fetchFn };
   const passed = [];
   const failed = [];
   const review = [];
@@ -149,12 +148,14 @@ export async function approveExisting(iocs, { home, cwd, online = false }) {
     if (entry.blocked) failed.push({ name, reason: entry.blocked });
     else if (entry.mods?.length > 0) review.push({ name, reason: `It changes Claude Code itself, with a mod (${clean(entry.mods[0], 60)}), and could switch this guard off. To review it: patient-zero approve <name>` });
     else if (entry.odd?.length > 0) review.push({ name, reason: entry.odd[0] });
+    // Nobody is there to weigh it, and without the answer this is not something that passed.
+    else if (entry.open) review.push({ name, reason: `Not approved, because this is still open: ${entry.open}` });
     else passed.push({ name, records: entry.records });
   };
   const plugins = await installedPlugins(home, { cwd: home });
   for (const plugin of plugins) {
     if ((await isTrusted(plugin.path, trusted, home)) && (await collect(plugin.path)).mods.length === 0) continue;
-    add(await pluginEntry(plugin, iocs, home), plugin.name);
+    add(await pluginEntry(plugin, iocs, how), plugin.name);
   }
   // A skill inside one of those was looked at with it. Approving it here would skip that answer.
   const inPlugin = (p) => plugins.some((x) => within(x.path, p));
@@ -164,12 +165,10 @@ export async function approveExisting(iocs, { home, cwd, online = false }) {
       const [target] = (await findSkill(path.basename(dir), { home, cwd: home })).filter((t) => t.kind === 'skill');
       if (!target || seen.has(target.path) || inPlugin(target.path) || (await isTrusted(target.path, trusted, home))) continue;
       seen.add(target.path);
-      const result = await inspect(target, iocs);
-      const key = keyFor('skill', target.path);
-      add({ key, records: { [key]: record(result, target) }, blocked: malicious(result, clean(path.basename(dir)))?.reason ?? null, odd: oddities(result) }, path.basename(dir));
+      add(await skillEntry(target, iocs, how, clean(path.basename(dir))), path.basename(dir));
     }
   }
-  for (const s of await serversOnDisk({ home, cwd: home, plugins })) if (!s.plugin) add(await serverEntry(s, iocs, { online }), `${s.name} (MCP server)`);
+  for (const s of await serversOnDisk({ home, cwd: home, plugins })) if (!s.plugin) add(await serverEntry(s, iocs, how), `${s.name} (MCP server)`);
   await updateApprovals(home, (doc) => void Object.assign(doc.approved, ...passed.map((p) => p.records)));
   return { passed: passed.map((p) => p.name), review, failed };
 }
