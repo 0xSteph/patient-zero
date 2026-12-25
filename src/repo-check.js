@@ -6,7 +6,7 @@ import { collect, holdsKeys } from './components.js';
 import { followImports, IN_PACKAGES, placesOf, pluginOf, startedFiles } from './follow.js';
 import { writtenByClaude } from './mods.js';
 import { ownerOf } from './owner.js';
-import { CODE_NAME, describeAll, holdsSecrets, relativeTo, submodulesOf, within } from './paths.js';
+import { CODE_NAME, describeAll, relativeTo, submodulesOf, within } from './paths.js';
 import { checkContents, compile, scan, scanFiles } from './scanners/skills.js';
 import { clean, frontmatter, maskKeys } from './text.js';
 
@@ -50,14 +50,14 @@ export async function checkTree(iocs, folder, { depth = 12, strict = false, ship
   if (own) for (const kind of ['settings', 'autoruns', 'instructions', 'inline', 'marketplaces', 'enabled']) parts[kind] = parts[kind].filter((p) => !own.test(p.rel ?? p));
   const inMods = new Set(parts.mods.flatMap((m) => m.files));
   const generated = [];
-  const visit = ({ full, sha256, text, code, again, link }) => {
+  const visit = ({ full, sha256, text, code, again, link, secret }) => {
     if (files.has(full) && !again) return;
     const rel = relativeTo(root, full);
     if (writtenByClaude(rel) && !inMods.has(rel)) return void generated.push([full, sha256]);
     files.set(full, sha256);
     if (link) return void (linked += 1);
     if (code) asCode.add(full);
-    if (text !== null) texts.set(rel, holdsSecrets(rel) ? '' : text);
+    if (text !== null) texts.set(rel, secret ? '' : text);
     addFile(capabilities, { rel, text, code });
   };
   const at = (rel) => path.join(root, rel);
@@ -167,12 +167,12 @@ async function readOutside(iocs, root, { parts, texts, files, capabilities }) {
   const own = (command) => command.replace(owner.plugin ? OWN_SKILL : OWN_FOLDER, ' ');
   const commands = { autoruns: parts.autoruns.map((a) => ({ ...a, command: own(a.command) })), mcp: parts.mcp.map((m) => ({ ...m, command: own(m.command) })) };
   const started = await startedFiles(owner.root, commands, { personal: owner.personal, places: owner.places });
-  const visit = ({ rel, sha256, text, code }) => {
+  const visit = ({ rel, sha256, text, code, secret }) => {
     let full = path.join(root, label, rel);
     // A real file can have that name too, and both have to count.
     while (files.has(full)) full += "'";
     files.set(full, sha256);
-    if (text !== null) texts.set(relativeTo(root, full), holdsSecrets(rel) ? '' : text);
+    if (text !== null) texts.set(relativeTo(root, full), secret ? '' : text);
     addFile(capabilities, { rel: `${label}/${rel}`, text, code });
   };
   const results = [await judgeStarted(iocs, owner.root, { ...started, files: started.files.filter((rel) => !inner(rel)) }, { visit })];

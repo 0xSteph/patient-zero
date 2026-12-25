@@ -4,7 +4,7 @@ import { emptyCapabilities, addFile } from './capabilities.js';
 import { collect } from './components.js';
 import { followImports, startedFiles } from './follow.js';
 import { ownerOf } from './owner.js';
-import { describeAll, holdsSecrets, relativeTo } from './paths.js';
+import { describeAll, relativeTo } from './paths.js';
 import { flagInto, judgeCommands, judgeStarted, lostWhy, scanText } from './repo-check.js';
 import { scanFiles } from './scanners/skills.js';
 import { realPath } from './skill-finder.js';
@@ -26,9 +26,9 @@ export async function inspectFile(iocs, given, options = {}) {
   const capabilities = emptyCapabilities();
   const relFiles = Object.create(null);
   const texts = new Map();
-  const visit = ({ rel, sha256, text, code }) => {
+  const visit = ({ rel, sha256, text, code, secret }) => {
     relFiles[rel] = sha256;
-    if (text !== null) texts.set(rel, holdsSecrets(rel) ? '' : text);
+    if (text !== null) texts.set(rel, secret ? '' : text);
     addFile(capabilities, { rel, text, code });
   };
   // An approval knows the command by its own name, and its scripts by where they are in the project.

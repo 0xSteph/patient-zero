@@ -1,14 +1,18 @@
-import { mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { createHash } from 'node:crypto';
+import { lstat, mkdir, readFile, realpath, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { forgetClone, lookInside, rememberClone } from './paths.js';
+import { follow, forgetClone, lookInside, rememberClone } from './paths.js';
 import { execProgram } from './programs.js';
+import { temporaryFolder } from './temporary.js';
+import { clean } from './text.js';
 
 const CLONE_TIMEOUT_MS = 90_000;
 const FETCH_TIMEOUT_MS = 20_000;
 const MAX_FILE_BYTES = 8 * 1024 * 1024;
 const MAX_INDEX_BYTES = 8 * 1024 * 1024;
 const MAX_REMOTE_FILES = 3000;
+/** No system takes a longer link. */
+const MAX_LINK_BYTES = 4096;
 
 /**
  * Work out what a `skills add` source refers to. Mirrors the forms the skills CLI accepts:
@@ -62,43 +66,58 @@ export const shownAddress = ({ url }) => url?.replace(/^(\w+:\/\/)[^/]*@/, '$1')
 export async function fetchSource(source, { cwd = process.cwd(), execFn = execProgram, fetchFn = fetch } = {}) {
   const parsed = typeof source === 'string' ? parseSource(source) : source;
   if (parsed.type === 'local') {
-    // A plugin's folder in a marketplace can be a link, which git may have written down as a small file.
-    const linked = parsed.inside && (await lookInside(await realpath(parsed.inside), path.relative(parsed.inside, parsed.path).split(path.sep).join('/')));
-    if (linked?.info.isDirectory()) return { dir: linked.target, revision: null, cleanup: async () => {} };
+    if (parsed.inside) {
+      // A plugin's folder in a marketplace can be a link, which git may have written down as a small file.
+      const name = path.relative(parsed.inside, parsed.path).split(path.sep).join('/');
+      const { target, info, why } = await follow(await realpath(parsed.inside), name);
+      if (!info?.isDirectory()) throw new Error(why === 'outside' || why === 'network' ? `its folder ${name} is a link out of the marketplace` : `${name} is not a folder`);
+      return { dir: target, revision: null, cleanup: async () => {} };
+    }
     const dir = path.resolve(cwd, parsed.path.replace(/^~(?=[\\/]|$)/, process.env.HOME ?? process.env.USERPROFILE ?? '~'));
-    const name = parsed.inside ? path.relative(parsed.inside, parsed.path) : parsed.path;
-    if (!(await stat(dir).catch(() => null))?.isDirectory()) throw new Error(`${name} is not a folder`);
+    if (!(await stat(dir).catch(() => null))?.isDirectory()) throw new Error(`${parsed.path} is not a folder`);
     return { dir, revision: null, cleanup: async () => {} };
   }
 
-  const tmp = await mkdtemp(path.join(tmpdir(), 'p0-skill-'));
+  const { tmp, remove } = await temporaryFolder('p0-skill-');
   const dir = path.join(tmp, 'src');
-  let real = dir;
   const cleanup = () => {
-    forgetClone(real);
-    return rm(tmp, { recursive: true, force: true });
+    forgetClone(dir);
+    return remove();
   };
   try {
     const revision = parsed.type === 'git' ? await clone(parsed, dir, execFn) : await download(parsed.url, dir, fetchFn);
     if (parsed.type !== 'git') return { dir, revision, cleanup };
-    real = await realpath(dir).catch(() => dir);
-    rememberClone(real, await notInFiles(dir, execFn));
-    return { dir: parsed.path ? await folderIn(real, parsed.path) : dir, revision, cleanup };
+    rememberClone(dir, await notInFiles(dir, execFn));
+    return { dir: parsed.path ? await folderIn(dir, parsed.path) : dir, revision, cleanup };
   } catch (err) {
     await cleanup();
     throw parsed.type === 'git' ? inGitsWords(err) : err;
   }
 }
 
-/** Why git failed, in its own words. Node puts the whole command in front of them, which is all that then fits. */
+/** Git passing on what the server said. That can have more than one line, and the next can start like one of git's own. */
+const FROM_SERVER = /^remote:|^(?:fatal|error): (?:git fetch-pack: )?(?:remote error|protocol error|(?:un)?expected |unknown object format|mismatched |invalid (?!path)|error (?:in|processing) |object not found|no shallow)/;
+/** Asked for a login. GitHub does that for a repository that is not there too. */
+const NO_LOGIN = /^fatal: (?:could not read (?:Username|Password)|unable to get password from user)/;
+/** These have no room for anything else than an address. */
+const ONLY_GIT = /^fatal: (?:repository '\S+' not found|Authentication failed for '\S+'|unable to access '\S+': The requested URL returned error: \d+|Could not read from remote repository\.)$/;
+
+/**
+ * Why git failed, in its own words. Node puts the whole command in front of them, which is all that then fits. What
+ * the server says is left out, because a person or an agent would read it as if patient-zero had said it.
+ */
 function inGitsWords(err) {
-  if (err.killed) return new Error(`git took longer than ${CLONE_TIMEOUT_MS / 1000} seconds`, { cause: err });
-  const said = (kind) => String(err.stderr ?? '').split(/\r?\n/).filter((line) => line.startsWith(kind)).map((line) => line.slice(kind.length)).at(-1);
+  const because = (why) => new Error(clean(why, 240), { cause: err });
+  if (err.killed) return because(`git took longer than ${CLONE_TIMEOUT_MS / 1000} seconds`);
+  const lines = String(err.stderr ?? '').split(/\r?\n/);
+  // Over ssh, the server can write before git says anything.
+  const from = lines.includes('fatal: Could not read from remote repository.') ? 0 : lines.findIndex((line) => FROM_SERVER.test(line));
+  const own = lines.filter((line, i) => from === -1 || i < from || NO_LOGIN.test(line) || ONLY_GIT.test(line));
+  if (own.some((line) => NO_LOGIN.test(line))) return because('the repository does not exist, or is private');
+  const said = (kind) => own.filter((line) => line.startsWith(kind)).map((line) => line.slice(kind.length)).at(-1);
   const [fatal, error] = [said('fatal: '), said('error: ')];
-  // Asked for a login. GitHub does that for a repository that is not there too.
-  if (/^could not read (?:Username|Password)/.test(fatal)) return new Error('the repository does not exist, or is private', { cause: err });
-  if (!fatal && !error) return err;
-  return new Error(fatal && error ? `${fatal} (${error})` : (fatal ?? error), { cause: err });
+  if (!fatal && !error) return from === -1 ? err : because('the server gave an error instead of the files');
+  return because(fatal && error ? `${fatal} (${error})` : (fatal ?? error));
 }
 
 async function folderIn(root, sub) {
@@ -108,10 +127,11 @@ async function folderIn(root, sub) {
 }
 
 async function clone({ url, ref, sha }, dir, execFn) {
-  const env = { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_LFS_SKIP_SMUDGE: '1' };
+  // In English, because its messages are read below.
+  const env = { ...process.env, LC_ALL: 'C', GIT_TERMINAL_PROMPT: '0', GIT_LFS_SKIP_SMUDGE: '1' };
   const opts = { env, timeout: CLONE_TIMEOUT_MS, maxBuffer: 16 * 1024 * 1024 };
-  // No hooks, no submodules, no symlinks out of the checkout.
-  const safe = ['-c', 'core.hooksPath=/dev/null', '-c', 'core.symlinks=false', '-c', 'protocol.ext.allow=never', '-c', 'core.longpaths=true'];
+  // No hooks, no submodules, no symlinks out of the checkout, and no window that asks for a login.
+  const safe = ['-c', 'core.hooksPath=/dev/null', '-c', 'core.symlinks=false', '-c', 'protocol.ext.allow=never', '-c', 'core.longpaths=true', '-c', 'credential.interactive=false'];
   if (sha) {
     // `clone` takes a branch or a tag, not a commit.
     const git = (...args) => execFn('git', [...safe, '-C', dir, ...args], opts);
@@ -137,17 +157,23 @@ async function notInFiles(dir, execFn) {
   const links = new Map();
   const submodules = [];
   for (const entry of stdout.split('\0')) {
-    const [, mode, name] = /^(120000|160000) \w+ \d\t([\s\S]+)$/.exec(entry) ?? [];
+    const [, mode, id, name] = /^(120000|160000) (\w+) \d\t([\s\S]+)$/.exec(entry) ?? [];
     if (mode === '160000') submodules.push(name);
     if (mode !== '120000') continue;
     const file = path.join(dir, name);
-    const small = await stat(file).then((s) => s.isFile() && s.size <= 4096, () => false);
-    links.set(name, small ? await readFile(file, 'utf8') : '');
+    const info = await lstat(file).catch(() => null);
+    const bytes = info?.isFile() && info.size <= MAX_LINK_BYTES ? await readFile(file) : null;
+    // Where letter case is ignored, a file or folder can have the same name, and then only one of the two is there.
+    if (info && (!bytes || blobId(bytes, id) !== id)) continue;
+    links.set(name, bytes ? bytes.toString('utf8') : '');
   }
   // Asked of the disk and not of the system, because both kinds exist on each.
   const ignoresCase = await stat(path.join(dir, '.GIT')).then(() => true, () => false);
   return { links, submodules, ignoresCase };
 }
+
+/** The name git gives to these contents, with the same hash as in `like`. */
+const blobId = (bytes, like) => createHash(like.length === 40 ? 'sha1' : 'sha256').update(`blob ${bytes.length}\0`).update(bytes).digest('hex');
 
 /** Download every skill a site lists in its well-known index. */
 async function download(siteUrl, dir, fetchFn) {

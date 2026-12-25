@@ -136,6 +136,8 @@ async function listFiles(root, depth, { errors, unread, walked = new Set(), clos
     const asFolder = NAMED_FOLDER.test(rel);
     if (!asFile && !asFolder) return;
     const { target, info, why } = await follow(root, rel);
+    // What starts by itself has no honest reason to be there, and it would only be listed as not read.
+    if (why === 'secret') return void errors.push(`${rel} is a link to a file that can hold secrets`);
     if (why) return void unread.push({ rel, why });
     if (info.isFile()) {
       if (asFile) out.push(rel);
@@ -265,8 +267,9 @@ async function readManifest(doc, rel, out, { root, files }, base = path.posix.di
     const target = path.posix.normalize(path.posix.join(base, p.replace(/\\/g, '/'))).replace(/\/$/, '');
     const online = /^\w+:\/\//.test(p);
     const { info, why } = online || leaves(target) ? { why: 'missing' } : await follow(root, target);
-    if (info) return { target, isFile: info.isFile() };
-    out.unread.push({ rel: p, why: online ? 'downloaded when the plugin is used' : why === 'missing' ? `named in ${path.posix.basename(rel)}, but not there` : why });
+    if (why === 'secret') out.errors.push(`${target} is a link to a file that can hold secrets`);
+    else if (info) return { target, isFile: info.isFile() };
+    else out.unread.push({ rel: p, why: online ? 'downloaded when the plugin is used' : why === 'missing' ? `named in ${path.posix.basename(rel)}, but not there` : why });
     return null;
   };
   /** One field: paths, something written out, or a list of both. */

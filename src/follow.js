@@ -264,20 +264,24 @@ function finder(root, { listed = [], walked = new Set(), closed = new Set() }) {
   const barred = new Set();
   const out = { unread: [], cut: false, looks: 0, behind: 0 };
   const starts = (rel) => rel.split('/').map((_, i, all) => all.slice(0, i + 1).join('/'));
-  /** The file at `rel` as it is really called, or null. `behind` counts the names that a link kept from being read. */
-  out.find = async (rel) => {
+  /**
+   * The file at `rel` as it is really called, or null. `behind` counts the names that a link kept from being read.
+   * One that `runs` is judged also when the link leads to a file that can hold secrets, since any program can be called that.
+   */
+  out.find = async (rel, runs = false) => {
     if (known.has(rel)) return rel;
     if (missing.has(rel) || rel === '.' || leaves(rel)) return null;
     const twin = spelled.get(lower(rel));
     if (twin || out.isListed(rel)) return twin ?? null;
-    if (starts(rel).some((start) => barred.has(start))) return (out.behind += 1), null;
+    if (!runs && starts(rel).some((start) => barred.has(start))) return (out.behind += 1), null;
     if ((out.looks += 1) > MAX_LOOKS) return (out.cut = true), null;
     const { info, why } = await follow(root, rel);
-    if (info?.isFile()) return known.add(rel), rel;
+    if (info?.isFile() && (!why || runs || CODE_NAME.test(rel))) return known.add(rel), rel;
     if (why && why !== 'missing') {
       for (const start of starts(rel)) {
         const link = start === rel ? { why } : await follow(root, start);
         if (!link.why || link.why === 'missing') continue;
+        if (barred.has(start)) break;
         barred.add(start);
         out.unread.push({ rel: start, why: link.why });
         break;
@@ -295,12 +299,12 @@ function finder(root, { listed = [], walked = new Set(), closed = new Set() }) {
     return folders.has(above === '.' ? '' : above) && !shut.has(at);
   };
   /** The same as `find`, also with the endings Node would try. */
-  out.findLoose = async (rel) => {
-    const exact = await out.find(rel);
+  out.findLoose = async (rel, runs) => {
+    const exact = await out.find(rel, runs);
     if (exact || leaves(rel)) return exact;
     if (out.isListed(rel)) return short.get(lower(rel)) ?? short.get(lower(rel).replace(/\.[cm]?[jt]sx?$/, '')) ?? null;
     for (const name of candidates(rel).slice(1)) {
-      const there = await out.find(name);
+      const there = await out.find(name, runs);
       if (there) return there;
     }
     return null;
@@ -398,7 +402,7 @@ export async function startedFiles(root, parts, { shipped = false, texts = new M
     const { behind } = disk;
     for (const place of from) {
       const rel = join(place, name);
-      const there = await (loose ? disk.findLoose(rel) : disk.find(rel));
+      const there = await (loose ? disk.findLoose(rel, runs) : disk.find(rel, runs));
       if (there) open(there, how), (found = true);
       // `node .` and `python app` start what the folder says.
       else if (runs && !CODE_NAME.test(name) && !DATA_NAME.test(name) && disk.mayBeFolder(rel)) found = (await openFolder(rel, how)) || found;
@@ -417,7 +421,7 @@ export async function startedFiles(root, parts, { shipped = false, texts = new M
   const openFolder = async (dir, how) => {
     const doc = await readPackage(join(dir, 'package.json'));
     for (const entry of [doc?.main, doc?.module, 'index.js', 'index.mjs', 'index.cjs', 'index.ts', '__main__.py']) {
-      const there = typeof entry === 'string' ? await disk.findLoose(join(dir, entry)) : null;
+      const there = typeof entry === 'string' ? await disk.findLoose(join(dir, entry), true) : null;
       if (there) return open(there, how), true;
     }
     return false;
@@ -644,7 +648,7 @@ async function importedFile(root, word, from, disk) {
     if (info?.isFile()) return holdsSecrets(relativeTo(root, target)) ? { why: 'which can hold secrets' } : { rel: relativeTo(root, target) };
     if (why === 'network') return { why: 'which is on another computer' };
     if (why === 'secret') return { why: 'which can hold secrets' };
-    if (why === 'outside' && (await stat(target).then((s) => s.isFile(), () => false))) return { why: 'which is outside this folder' };
+    if (why === 'outside' && (!target || (await stat(target).then((s) => s.isFile(), () => false)))) return { why: 'which is outside this folder' };
   }
   return null;
 }

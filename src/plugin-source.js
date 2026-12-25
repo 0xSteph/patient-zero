@@ -1,12 +1,12 @@
 import { createHash } from 'node:crypto';
-import { copyFile, lstat, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { copyFile, lstat, mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { claudeDir } from './claude-dir.js';
 import { parseJsonc } from './jsonc.js';
-import { follow, forgetClone, isLink, lookInside, onDisk, relativeTo, rememberClone, submodulesOf, within } from './paths.js';
+import { follow, forgetClone, holdsSecrets, isLink, lookInside, relativeTo, rememberClone, submodulesOf, within } from './paths.js';
 import { realPath } from './skill-finder.js';
 import { parseSource } from './skill-source.js';
+import { temporaryFolder } from './temporary.js';
 
 /**
  * Works out what `claude plugin install` would fetch and load. An entry in a marketplace is more than
@@ -108,12 +108,15 @@ export async function asLoaded({ dir, revision, cleanup }, { entry, root }) {
   // Links may lead anywhere in the marketplace the files come from.
   const [from, base] = await Promise.all([realPath(dir), realPath(revision === null ? root : dir)]);
   const place = path.posix.join(relativeTo(base, from), MANIFEST);
-  const there = await lookInside(base, place);
-  const own = there && (await readJson(there.target));
+  const { target, info, why } = await follow(base, place);
+  const own = why ? null : await readJson(target);
   const needs = [entry.dependencies, own?.dependencies].flat().map(dependency).filter(Boolean);
   const parts = PARTS.filter((key) => entry[key] !== undefined);
-  // A manifest that cannot be read is an error, and has to stay one.
-  const broken = own === null && (there || (await lstat(path.join(from, MANIFEST)).catch(() => null)));
+  // A manifest that cannot be read is an error, and has to stay one. Only a missing one can be looked for, since the
+  // folder it is in can be a link to another machine.
+  const broken = own === null && (why !== 'missing' || (await lstat(path.join(from, MANIFEST)).catch(() => null)));
+  // One that is not even a file would only be listed as not read, and what the marketplace adds not at all.
+  if (broken && parts.length > 0 && (why || !info.isFile())) throw new Error(`its ${MANIFEST} is not a file that can be read`);
   if (broken || (parts.length === 0 && !(await sharesFiles(from, base)))) return { dir, added: false, needs, cleanup };
 
   const manifest = { name: entry.name, ...own };
@@ -123,20 +126,21 @@ export async function asLoaded({ dir, revision, cleanup }, { entry, root }) {
   }
   // A copy, because these can be the user's own files, and because Claude Code installs one too: with what
   // links lead to elsewhere in the marketplace, and without the rest of it.
-  const tmp = await realPath(await mkdtemp(path.join(tmpdir(), 'p0-plugin-')));
+  const { tmp, remove } = await temporaryFolder('p0-plugin-');
   const copy = path.join(tmp, 'src');
   const removeCopy = () => {
     forgetClone(copy);
-    return rm(tmp, { recursive: true, force: true });
+    return remove();
   };
   try {
     const { links, submodules } = await copyInto(copy, from, base);
-    if (parts.length > 0) {
-      links.delete(MANIFEST);
-      await mkdir(path.join(copy, '.claude-plugin'), { recursive: true });
-      await writeFile(path.join(copy, MANIFEST), JSON.stringify(manifest));
-    }
     rememberClone(copy, { links, submodules, ignoresCase: await stat(path.join(tmp, 'SRC')).then(() => true, () => false) });
+    if (parts.length > 0) {
+      // In place of the one that is found there, which can be behind a link or be called Plugin.json.
+      const file = (await lookInside(copy, MANIFEST))?.target ?? path.join(copy, MANIFEST);
+      await mkdir(path.dirname(file), { recursive: true }).catch(() => { throw new Error('its .claude-plugin is not a folder that can be read'); });
+      await writeFile(file, JSON.stringify(manifest));
+    }
     return { dir: copy, added: parts.length > 0, needs, cleanup: async () => void (await Promise.all([removeCopy(), cleanup()])) };
   } catch (err) {
     await removeCopy();
@@ -176,7 +180,7 @@ function dependency(d) {
   return plugin && { plugin, marketplace: marketplace ?? d?.marketplace };
 }
 
-/** Does a link in the folder `from` lead to something elsewhere in `base`? */
+/** Does a link in the folder `from` lead to something elsewhere in `base`? Also one in node_modules, since a hook can start what is there. */
 async function sharesFiles(from, base) {
   if (from === base) return false;
   const queue = [from];
@@ -187,9 +191,9 @@ async function sharesFiles(from, base) {
       const full = path.join(dir, e.name);
       const place = relativeTo(base, full);
       if (isLink(base, place, e)) {
-        const found = await lookInside(base, place);
-        if (found && !within(from, found.target)) return true;
-      } else if (e.isDirectory() && e.name !== '.git' && e.name !== 'node_modules') queue.push(full);
+        const { target, info } = await follow(base, place);
+        if (info && !within(from, target)) return true;
+      } else if (e.isDirectory()) queue.push(full);
     }
   }
   return false;
@@ -215,6 +219,14 @@ async function copyInto(target, dir, root) {
   };
   const linkTo = (name, full) => keepLink(name, path.posix.relative(path.posix.dirname(name), places.get(full)) || '.');
   const copyOne = async (name, full) => {
+    const place = relativeTo(root, full);
+    if (holdsSecrets(place) && !holdsSecrets(name)) {
+      // Under its own name, with a link to it, because nothing else says that what is in it is not to be shown.
+      const own = `${name}.from/${place}`;
+      await mkdir(path.join(target, path.posix.dirname(own)), { recursive: true });
+      await copyOne(own, full);
+      return linkTo(name, full);
+    }
     bytes -= (await stat(full)).size;
     if (bytes < 0) throw new Error(`it is larger than ${MAX_BYTES / 1024 / 1024} MB`);
     places.set(full, name);
@@ -246,7 +258,7 @@ async function copyInto(target, dir, root) {
   for (let i = 0; i < ahead.length; i += 1) {
     const [name, place] = ahead[i];
     const found = await follow(root, place);
-    if (found.why) await keepLink(name, '');
+    if (!found.info) await keepLink(name, '');
     else if (places.has(found.target)) await linkTo(name, found.target);
     else if (found.info.isDirectory()) await copyFolder(name, found.target);
     else await copyOne(name, found.target);
