@@ -131,7 +131,7 @@ It was stopped, because only the user can allow it. Tell them to run this in a t
   patient-zero approve tidy
 ```
 
-It is experimental because it was written from the Codex docs and source code, and has not been tested with the real program. It needs Codex 0.173.0 or later. Older versions carry on when a check fails. To take it out, run `patient-zero install-guard --agent codex --remove`. [What it covers and what it does not](docs/SKILLS.md#the-codex-guard-experimental).
+It is experimental because it was written from the Codex docs and source code, and has not been tested with the real program. It needs Codex 0.173.0 or later. Older versions carry on when a check fails. To take it out, run `patient-zero install-guard --agent codex --remove`, with `--managed` too if you added it with that. [What it covers and what it does not](docs/SKILLS.md#the-codex-guard-experimental).
 
 ## Install packages safely
 
