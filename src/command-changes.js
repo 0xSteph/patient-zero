@@ -2,9 +2,9 @@ import { createHash } from 'node:crypto';
 import { lstat, readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { stateDir } from './approvals.js';
-import { couldBe, MAX_SPELLINGS, reader, spellings, WILDCARD, withoutBraces } from './command-paths.js';
+import { couldBe, MAX_SPELLINGS, piecesOf, reader, spellings, WILDCARD, withoutBraces } from './command-paths.js';
 import { changesOf } from './program-effects.js';
-import { ABSOLUTE, asPath, fillIn, isHarmless, nestedCommands, onlyLooks, printed, programName, startedBy, variablesIn, walk, writtenBy } from './shell-commands.js';
+import { ABSOLUTE, asPath, CHANGES_FOLDER, fillIn, isHarmless, nestedCommands, NOWHERE, onlyLooks, printed, programName, startedBy, variablesIn, walk, writtenBy } from './shell-commands.js';
 import { elsewhere, realPath as real } from './skill-finder.js';
 
 /**
@@ -41,6 +41,18 @@ const namesSettings = (text) => (/\.claude\b(?!\.json)/i.test(text) && SETTINGS_
 /** Is there anything in a word that can be the path of a file that matters? */
 const MATTERS = /settings|managed|\.claude|patient|[*?[{$`%]/i;
 const NAMES_GUARD = /\.patient-zero\b/i;
+/** A path, also behind an option or `NAME=`. A text with spaces in it that starts another way is no path. */
+const IS_PATH = /^\S*$|^(?:-[\w-]*[:=]?|\w+=)?(?:[~$\\/.]|[A-Za-z]:[\\/])/;
+/** Options for what is left out. */
+const LEAVES_OUT = /^--?(?:exclude|ignore|glob|iglob)/;
+/** Look for a text. */
+const SEARCHES = /^(?:[efz]?grep|rg|ag|ack|sed|git|select-string|sls|findstr)$/;
+/** Hand on what is in a file, or a yes or no, but not its name. */
+const PRINTS_CONTENT = /^(?:cat|bat|batcat|jq|head|tail|tac|nl|less|more|base64|tar|zip|type|get-content|gc|test|\[|\[\[|test-path)$/;
+/** `| while read x; do ...`, `| ForEach-Object { ... }` and `| ( ... )` */
+const FEEDS_BLOCK = /^(?:read|mapfile|readarray|foreach-object|foreach|%)?$/i;
+/** Keep a name for later in the line. */
+const KEEPS_NAME = /^(?:for|select|read|mapfile|readarray|set|export|declare|typeset|local|readonly|:)$/;
 /** Code that writes, deletes or starts something. */
 const WRITES = new RegExp(
   [
@@ -345,11 +357,51 @@ export async function changesIn(command, { cwd, home }) {
     const at = await places.of(word, folders);
     return at.length > 0 && at.every((p) => places.guard(p) !== 'named' && !(certain && (p.unknown || NOT_KNOWN.test(p.full))));
   };
+  const isUnderstood = async ({ step: { folders }, changes }, certain) => {
+    for (const { how, to } of changes) if (!/^(?:write|remove|copy)$/.test(how) || !(await isElsewhere(to, folders, certain))) return false;
+    return true;
+  };
+  /**
+   * Only the person changes the folder of the approvals. So when a line names it, a program that is not known, a
+   * variable or an option that nobody could follow here is one more way to change it, and not a harmless one.
+   */
+  const mayReachGuard = async (all) => {
+    let kept = false;
+    const prints = new Set();
+    for (const it of all) {
+      const { command: c, folders, last, inner: isInner } = it.step;
+      const program = programName(startedBy(c)[0]?.text ?? '');
+      const names = [];
+      for (const w of [...c.words, ...c.output, ...c.input.filter((x) => !x.given || KEEPS_NAME.test(program))]) {
+        if (!NAMES_GUARD.test(w.text) || !IS_PATH.test(w.text)) continue;
+        let elsewhere = SEARCHES.test(program) || ABSOLUTE.test(asPath(w));
+        for (const p of elsewhere ? piecesOf(asPath(w)) : []) elsewhere &&= await isElsewhere(p, folders);
+        if (!elsewhere) names.push(w);
+      }
+      if (names.length === 0) continue;
+      if (!(await isUnderstood(it, false)) || names.some((w) => /^-/.test(w.text) && !LEAVES_OUT.test(w.text))) return true;
+      kept ||= KEEPS_NAME.test(program) || program === '';
+      if (PRINTS_CONTENT.test(program) || CHANGES_FOLDER.test(program)) continue;
+      kept ||= isInner || last?.op === '(' || assigned.includes(it.step);
+      prints.add(c);
+      // `ls -d x > list` for a later command
+      if (c.output.some((w) => !NOWHERE.test(w.text))) for (const w of names) kept ||= !(await isElsewhere(asPath(w), folders));
+    }
+    for (const it of all) {
+      const isFed = it.step.before.some((b) => prints.has(b));
+      if ((kept || isFed) && !(await isUnderstood(it, true))) return true;
+      kept ||= isFed && FEEDS_BLOCK.test(programName(startedBy(it.step.command)[0]?.text ?? ''));
+    }
+    return false;
+  };
+
   const written = new Map(nestedCommands(command).flatMap(({ commands }) => [...writtenBy(commands)]));
+  const all = [];
   for (const step of steps) {
     const { command: c } = step;
     const texts = printed(step.before);
     const changes = changesOf(c, { texts, written });
+    all.push({ step, changes });
     for (const change of changes) await judge(change, step);
     // Text that switches off every hook, on its way into a file with settings.
     const said = [...[...c.words, ...c.input].map((w) => w.text), ...texts].filter((t) => t.includes('disableAllHooks')).join('\n');
@@ -358,6 +410,7 @@ export async function changesIn(command, { cwd, home }) {
     // The brackets hold what the method is given.
     if (step.last?.op === '(' && WINDOWS_WRITES.test(step.last.words[0]?.text ?? '')) for (const w of c.words) await judge({ how: 'given', to: w.path }, step);
   }
+  if (found.guard !== 'changes' && NAMES_GUARD.test(command.text ?? command) && (await mayReachGuard(all))) reachesGuard('changes');
 
   if (found.settings.size > 0) found.print = await printOf(places, sources, `${cwd}\n${command.text ?? command}`);
   return { ...found, settings: [...found.settings], brought: [...found.brought] };
