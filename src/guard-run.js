@@ -42,7 +42,9 @@ export function isRelevant(event) {
 }
 
 function isRelevantCommand(command, cwd) {
-  if (RELEVANT_COMMAND.test(command) || RELEVANT_COMMAND.test(cwd) || RELEVANT_HERE.test(command)) return true;
+  // A shell reads `.cl"au"de` and `.cl\aude` as `.claude`.
+  const plain = command.replace(/\\\r?\n|["'`\\]/g, '');
+  if (RELEVANT_COMMAND.test(cwd) || [command, plain].some((text) => RELEVANT_COMMAND.test(text) || RELEVANT_HERE.test(text))) return true;
   // In the folder of the settings nothing has to name it.
   if (/[\\/]\.claude[\\/]?$/i.test(cwd) || (/[\\/]\.claude[\\/]/i.test(cwd) && /settings/i.test(command))) return true;
   if (MOVES.test(command) && (HOME_ITSELF.test(command) || TO_HERE.test(command))) return true;

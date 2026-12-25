@@ -367,25 +367,28 @@ export async function changesIn(command, { cwd, home }) {
    */
   const mayReachGuard = async (all) => {
     let kept = false;
+    // `test -d x && rm -r $_`
+    const usesLast = all.some(({ step }) => step.command.words.some((w) => /^\$(?:_|\{_\})(?:$|\/)/.test(w.text)));
     const prints = new Set();
     for (const it of all) {
       const { command: c, folders, last, inner: isInner } = it.step;
       const program = programName(startedBy(c)[0]?.text ?? '');
       const names = [];
-      for (const w of [...c.words, ...c.output, ...c.input.filter((x) => !x.given || KEEPS_NAME.test(program))]) {
-        if (!NAMES_GUARD.test(w.text) || !IS_PATH.test(w.text)) continue;
-        let elsewhere = SEARCHES.test(program) || ABSOLUTE.test(asPath(w));
-        for (const p of elsewhere ? piecesOf(asPath(w)) : []) elsewhere &&= await isElsewhere(p, folders);
+      for (const w of [...c.words, ...c.output, ...c.input]) {
+        if (!NAMES_GUARD.test(w.text) || !(w.given ? /^\S+\s*$/ : IS_PATH).test(w.text)) continue;
+        const text = asPath(w).trim();
+        let elsewhere = SEARCHES.test(program) || ABSOLUTE.test(text);
+        for (const p of elsewhere ? piecesOf(text) : []) elsewhere &&= await isElsewhere(p, folders);
         if (!elsewhere) names.push(w);
       }
       if (names.length === 0) continue;
       if (!(await isUnderstood(it, false)) || names.some((w) => /^-/.test(w.text) && !LEAVES_OUT.test(w.text))) return true;
-      kept ||= KEEPS_NAME.test(program) || program === '';
-      if (PRINTS_CONTENT.test(program) || CHANGES_FOLDER.test(program)) continue;
+      kept ||= usesLast || KEEPS_NAME.test(program) || program === '';
+      if ((PRINTS_CONTENT.test(program) && !names.some((w) => w.given)) || CHANGES_FOLDER.test(program)) continue;
       kept ||= isInner || last?.op === '(' || assigned.includes(it.step);
       prints.add(c);
       // `ls -d x > list` for a later command
-      if (c.output.some((w) => !NOWHERE.test(w.text))) for (const w of names) kept ||= !(await isElsewhere(asPath(w), folders));
+      if (c.output.some((w) => !NOWHERE.test(w.text))) for (const w of names) kept ||= !(await isElsewhere(asPath(w).trim(), folders));
     }
     for (const it of all) {
       const isFed = it.step.before.some((b) => prints.has(b));
