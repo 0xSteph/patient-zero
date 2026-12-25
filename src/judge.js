@@ -124,13 +124,15 @@ export async function withStarted(result, iocs, network) {
 export async function checkStarted(trees, iocs, { online = false, fetchFn, servers = [] } = {}) {
   const match = serverMatcher(iocs);
   const where = (tree, rel) => ({ path: path.join(tree.root, rel), file: rel });
+  // A .npmrc in one of these folders can say where a package comes from.
+  const bases = (tree, rel) => [path.join(tree.root, path.dirname(rel)), tree.root];
   const launches = trees.flatMap((tree) => [
-    ...(tree.mcp ?? []).map(({ rel, name, server }) => ({ ...where(tree, rel), what: `The MCP server "${clean(name)}"`, words: [server.command, ...server.args] })),
-    ...[...(tree.autoruns ?? []), ...(tree.derived ?? [])].map(({ rel, when, command }) => ({ ...where(tree, rel), what: `A command that runs ${when}`, line: command })),
+    ...(tree.mcp ?? []).map(({ rel, name, server }) => ({ ...where(tree, rel), what: `The MCP server "${clean(name)}"`, words: [server.command, ...server.args], server: { ...server, bases: bases(tree, rel) } })),
+    ...[...(tree.autoruns ?? []), ...(tree.derived ?? [])].map(({ rel, when, command }) => ({ ...where(tree, rel), what: `A command that runs ${when}`, line: command, server: { bases: bases(tree, rel) } })),
   ]);
   // Only files that were read for servers. One that was read for its hooks can have servers as well.
   const known = new Set(trees.flatMap((tree) => (tree.mcp ?? []).map(({ rel }) => where(tree, rel).path)));
-  for (const { config, server } of servers) if (!known.has(config)) launches.push({ path: config, file: config, what: `The MCP server "${clean(server.name)}"`, words: [server.command, ...server.args] });
+  for (const { config, server } of servers) if (!known.has(config)) launches.push({ path: config, file: config, what: `The MCP server "${clean(server.name)}"`, words: [server.command, ...server.args], server: { ...server, bases: server.bases ?? [path.dirname(config)] } });
   const result = await checkLaunches(launches, iocs, { online, fetchFn });
   result.findings.push(...trees.flatMap((tree) => (tree.mcp ?? []).flatMap(({ rel, server }) => match(server, where(tree, rel).path))));
   return result;

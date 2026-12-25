@@ -84,8 +84,8 @@ export async function findSkill(name, { cwd, home, onPartial }) {
   return [...hits].map(([p, kind]) => ({ kind, path: p }));
 }
 
-/** Everywhere else Claude Code can load a skill or command from, apart from plugins. */
-async function otherFolders({ cwd, home }) {
+/** Folders that Claude Code reads along with the project: the machine-wide one, the main checkout of a worktree and what settings add. */
+export async function foldersBeside({ cwd, home }) {
   const project = await projectFolder(cwd);
   const out = [MANAGED[process.platform]].filter(Boolean);
   // A worktree without skills of its own gets those of the main checkout.
@@ -96,7 +96,13 @@ async function otherFolders({ cwd, home }) {
     for (const file of ['settings.json', 'settings.local.json']) out.push(...(await addedFolders(path.join(dir, '.claude', file), dir, home)));
   }
   out.push(...(await addedFolders(path.join(home, '.claude/settings.json'), cwd, home)), ...(await listedFolders(home)));
+  return out.filter((dir) => !elsewhere(dir, cwd));
+}
 
+/** Everywhere else Claude Code can load a skill or command from, apart from plugins. */
+async function otherFolders({ cwd, home }) {
+  const project = await projectFolder(cwd);
+  const out = await foldersBeside({ cwd, home });
   // Skills in a subfolder load once Claude works on files there. Not below the home folder, which is no project.
   const nested = within(await realPath(project), await realPath(home)) ? { folders: [], all: true } : await nestedFolders(project);
   return { folders: new Set([...out, ...nested.folders].filter((dir) => !elsewhere(dir, cwd))), all: nested.all };

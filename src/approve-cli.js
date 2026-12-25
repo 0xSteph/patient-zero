@@ -65,8 +65,8 @@ const serverRecord = async (s) => ({ [serverKey(s)]: { name: clean(serverName(s)
 
 async function serverEntry(s, iocs, { online, fetchFn }) {
   const records = await serverRecord(s);
-  const pkg = await checkServerPackage([s.command, ...s.args], iocs, { online, fetchFn });
-  return { label: `MCP server in ${s.file}`, key: Object.keys(records)[0], records, lines: [...describeServer(s), ...(pkg && !pkg.malicious ? [pkg.line] : [])], blocked: pkg?.malicious ? `patient-zero blocked this: ${pkg.line}.` : null, open: pkg?.failed ? pkg.line.replace(/^Package\s+/, '') : undefined };
+  const pkg = await checkServerPackage([s.command, ...s.args], iocs, { online, fetchFn, server: s });
+  return { label: `MCP server in ${s.file}`, key: Object.keys(records)[0], records, lines: [...describeServer(s, Object.values(records)[0].files), ...(pkg && !pkg.malicious ? [pkg.line] : [])], blocked: pkg?.malicious ? `patient-zero blocked this: ${pkg.line}.` : null, open: pkg?.failed ? pkg.line.replace(/^Package\s+/, '') : undefined };
 }
 
 /** Show what `name` is and record it as approved if the person at the terminal agrees. */

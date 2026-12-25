@@ -30,22 +30,23 @@ const PYTHON_VALUES = list(`allow-insecure-host backend build-constraints cache-
   package pip-args prerelease prerelease-package preview-features project python python-platform python-preference refresh-package
   reinstall-package resolution torch-backend trusted-host upgrade-group upgrade-package with-editable`);
 
+/** `tool` tells apart what listens to other settings: npx takes a copy the project has, and only `uv run` reads the project's files. */
 const NPM = { ecosystem: 'npm', switches: NPM_SWITCHES, values: NPM_VALUES, letters: 'cCLmw', package: /^(?:package|p)$/, server: /^(?:registry|reg)$/ };
-const PYTHON = { ecosystem: 'pypi', switches: PYTHON_SWITCHES, values: PYTHON_VALUES, letters: 'bcpCP', package: /^(?:from|spec)$/, also: /^(?:with|w)$/, server: /^(?:index|default-index|index-url|i|extra-index-url|find-links|f)$/, unread: /^with-requirements$/, joined: true };
+const PYTHON = { ecosystem: 'pypi', tool: 'uvx', switches: PYTHON_SWITCHES, values: PYTHON_VALUES, letters: 'bcpCP', package: /^(?:from|spec)$/, also: /^(?:with|w)$/, server: /^(?:index|default-index|index-url|i|extra-index-url|find-links|f)$/, unread: /^with-requirements$/, joined: true };
 /** `steps` are the words that have to follow before anything is downloaded. */
 const LAUNCHERS = {
-  npx: NPM,
-  npm: { ...NPM, steps: [/^(?:exec?|x)$/], anywhere: true },
+  npx: { ...NPM, tool: 'npx' },
+  npm: { ...NPM, tool: 'npx', steps: [/^(?:exec?|x)$/], anywhere: true },
   pnpx: { ...NPM, letters: 'CF' },
   pnpm: { ...NPM, letters: 'CF', steps: [/^dlx$/] },
   yarn: { ...NPM, letters: '', steps: [/^dlx$/] },
-  bunx: { ...NPM, letters: 'cr' },
-  bun: { ...NPM, letters: 'cr', steps: [/^x$/] },
+  bunx: { ...NPM, tool: 'npx', letters: 'cr' },
+  bun: { ...NPM, tool: 'npx', letters: 'cr', steps: [/^x$/] },
   deno: { ...NPM, letters: 'c', values: list('cert config env-file host import-map location lock port seed'), switches: list('allow-all cached-only check no-check quiet unstable'), package: /^$/, steps: [/^(?:run|x|serve)$/], script: true },
   uvx: PYTHON,
   uv: { ...PYTHON, steps: [/^tool$/, /^run$/] },
-  'uv run': { ...PYTHON, package: /^$/, steps: [/^run$/], script: true },
-  pipx: { ...PYTHON, letters: 'p', steps: [/^run$/] },
+  'uv run': { ...PYTHON, tool: 'uv run', package: /^$/, steps: [/^run$/], script: true },
+  pipx: { ...PYTHON, tool: 'pipx', letters: 'p', steps: [/^run$/] },
 };
 
 const programName = (w) => (w ?? '').replace(/^.*[\\/]/s, '').replace(/\.(?:exe|cmd|ps1)$/i, '').toLowerCase();
@@ -54,11 +55,11 @@ const isOption = (w) => w.length > 1 && w.startsWith('-');
 
 /**
  * @param {string[]} words the command and its arguments
- * @returns {Array<{ ecosystem: 'npm'|'pypi', name: string, version: string|null, wanted: string|null, address?: boolean, unclear?: boolean, server?: string }>}
+ * @returns {Array<{ ecosystem: 'npm'|'pypi', name: string, version: string|null, wanted: string|null, address?: boolean, unclear?: boolean, server?: string|null, tool?: string }>}
  *   `version` when it is exact; `wanted` is what the command says instead, such as a tag or a range.
  *   With `address`, `name` is a repository or web address, which no list can be asked about.
  *   With `unclear`, something is downloaded and `name` is all the command says about it.
- *   `server` is where the command says to get it, when that is not the public registry
+ *   `server` is where the command says to get it, and null when that is the public registry
  */
 export function launchedPackages(words) {
   const all = words.filter((w) => typeof w === 'string').map(withDefaults).flatMap((w, i) => (i === 0 ? shellWords(w.replace(/\\/g, '/')) : [w]));
@@ -123,13 +124,14 @@ function read(words, launcher) {
   // npm itself also takes its options from behind the program, up to `--`.
   if (launcher.anywhere && !onlyWords) for (i += 1; i < words.length && words[i] !== '--'; i += 1) if (/^--package(?:=|$)/.test(words[i])) specs.push(value(/=(.*)$/s.exec(words[i])?.[1]));
 
-  const server = servers.map((s) => serverHost(s, launcher.ecosystem)).find(Boolean);
+  const server = servers.map((s) => serverHost(s, launcher.ecosystem)).find(Boolean) ?? (servers.length > 0 ? null : undefined);
+  const from = { ...(server === undefined ? {} : { server }), ...(launcher.tool ? { tool: launcher.tool } : {}) };
   const known = [];
   // With a package named by an option, the first plain word is only a program inside it.
   if (launcher.script) known.push(...programs.map(scriptPackage));
   else if (specs.length === 0) known.push(...programs.map((spec) => packageOf(spec, launcher.ecosystem)).filter((p) => programs.length === 1 || !p?.unclear));
   known.push(...[...specs, ...also].map((spec) => packageOf(spec, launcher.ecosystem)), ...unread.map((name) => unclear(name, launcher.ecosystem)));
-  return known.filter(Boolean).map((p) => (server && !p.address && !p.unclear ? { ...p, server } : p));
+  return known.filter(Boolean).map((p) => (p.address || p.unclear ? p : { ...p, ...from }));
 }
 
 function letters(word, launcher, option) {
@@ -183,7 +185,7 @@ function packageOf(spec, ecosystem) {
 const PUBLIC = { npm: /^registry\.(?:npmjs\.org|yarnpkg\.com)$/, pypi: /^(?:pypi\.org|(?:pypi|files)\.python(?:hosted)?\.org)$/ };
 
 /** Undefined for the public registry. uv also takes "name=https://...". */
-function serverHost(address, ecosystem) {
+export function serverHost(address, ecosystem) {
   const text = address.replace(/^[\w-]+=(?=\w+:)/, '');
   let host = '';
   try {

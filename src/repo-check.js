@@ -8,7 +8,7 @@ import { writtenByClaude } from './mods.js';
 import { ownerOf } from './owner.js';
 import { CODE_NAME, describeAll, holdsSecrets, relativeTo, submodulesOf, within } from './paths.js';
 import { checkContents, compile, scan, scanFiles } from './scanners/skills.js';
-import { clean, maskKeys } from './text.js';
+import { clean, frontmatter, maskKeys } from './text.js';
 
 /** Instruction files that can pull in others with `@path`. In the first kind, a path only counts from the file itself. */
 const MEMORY = /(?:^|\/)(?:CLAUDE(?:\.local)?|AGENTS(?:\.override)?|GEMINI)\.md$|(?:^|\/)\.claude\/rules\/.+\.md$/i;
@@ -108,7 +108,13 @@ export async function checkTree(iocs, folder, { depth = 12, strict = false, ship
   capabilities.not_opened.push(...new Set(parts.marketplaces.map((m) => `the marketplace ${m.from}`)), ...notOpened(parts, started, (rel) => files.has(at(rel))));
   // A model gets the commands of such a file and not the file, which can hold the user's keys.
   for (const rel of texts.keys()) if (holdsKeys(rel)) texts.set(rel, 'What this file starts, as listed by the scanner: nothing.');
-  for (const [rel, text] of commandList(parts)) if (!texts.has(rel) || holdsKeys(rel) || parts.mcp.some((m) => m.rel === rel)) texts.set(rel, text);
+  for (const [rel, text] of commandList(parts)) {
+    const told = texts.get(rel);
+    const hasServers = parts.mcp.some((m) => m.rel === rel);
+    // In an agent file, the instructions matter as much as its servers. The keys are in its header.
+    if (told && hasServers && /\.md$/i.test(rel)) texts.set(rel, `${text}\n\n${told.replace(frontmatter(told), '')}`);
+    else if (told === undefined || holdsKeys(rel) || hasServers) texts.set(rel, text);
+  }
 
   return {
     findings,

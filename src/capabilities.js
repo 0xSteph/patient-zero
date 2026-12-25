@@ -1,3 +1,4 @@
+import { strongestFirst } from './allowed-rules.js';
 import { ENV_DUMP, ENV_TAKEN, NETWORK, reverseShell, runsDecoded, runsDownload, runsSavedDownload } from './patterns.js';
 import { clean, joinLines } from './text.js';
 
@@ -122,7 +123,7 @@ export function describe(cap) {
     ['Downloads', cap.runs_downloads && 'code and runs it'],
     ['Installs', cap.installs_packages && 'extra packages'],
     ['Redirects', cap.redirects_packages.length > 0 && `package downloads to ${list(cap.redirects_packages)}`],
-    ['Pre-approved', cap.preapproved.length > 0 && list(cap.preapproved)],
+    ['Pre-approved', cap.preapproved.length > 0 && list(strongestFirst(cap.preapproved))],
     ['Adds', shops && `${shops}${plugins ? ` and turns on ${plugins}` : ''}`],
     ['Turns on', !shops && plugins],
     ['Not read', cap.not_read.length > 0 && `${cap.not_read.length} file${cap.not_read.length === 1 ? '' : 's'} (${list(cap.not_read, 3, 120)})`],
@@ -146,7 +147,7 @@ export function newAbilities(before, now) {
     now.runs_downloads && !before.runs_downloads && 'downloads code and runs it',
     now.installs_packages && !before.installs_packages && 'installs extra packages',
     added('redirects_packages').length > 0 && `redirects package downloads to ${list(added('redirects_packages'))}`,
-    added('preapproved').length > 0 && `pre-approves ${list(added('preapproved'))}`,
+    added('preapproved').length > 0 && `pre-approves ${list(strongestFirst(added('preapproved')))}`,
     added('marketplaces').length > 0 && `adds the marketplace ${list(added('marketplaces'), 3, 120)}`,
     added('turns_on').length > 0 && `turns on ${list(added('turns_on'))}`,
     added('not_read').length > 0 && `has files that could not be read (${list(added('not_read'), 3, 120)})`,

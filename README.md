@@ -71,7 +71,7 @@ Before Claude Code loads a skill, runs one, installs one or calls an MCP server'
 | **Approved and unchanged** | Nothing happens |
 | **Has no files to check**, such as a skill from an MCP server | You are asked once per session |
 
-For an MCP server, "changed" covers how it starts, its environment settings, and the script it runs. If it comes from npm or PyPI, that package is looked up in the malware lists too, and again once a day while you use it.
+For an MCP server, "changed" covers how it starts and signs in, its environment settings, and the script it runs. When that script can't be found from the command, the question says so. If the server comes from npm or PyPI, that package is looked up in the malware lists too, and again once a day while you use it. You are told when the project gets it from another registry. Servers that come with your claude.ai account, the app or your administrator are left alone.
 
 If you type a new skill's command yourself, it is stopped once with the summary. Send it again in the same session to approve it.
 
@@ -149,7 +149,7 @@ For a pre-commit hook, run `npx patient-zero install-hook` (husky, lefthook, pre
 | **Agent skills** | Skills in your project and in `~/.<agent>/skills`, plus `CLAUDE.md`, `AGENTS.md`, `.claude/rules`, `.cursorrules`, commands, agents, output styles and the files they import |
 | **Your own instruction files** | `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md` and `~/.gemini/GEMINI.md`, which apply to every project |
 | **Things that start by themselves** | Hooks, plugins, mods, background monitors, VS Code tasks and risky project settings, with the scripts they start. Also your installed plugins and the hooks in your own settings |
-| **MCP servers** | Claude, Cursor, VS Code, Cline, Windsurf, Codex and Gemini configs, and the npm or PyPI packages that servers and hooks start |
+| **MCP servers** | Claude, Cursor, VS Code, Cline, Windsurf, Codex and Gemini configs, servers in Claude Code agent files, and the npm or PyPI packages that servers and hooks start |
 | **Your machine** | Known malware processes and files left behind |
 | **GitHub account** | Repositories created with stolen credentials. Off unless you add `--github` |
 

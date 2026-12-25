@@ -7,7 +7,7 @@ import { collect } from './components.js';
 import { trackedFiles } from './git-index.js';
 import { judgeFolder, judgeRunning, knownMalware, nameEntry, withStarted } from './judge.js';
 import { foundLater, lookAgain, takeBack } from './later-lookup.js';
-import { checkServerPackage, describeServer, launchLine, serverKey, serverName, serversOnDisk, serverStatus } from './mcp-servers.js';
+import { checkServerPackage, commandsOf, describeServer, serverKey, serverName, serversOnDisk, serverStatus } from './mcp-servers.js';
 import { within } from './mods.js';
 import { installedPlugins } from './plugin-finder.js';
 import { addedByMarketplace, asLoaded, ENTRY, entriesIn, entrySource, marketplaceSource, pin, pluginEntries } from './plugin-source.js';
@@ -31,6 +31,8 @@ const SHELL_TOOLS = new Set(['Bash', 'PowerShell', 'Monitor']);
 const ON_DISK_SERVERS = new Set(['plugin', 'project', 'user', 'local']);
 /** A request that starts later than this before the deadline could get its answer after it. */
 const LAST_REQUEST_MS = 25_000;
+/** Set up by the app, the person's account, an administrator or the command that started Claude Code. There are no files here to check, and a project cannot bring one along. */
+const LEFT_ALONE = new Set(['sdk', 'claudeai', 'managed', 'enterprise', 'dynamic']);
 /** More questions than this at once would not be read. */
 const MAX_ASKED = 8;
 /** Plugins installed along with one plugin, which can need others again. */
@@ -64,7 +66,7 @@ export async function evaluate(event, iocs, { home, fetchOptions = {}, online = 
   switch (event.hook_event_name ?? 'PreToolUse') {
     case 'PostToolUse':
       await recordAnswer(home, event.tool_use_id);
-      if (online && event.tool_name?.startsWith('mcp__')) for (const s of await calledServers(event, ctx)) await lookAgain([s.command, ...s.args], { ...network(ctx), home }).catch(() => {});
+      if (online && event.tool_name?.startsWith('mcp__')) for (const s of await calledServers(event, ctx)) await lookAgain(s, { ...network(ctx), home }).catch(() => {});
       return ALLOW;
     case 'PostToolUseFailure':
       // For something that ran and then failed, which also took a yes. Claude Code does not send it for
@@ -390,7 +392,7 @@ function changesSettings(command) {
   return nestedCommands(command).some((c) => /\.claude[\\/]settings(?:\.local)?\.json|\.claude\.json|managed-settings|\bdisableAllHooks\b/.test(c.text) && !onlyLooks(c));
 }
 
-async function checkInstall({ kind, value, command, ref, catalogue, marketplace }, ctx) {
+async function checkInstall({ kind, value, command, env, ref, catalogue, marketplace }, ctx) {
   if (kind === 'copy') {
     // Skills are checked when they are used. A mod starts with the next session, so this is the last moment to ask.
     const dir = path.resolve(ctx.cwd, expandHome(value, ctx));
@@ -400,15 +402,29 @@ async function checkInstall({ kind, value, command, ref, catalogue, marketplace 
   if (kind === 'opaque') return ask(`patient-zero: "${clean(value)}" cannot be checked before it is installed. It will be checked when it is first used.`);
   if (kind === 'mcp') {
     if (DOWNLOAD_AND_RUN.test(command)) return block(`patient-zero blocked this: the MCP server "${clean(value)}" would download code and run it: ${clean(command)}`);
-    const words = shellWords(command);
-    const pkg = await checkServerPackage(words, ctx.iocs, network(ctx));
+    const server = { ...(await addedServer(value, command, env)), bases: [ctx.cwd], home: ctx.home };
+    const pkg = await checkServerPackage([server.command, ...server.args], ctx.iocs, { ...network(ctx), server });
     if (pkg?.malicious) return block(`patient-zero blocked this: ${pkg.line}. It would run as the MCP server "${clean(value)}". Tell the user.`);
-    const server = /^https?:\/\//.test(command) ? { args: [], url: command } : { command: words[0], args: words.slice(1) };
     return ask([`patient-zero: this adds the MCP server "${clean(value)}", which runs on your machine whenever Claude Code is open.`, ...indent([...describeServer(server), ...(pkg ? [pkg.line] : [])])].join('\n'));
   }
   if (kind === 'plugin') return checkPlugin(value, ctx, { marketplace });
   const source = () => (catalogue ? marketplaceSource(value) : pin(parseSource(value), ref ?? parseSource(value).ref));
   return checkSource(source, ctx, `source "${clean(value)}"`);
+}
+
+/** What `claude mcp add` or `add-json` writes into the settings. */
+async function addedServer(name, command, env) {
+  if (/^\s*\{/.test(command)) {
+    const [{ extractMcpServers }, { parseJsonc }] = await Promise.all([import('./scanners/mcp.js'), import('./jsonc.js')]);
+    try {
+      const [server] = extractMcpServers({ mcpServers: { [name]: parseJsonc(command) } });
+      if (server) return server;
+    } catch {
+      // Then it is shown as it is.
+    }
+  }
+  const words = shellWords(command);
+  return /^https?:\/\//.test(command) ? { args: [], url: command, env } : { command: words[0], args: words.slice(1), env };
 }
 
 /**
@@ -521,21 +537,24 @@ const expandHome = (p, { home }) => p.replace(/^~(?=[\\/]|$)/, () => home).repla
 
 async function mcpTool(event, ctx) {
   const { name = event.tool_name.split('__')[1], source } = event.mcp_server ?? {};
-  // Connectors from the user's account and servers built into the app have no files here to check.
-  if (!ON_DISK_SERVERS.has(source)) return ALLOW;
+  if (LEFT_ALONE.has(source)) return ALLOW;
   const servers = await calledServers(event, ctx);
+  // Without a source, one that is not set up here can just as well be from the account.
+  if (servers.length === 0 && source === undefined) return ALLOW;
   if (servers.length === 0) return unseen(`${source}:${name}`, name, `patient-zero: the settings of the MCP server "${clean(name)}" could not be found, so there is nothing to show you.`, ctx);
-  if (servers.some((s) => DOWNLOAD_AND_RUN.test(launchLine(s)))) return block(`patient-zero blocked the MCP server "${clean(name)}": it downloads code and runs it. Tell the user to remove it from their settings.`);
+  if (servers.flatMap(commandsOf).some((command) => DOWNLOAD_AND_RUN.test(command))) return block(`patient-zero blocked the MCP server "${clean(name)}": it downloads code and runs it. Tell the user to remove it from their settings.`);
   const { approved, trusted } = await loadApprovals(ctx.home);
   // The same name can be set up more than once, for example by two versions of a plugin. All have to be fine.
   return combine(await each(servers, (s) => checkServer(s, { approved, trusted }, ctx)));
 }
 
-/** The servers on this machine that a call can be for. Without what Claude Code says about the server, its name in the tool has to do. */
-async function calledServers({ tool_name: tool, mcp_server: { name, source } = {} }, ctx) {
-  const servers = await serversOnDisk(ctx);
-  if (source === undefined) return servers.filter((s) => tool.startsWith(`mcp__${serverName(s).replace(/[^\w-]/g, '_')}__`));
-  return servers.filter((s) => s.source === source && [s.name, serverName(s)].includes(name ?? tool.split('__')[1]));
+/** The servers on this machine that a call can be for. */
+async function calledServers({ tool_name: tool, mcp_server: called }, ctx) {
+  const { name, source } = called ?? {};
+  const isNamed = (s) => (name === undefined ? tool.startsWith(`mcp__${serverName(s).replace(/[^\w-]/g, '_')}__`) : [s.name, serverName(s)].includes(name));
+  // A source that is not known here does not say where to look, so everywhere.
+  const isKnown = ON_DISK_SERVERS.has(source) || source === 'agent';
+  return (await serversOnDisk({ ...ctx, agents: !ON_DISK_SERVERS.has(source) })).filter((s) => (!isKnown || s.source === source) && isNamed(s));
 }
 
 async function checkServer(s, { approved, trusted }, ctx) {
@@ -543,21 +562,21 @@ async function checkServer(s, { approved, trusted }, ctx) {
   const label = `MCP server "${clean(serverName(s))}"`;
   const malware = ({ line }) => block(`patient-zero blocked the ${label}: ${line}. It may already have run. Tell the user to remove it and to treat this machine as compromised.`);
   // Before anything else, since a package can be found out after it was approved. The list is already here, so nobody waits.
-  const listed = await checkServerPackage(words, ctx.iocs, { online: false });
+  const listed = await checkServerPackage(words, ctx.iocs, { online: false, server: s });
   if (listed?.malicious) return malware(listed);
-  const later = await foundLater(words, ctx.home);
+  const later = await foundLater(s, ctx.home);
   if (later) {
     // Once more, because a report can be withdrawn. After this block there are no calls that would bring a newer answer.
-    const now = ctx.online ? await checkServerPackage(words, ctx.iocs, network(ctx)) : null;
+    const now = ctx.online ? await checkServerPackage(words, ctx.iocs, { ...network(ctx), server: s }) : null;
     if (!now || now.malicious || now.failed) return malware(now?.malicious ? now : later);
-    await takeBack(words, ctx.home);
+    await takeBack(s, ctx.home);
   }
   if (await isTrusted(s.file, trusted, ctx.home)) return ALLOW;
   const { parts, before, changed } = await serverStatus(s, approved);
   if (before && changed?.length === 0) return ALLOW;
   const threat = s.plugin ? await runningThreat({ name: s.plugin, path: s.bases[0], ids: s.ids }, ctx) : null;
   if (threat) return block(threat);
-  const pkg = await checkServerPackage(words, ctx.iocs, network(ctx));
+  const pkg = await checkServerPackage(words, ctx.iocs, { ...network(ctx), server: s });
   if (pkg?.malicious) return malware(pkg);
   const why = !before ? 'is new and you have not approved it yet' : changed === null ? 'needs your approval once more, because patient-zero now checks more about MCP servers' : 'has changed since you approved it';
   const key = serverKey(s);
@@ -565,7 +584,7 @@ async function checkServer(s, { approved, trusted }, ctx) {
     [
       `patient-zero: the ${label} ${why}.`,
       ...(changed?.length > 0 ? [`  Changed      ${names(changed)}`] : []),
-      ...indent(describeServer(s)),
+      ...indent(describeServer(s, parts)),
       ...(pkg ? [`  ${pkg.line}`] : []),
     ].join('\n'),
     { key, prints: [fingerprint(parts)], records: { [key]: { name: clean(serverName(s)), files: parts, at: now() } } },

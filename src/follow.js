@@ -26,7 +26,7 @@ const PROSE_NAME = /\.(?:mdx?|mdc|txt)$/i;
 /** Written in the language of a command line, where a line can start with the file to run. */
 const SHELL_NAME = /\.(?:sh|bash|zsh|ps1|psm1|bat|cmd)$/i;
 /** Data that a command may name. Nobody starts it, unless the command does so in so many words. */
-const DATA_NAME = /\.(?:json[5c]?|ya?ml|toml|lock|xml|html?|css|csv|tsv|log|png|jpe?g|gif|svg|ico|webp|pdf)$/i;
+export const DATA_NAME = /\.(?:json[5c]?|ya?ml|toml|lock|xml|html?|css|csv|tsv|log|png|jpe?g|gif|svg|ico|webp|pdf)$/i;
 /** What a package manager put there. Only followed in something that is not installed yet. */
 export const IN_PACKAGES = /(?:^|\/)(?:node_modules|\.venv|venv)\//;
 
@@ -66,7 +66,7 @@ const MAKEFILES = { make: ['GNUmakefile', 'makefile', 'Makefile'], gmake: ['GNUm
 const PACKAGE_MANAGER = /\b(npm|pnpm|yarn|bun)(?:\.cmd)?((?:[ \t]+[^\s;|&"'`]{1,200}){1,12})/g;
 const NODE_RUN = /\bnode[ \t]+--run[ \t=]+["']?([\w:.-]{1,100})/g;
 /** The script can be one of any package in the repository. */
-const WORKSPACES = /[ \t](?:-w|-ws|-F|-r|--workspaces?|--filter|--recursive|workspaces?)(?=[ \t=]|$)/;
+export const WORKSPACES = /[ \t](?:-w|-ws|-F|-r|--workspaces?|--filter|--recursive|workspaces?)(?=[ \t=]|$)/;
 const PYTHON_IMPORT = /^[ \t]*(?:from[ \t]+(\.{0,3}[\w.]{0,200})[ \t]+import[ \t]+([\w, \t]{1,300})|import[ \t]+([\w., \t]{1,300}))/gm;
 const PACKAGE_IMPORT = /\b(?:from|import|require)\s{0,3}\(?\s{0,3}(["'])((?:@[\w.-]{1,100}\/)?[\w-][\w.-]{0,100})(\/[\w.@/-]{1,200})?\1/g;
 const FOLDER_CHANGE = /(?:\b(?:cd|pushd|Set-Location)|[ \t](?:--prefix|--cwd|--directory|--dir|-C))[ \t=]+["']?([^\s"';|&<>()]{1,300})/g;
@@ -106,12 +106,8 @@ export const wordsIn = (plain) => new Set(plain.split(BREAKS).filter((w) => w.le
  *   Null is for other code, where only `./x` looks like it.
  */
 export function namesRun(text, kind = null) {
-  const names = new Set();
-  const add = (word) => {
-    const name = tidy(word);
-    if (/\w/.test(name)) names.add(name);
-  };
-  for (const m of text.matchAll(STARTS)) filesOf(text, m.index + m[0].length, m[1].replace(/\.exe$/, ''), add, names);
+  const names = givenToRun(text);
+  const add = adder(names);
   if (kind === 'text') {
     for (const m of text.matchAll(PATH_IN_TEXT)) {
       const word = tidy(m[1] ?? m[2]);
@@ -149,6 +145,19 @@ export function namesRun(text, kind = null) {
   }
   return names;
 }
+
+/** Files that a shell or interpreter in the text is given to run. The first part of `namesRun`. */
+export function givenToRun(text) {
+  const names = new Set();
+  const add = adder(names);
+  for (const m of text.matchAll(STARTS)) filesOf(text, m.index + m[0].length, m[1].replace(/\.exe$/, ''), add, names);
+  return names;
+}
+
+const adder = (names) => (word) => {
+  const name = tidy(word);
+  if (/\w/.test(name)) names.add(name);
+};
 
 /** What a shell or interpreter is given to run, reading from right behind its name. */
 function filesOf(text, from, program, add, names) {
@@ -191,7 +200,7 @@ function filesOf(text, from, program, add, names) {
 }
 
 /** The package.json scripts a command line starts. */
-function scriptsOf(plain) {
+export function scriptsOf(plain) {
   const text = plain.replace(/(["'])([\w:.@/-]{1,100})\1/g, '$2');
   const out = [...text.matchAll(NODE_RUN)].map((m) => tidy(m[1]));
   for (const [, tool, rest] of text.matchAll(PACKAGE_MANAGER)) {
