@@ -97,7 +97,7 @@ export function renderSarif(args) {
         },
         invocations: [
           {
-            executionSuccessful: args.errors.length === 0 || findings.length > 0,
+            executionSuccessful: args.errors.length === 0,
             startTimeUtc: new Date(Date.now() - args.durationMs).toISOString(),
             endTimeUtc: new Date().toISOString(),
             toolExecutionNotifications: args.errors.map((e) => ({

@@ -116,7 +116,7 @@ for (const [command, expected] of [
 }
 
 test('gate: Claude cannot approve things itself or change the approvals', async () => {
-  for (const c of ['patient-zero approve x', 'npx patient-zero@latest trust evil', 'bash -c "p0 approve x"', 'node /x/patient-zero/bin/cli.js approve x', 'patient-zero install-guard --remove', 'echo {} > ~/.patient-zero/approvals.json', 'cat x > ~/.patient-zero/approvals.json']) {
+  for (const c of ['patient-zero approve x', 'npx patient-zero@latest trust evil', 'bash -c "p0 approve x"', 'node /x/patient-zero/bin/cli.js approve x', 'patient-zero install-guard --remove', 'patient-zero install-guard', 'patient-zero install-guard --ai-command evil', 'echo {} > ~/.patient-zero/config.json', 'echo {} > ~/.patient-zero/approvals.json', 'cat x > ~/.patient-zero/approvals.json']) {
     assert.equal((await evaluate(bash(c, ROOT), iocs, { home: ROOT })).decision, 'block', c);
   }
   for (const c of ['patient-zero check a/b', 'patient-zero approvals', 'cat ~/.patient-zero/approvals.json']) {

@@ -202,13 +202,13 @@ for (const [command, expected] of [
   ['codex mcp add helper --url https://mcp.example', ['mcp helper: https://mcp.example']],
   // codex-rs/skills/src/assets/samples/skill-installer/SKILL.md
   ['python3 ~/.codex/skills/.system/skill-installer/scripts/install-skill-from-github.py --repo a/b --path skills/x', ['source a/b']],
-  ['python3 scripts/install-skill-from-github.py --repo a/b --ref v2 --path x', ['source a/b#v2']],
+  ['python3 scripts/install-skill-from-github.py --repo a/b --ref v2 --path x', ['source a/b @v2']],
   ['scripts/install-skill-from-github.py --url=https://github.com/a/b/tree/main/x', ['source https://github.com/a/b/tree/main/x']],
   ['bash -lc "npx skills add a/b"', ['source a/b']],
   ['codex exec "add a plugin"', []],
 ]) {
   test(`codex: reads installs in ${command}`, () =>
-    assert.deepEqual(agentInstalls(command, '', ['claude', 'codex']).map((i) => `${i.kind} ${i.value}${i.kind === 'mcp' ? `: ${i.command}` : ''}`), expected));
+    assert.deepEqual(agentInstalls(command, '', ['claude', 'codex']).map((i) => `${i.kind} ${i.value}${i.ref ? ` @${i.ref}` : ''}${i.kind === 'mcp' ? `: ${i.command}` : ''}`), expected));
 }
 
 test('claude: commands for Codex mean nothing new to the Claude Code guard', () => {
@@ -517,9 +517,11 @@ test('codex cli: --agent picks the file, says it is experimental, and refuses ot
         for (const s of [child.stdout, child.stderr]) s.on('data', (c) => (out += c));
         child.on('close', (code) => resolve({ code, out }));
       });
+    const before = await readFile(path.join(d.cwd, '.codex/hooks.json'), 'utf8');
     const removed = await cli('--agent', 'codex', '--project', '--remove');
-    assert.equal(removed.code, 0, removed.out);
-    assert.match(removed.out, /Guard removed from .*hooks\.json/);
+    assert.equal(removed.code, 2, 'an agent has no terminal, so it cannot do this');
+    assert.match(removed.out, /removing the guard needs a person/);
+    assert.equal(await readFile(path.join(d.cwd, '.codex/hooks.json'), 'utf8'), before);
     const other = await cli('--agent', 'cursor');
     assert.deepEqual([other.code, /Use claude or codex/.test(other.out)], [2, true]);
     assert.match((await cli('--help')).out, /codex \(experimental\)/);

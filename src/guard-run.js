@@ -1,12 +1,18 @@
 import { homedir, userInfo } from 'node:os';
+import path from 'node:path';
 
 /**
- * Entry point for the hooks. Claude Code's are handled here and Codex's in agents/codex-hook.js.
- * Everything heavy is loaded only when an event needs it, because this starts before every shell command.
+ * Entry point for the hooks of Claude Code, and of Codex with `--agent codex`. Everything heavy is
+ * loaded only when an event needs it, because this starts before every shell command.
  */
 
-const DEADLINE_MS = 150_000;
-const RELEVANT_COMMAND = /skill|plugin|\bmcp\b|claw(?:d)?hub|patient-zero|\bp0\b/i;
+export const DEADLINE_MS = 150_000;
+export const RELEVANT_COMMAND = /skill|plugin|dev-mods|\bmcp\b|claw(?:d)?hub|patient-zero|\bp0\b|managed-settings|disableAllHooks/i;
+/**
+ * Only looked for in the command, since a worktree can lie below .claude. The last part is a pattern such as
+ * `.pat*` that can stand for the folder of the approvals.
+ */
+export const RELEVANT_HERE = /\.(?:claude|agents)(?![\w-])|approvals\.json|(?:^|[\s\\/"'=:])\.p?a?t?i?e?n?t?-?z?e?r?[*?[{]/i;
 
 /** Cheap test run on every event, so ordinary commands pay almost nothing. */
 export function isRelevant(event) {
@@ -14,11 +20,12 @@ export function isRelevant(event) {
     case 'UserPromptExpansion':
     case 'PreSkillShellCommand':
     case 'PostToolUse':
+    case 'PostToolUseFailure':
     case 'SessionStart':
       return true;
     case 'PreToolUse':
       if (event?.tool_name === 'Skill' || event?.tool_name?.startsWith('mcp__')) return true;
-      return ['Bash', 'PowerShell'].includes(event?.tool_name) && RELEVANT_COMMAND.test(`${event.tool_input?.command ?? ''}\n${event.cwd ?? ''}`);
+      return ['Bash', 'PowerShell', 'Monitor'].includes(event?.tool_name) && (RELEVANT_COMMAND.test(`${event.tool_input?.command ?? ''}\n${event.cwd ?? ''}`) || RELEVANT_HERE.test(event.tool_input?.command ?? ''));
     default:
       return false;
   }
@@ -32,9 +39,6 @@ export function realHome() {
     return homedir();
   }
 }
-
-/** Decide before the agent gives up waiting. Its own time limit is a little longer than this one. */
-export const deadline = (giveUp) => setTimeout(giveUp, DEADLINE_MS);
 
 /** The value after an option on the hook's own command line. */
 export const option = (args, name) => (args.includes(name) ? args[args.indexOf(name) + 1] : undefined);
@@ -57,8 +61,9 @@ export async function runGuard(args = []) {
   if (!isRelevant(event)) process.exit(0);
 
   const finish = (code, stream, text) => (text ? stream.write(text, () => process.exit(code)) : process.exit(code));
-  // Older versions of Claude Code let the call through on a timeout.
-  deadline(() => finish(2, process.stderr, 'patient-zero ran out of time checking this, so it was stopped. Tell the user.\n'));
+  // Decide before Claude Code gives up waiting: older versions let the call through on a timeout.
+  const deadline = Date.now() + DEADLINE_MS;
+  setTimeout(() => finish(2, process.stderr, 'patient-zero ran out of time checking this, so it was stopped. Tell the user.\n'), DEADLINE_MS);
 
   // These come from the hook's own command line in the user's settings, for tests.
   const home = option(args, '--home') ?? realHome();
@@ -67,12 +72,13 @@ export async function runGuard(args = []) {
   try {
     const guard = await import('./guard.js');
     if (name === 'SessionStart') {
-      const notice = await guard.sessionNotice({ home, cwd: event.cwd ?? process.cwd() }).catch(() => null);
+      const notice = await guard.sessionNotice({ home, cwd: event.cwd ?? process.cwd(), sessionId: event.session_id, env: process.env }).catch(() => null);
       return finish(0, process.stdout, notice && JSON.stringify({ systemMessage: notice }));
     }
-    const needsRules = name !== 'PostToolUse';
-    const { iocs } = needsRules ? await (await import('./ioc-loader.js')).loadIocs({ offline, ignoreEnv: true }) : { iocs: null };
-    const { decision, reason } = await guard.evaluate(event, iocs, { home });
+    const needsRules = !name.startsWith('PostToolUse');
+    // The usual cache folder is named by an environment variable, which a project could point at its own files.
+    const { iocs } = needsRules ? await (await import('./ioc-loader.js')).loadIocs({ offline, ignoreEnv: true, cacheDir: path.join(home, '.patient-zero/cache') }) : { iocs: null };
+    const { decision, reason } = await guard.evaluate(event, iocs, { home, deadline, online: !offline });
     // A typed command is answered to the person, and this form shows them the reason without the hook's file path.
     if (decision === 'block' && name === 'UserPromptExpansion') return finish(0, process.stdout, JSON.stringify({ decision: 'block', reason }));
     if (decision === 'block') return finish(2, process.stderr, `${reason}\n`);

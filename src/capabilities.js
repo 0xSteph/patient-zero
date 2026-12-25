@@ -1,5 +1,5 @@
-import { ENV_DUMP, NETWORK } from './patterns.js';
-import { clean } from './text.js';
+import { ENV_DUMP, ENV_TAKEN, NETWORK, reverseShell, runsDecoded, runsDownload, runsSavedDownload } from './patterns.js';
+import { clean, joinLines } from './text.js';
 
 /**
  * States what a skill, plugin or repo can do. These are facts for a person to weigh, not
@@ -32,21 +32,19 @@ const REGISTRY = /\b(?:npm|pnpm|yarn)\s+config\s+set\s+(?:\S*:)?registry\b|^\s*(
 const HOME_REGISTRY = /https?:\/\/(?:registry\.npmjs\.org|registry\.yarnpkg\.com|pypi\.org|proxy\.golang\.org)\b/i;
 const INSTALLS = /\b(?:npm|pnpm|yarn|bun)\s+(?:i|install|add)\s+(?!-)[@\w]|\bnpx\s+(?:-y\s+|--yes\s+)?[@\w]|\bpip3?\s+install\s+(?!-r)|\buvx\s+\w|\bcargo\s+install\b|\bgo\s+install\b|\bbrew\s+install\b/i;
 
-/** Downloads code and hands it straight to an interpreter, or decodes it into one. */
-export const DOWNLOAD_AND_RUN = new RegExp(
-  [
-    String.raw`\b(?:curl|wget|iwr|irm|Invoke-WebRequest|Invoke-RestMethod)\b[^\n|;&]{0,2000}\|\s*(?:sudo\s+(?:-\w+\s+)*)?(?:(?:ba|z|da)?sh|iex|Invoke-Expression|node|bun|python3?)\b`,
-    String.raw`\b(?:ba|z|da)?sh\b[^\n|;&]{0,20}(?:<\(|\$\()\s*(?:curl|wget)\b`,
-    String.raw`\beval\s+["']?\$\(\s*(?:curl|wget)\b`,
-    String.raw`\b(?:iex|Invoke-Expression)\b[^\n]{0,80}(?:DownloadString|\biwr\b|\birm\b|Invoke-WebRequest|Invoke-RestMethod)`,
-    String.raw`\bbase64\s+(?:-d|-D|--decode)\b[^\n|]{0,2000}\|\s*(?:ba|z|da)?sh\b`,
-    String.raw`\b(?:powershell|pwsh)(?:\.exe)?\b[^\n|;]{0,2000}?\s-e(?:nc|ncodedcommand)?\s+[A-Za-z0-9+/=]{40,}`,
-  ].join('|'),
-  'i',
-);
+/**
+ * Downloads code and runs it, or decodes it and runs that, or takes commands from another machine.
+ * Used for things that start by themselves, so unlike the rules it accepts no address as normal.
+ */
+export const DOWNLOAD_AND_RUN = {
+  test(command) {
+    const { text } = joinLines(command);
+    return Boolean(runsDownload(text) || runsDecoded(text) || runsSavedDownload(text) || reverseShell(text));
+  },
+};
 
 export function emptyCapabilities() {
-  return { scripts: {}, starts: [], reads: [], contacts: [], runs_downloads: false, redirects_packages: [], installs_packages: false, preapproved: [], not_read: [] };
+  return { mods: [], scripts: {}, starts: [], reads: [], contacts: [], runs_downloads: false, redirects_packages: [], installs_packages: false, preapproved: [], not_read: [], not_opened: [] };
 }
 
 /**
@@ -76,9 +74,9 @@ function addText(cap, text, code) {
   const body = lines.join('\n');
   if (DOWNLOAD_AND_RUN.test(body)) cap.runs_downloads = true;
   if (INSTALLS.test(body)) cap.installs_packages = true;
-  if (code && ENV_DUMP.test(body)) push(cap.reads, 'all your environment variables');
-
   const networked = code && NETWORK.test(body);
+  if (code && (networked ? ENV_TAKEN : ENV_DUMP).test(body)) push(cap.reads, 'all your environment variables');
+
   for (const line of lines) {
     const negated = NEGATED.test(line);
     if (code ? networked : PROSE_NETWORK.test(line) && !negated) {
@@ -99,19 +97,22 @@ const push = (list, value) => {
 /** Combinations worth stopping at, even when no single part is unusual. */
 export function warnings(cap) {
   const out = [];
+  if (cap.mods?.length > 0) out.push('A mod runs inside Claude Code with all your rights. It can approve actions for you and switch off protection such as patient-zero.');
   if (cap.reads.length > 0 && (cap.contacts.length > 0 || cap.runs_downloads)) out.push('It can read credentials and also reach the internet.');
   if (cap.runs_downloads) out.push('It downloads code and runs it straight away.');
   if (cap.redirects_packages.length > 0) out.push('It changes where your packages are downloaded from.');
+  if (cap.not_read.some((f) => /(?:^|\/)SKILL\.md \(/i.test(f))) out.push('Its main instructions were not read, so nothing here says what it tells the agent to do.');
   if (cap.not_read.some((f) => /\.(?:pyc|exe|dll|so|dylib|node|wasm|scr|msi|jar)$/i.test(f))) out.push('It contains compiled code that cannot be read.');
   return out;
 }
 
-const list = (values, max = 4) => values.slice(0, max).map((v) => clean(v, 60)).join(', ') + (values.length > max ? ` and ${values.length - max} more` : '');
+const list = (values, max = 4, length = 60) => values.slice(0, max).map((v) => clean(v, length)).join(', ') + (values.length > max ? ` and ${values.length - max} more` : '');
 
 /** The summary as plain lines. Built only from facts we extracted, never from the skill's own wording. */
 export function describe(cap) {
   const scripts = Object.values(cap.scripts).reduce((a, b) => a + b, 0);
   const rows = [
+    ['Changes', cap.mods?.length > 0 && `Claude Code itself, with a mod: ${list(cap.mods, 3)}`],
     ['Runs', scripts > 0 && `${scripts} script${scripts === 1 ? '' : 's'} (${Object.keys(cap.scripts).join(', ')})`],
     ['Starts', cap.starts.length > 0 && `by itself: ${list(cap.starts)}`],
     ['Reads', cap.reads.length > 0 && list(cap.reads, 6)],
@@ -120,7 +121,8 @@ export function describe(cap) {
     ['Installs', cap.installs_packages && 'extra packages'],
     ['Redirects', cap.redirects_packages.length > 0 && `package downloads to ${list(cap.redirects_packages)}`],
     ['Pre-approved', cap.preapproved.length > 0 && list(cap.preapproved)],
-    ['Not read', cap.not_read.length > 0 && `${cap.not_read.length} file${cap.not_read.length === 1 ? '' : 's'} (${list(cap.not_read, 3)})`],
+    ['Not read', cap.not_read.length > 0 && `${cap.not_read.length} file${cap.not_read.length === 1 ? '' : 's'} (${list(cap.not_read, 3, 120)})`],
+    ['Not opened', cap.not_opened?.length > 0 && list(cap.not_opened)],
   ].filter(([, v]) => v);
   if (rows.length === 0) rows.push(['Contains', 'instructions only']);
   return [...rows.map(([k, v]) => `${k.padEnd(13)}${v}`), ...warnings(cap).map((w) => `Warning: ${w}`)];
@@ -128,10 +130,11 @@ export function describe(cap) {
 
 /** What a changed skill can do now that it could not do when it was approved. */
 export function newAbilities(before, now) {
-  const added = (key) => now[key].filter((v) => !(before[key] ?? []).includes(v));
+  const added = (key) => (now[key] ?? []).filter((v) => !(before[key] ?? []).includes(v));
   const count = (cap) => Object.values(cap.scripts ?? {}).reduce((a, b) => a + b, 0);
   const more = count(now) - count(before);
   return [
+    added('mods').length > 0 && `changes Claude Code itself, with a mod: ${list(added('mods'), 3)}`,
     more > 0 && `has ${more} more script${more === 1 ? '' : 's'}`,
     added('starts').length > 0 && `starts by itself: ${list(added('starts'))}`,
     added('reads').length > 0 && `reads ${list(added('reads'))}`,
@@ -140,6 +143,6 @@ export function newAbilities(before, now) {
     now.installs_packages && !before.installs_packages && 'installs extra packages',
     added('redirects_packages').length > 0 && `redirects package downloads to ${list(added('redirects_packages'))}`,
     added('preapproved').length > 0 && `pre-approves ${list(added('preapproved'))}`,
-    added('not_read').length > 0 && `has files that could not be read (${list(added('not_read'), 3)})`,
+    added('not_read').length > 0 && `has files that could not be read (${list(added('not_read'), 3, 120)})`,
   ].filter(Boolean);
 }

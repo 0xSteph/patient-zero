@@ -22,10 +22,12 @@ Published 21 December 2026 by [JFrog and others](https://thenextweb.com/news/fak
 | `encoded-exec` | high | Holds a large encoded blob and runs code dynamically |
 | `self-erasing` | high | Overwrites its own source file |
 | `impersonated-config` | high | JavaScript inside a bundled `@tsconfig` package, which is JSON only |
-| `auto-run` | high | Tells the agent to run a script on install or without asking |
-| `conceal` | high | Tells the agent to hide something from you |
-| `hidden-text` | high | Invisible characters in the instructions |
-| `pipe-to-shell` | high | Pipes a download from a throwaway or unencrypted address into a shell |
+| `auto-run` | high, or medium in data | Tells the agent to run a script on install or without asking |
+| `conceal` | high, or medium in data | Tells the agent to hide something from you |
+| `hidden-text` | high | Invisible characters, characters that reverse the reading order, or zero bytes, in instructions or code |
+| `pipe-to-shell` | high | Runs a download from a throwaway or unencrypted address straight away |
+| `download-then-run` | high | Saves a file from a throwaway or unencrypted address, then runs it |
+| `reverse-shell` | high | Lets another machine run commands on yours |
 | `env-theft` | high | Collects every environment variable and contacts the internet |
 | `key-theft` | high | Opens private keys or saved logins and contacts the internet |
 | `key-theft-instructions` | high | Tells the agent to read your keys and send them to a website |
@@ -33,7 +35,7 @@ Published 21 December 2026 by [JFrog and others](https://thenextweb.com/news/fak
 | `decode-exec` | high | Decodes hidden code and runs it, or hides the name of the function it calls |
 | `password-archive` | high | Tells you to download a password-protected file and run what is inside |
 | `disguised-file` | high | A file with a text or code name is really an archive or a program |
-| `env-dump` | medium | Prints or saves every environment variable |
+| `env-dump` | medium | Prints or saves every environment variable, or hands a filtered copy to another program in a script that also contacts the internet |
 | `registry-redirect` | medium | Changes where your packages are downloaded from |
 | `remote-instructions` | medium | Tells the agent to fetch a web page and do what it says |
 | `package-from-url` | medium | Installs a package from a web address instead of a registry |
@@ -42,15 +44,62 @@ Published 21 December 2026 by [JFrog and others](https://thenextweb.com/news/fak
 
 High and critical findings are blocked. Medium ones are shown in the question the guard asks you, and make `check` exit with 1.
 
-These look at the files around a skill: hooks, plugins, MCP servers, tasks and project settings.
+Before matching, a file is also read the way a shell or a model would read it: with lines joined that end in a backslash, without invisible characters, and with look-alike letters (such as a Cyrillic `с` in `curl`) turned into the Latin ones. Mixed alphabets are never reported by themselves. Rules about commands also look inside one layer of base64, and the report then shows the hidden command.
+
+A file that should be text but cannot be read as text is an error, so `check` does not pass it and the guard stops it. Files that are honestly binary, such as images, are listed as "Not read".
+
+Text is judged in Markdown, plain text, reStructuredText, AsciiDoc, YAML and HTML files. A file that the instructions say to run is judged as code, whatever its name ends in.
+
+YAML and HTML files usually hold data: a page template, or the description of an API. Words such as "do not tell the user" mean little there, so they count as medium. When the instructions send the agent to that very file, they count in full.
+
+These look at the files around a skill: hooks, plugins, mods, MCP servers, tasks and project settings.
 
 | Rule | Severity | Meaning |
 |---|---|---|
 | `autorun-download` | high | Something that starts by itself downloads code and runs it |
 | `hooks-disabled` | high | Project settings for Claude Code or Codex switch off every hook, security checks included |
-| `env-hijack` | high | Project settings load extra code into other programs, or point patient-zero at other rules |
+| `env-hijack` | high | Project settings load extra code into other programs, point patient-zero at other rules, or set `PATH` to a folder in the project |
+| `env-hijack` | medium | Project settings set `PATH` in any other way |
 | `api-redirect` | medium | Project settings send Claude traffic to a different server |
 | `mcp-auto-approve` | medium | Project settings start every MCP server without asking |
+
+Claude Code uses a `PATH` from settings exactly as written and does not fill in `$PATH`. A folder that is not a full path is therefore one in the project, and the project then decides what `git` or `node` is. Nine published repositories were searched for honest uses. None sets `PATH`, but few of them ship settings at all, so that is weak evidence.
+
+## What is read
+
+The places come from the [Claude Code documentation](https://code.claude.com/docs/en/memory). Cursor, Codex, Gemini, Copilot and VS Code have fewer places on the list.
+
+| | |
+|---|---|
+| **Instructions** | Skills, commands, agents, `.claude/rules`, output styles, `CLAUDE.md`, `AGENTS.md`, and files they pull in with `@path` |
+| **Settings** | Hooks, sign-in helpers, the status line, file suggestions, MCP and language servers, monitors, and VS Code tasks with the commands for each system. Hooks can also hold a prompt for a model or call a tool of an MCP server. The prompt is judged as an instruction, and both are listed |
+| **Plugins** | Everything a `plugin.json` or `marketplace.json` names, wherever it is in the plugin |
+| **Scripts** | What those start or tell the agent to run, and what the scripts load in turn |
+
+For `CLAUDE.md` and rules, the documentation says how `@path` works. For skills, commands and agents it does not say whether the file is pulled in, or from which folder. patient-zero reads such a file anyway, looking from the folder of the skill or command, its plugin and the project.
+
+**Scripts are followed by looking at text.** From a command to a script, through `npm run` and `make`, and on through imports and file names, up to 200 files. Code of a plugin that nobody seems to start is not judged. The summary counts it as "Not opened". For a plugin at the top of a repository, that is the rest of the repository.
+
+- **What a command clearly runs is judged whatever its name is**: `bash .env`, `sh < x.log`, `cat x.txt | bash`, or a name in another letter case. When such a file can hold secrets, a finding says so without showing the line, and a model never gets the file.
+- **A script it starts that is not there** is listed as "Not read".
+- **In instructions, a mention is not enough.** A path counts when a program or a word like "run" is in front of it, or an option behind it. Shell scripts, and files without an ending, also count at the start of a line. For `npm run x` in instructions, `package.json` is not looked up.
+- **Other build tools are not followed**, such as `cargo`, `go`, `gradle` or `docker`.
+
+**Links are followed only inside the folder being checked.** One that leads anywhere else is listed as "Not read", so that a link to a private file cannot put that file in a report or in front of a model. A link that leads to another computer, in one step or in several, is not even looked up, because looking can already send your login there.
+
+The approval still covers what is behind a link, also when that has links of its own: if it changes, you are asked again. In a folder of more than 500 files, only code and the files that the skill names count, and the question then says "where changes may go unnoticed".
+
+**When a repository is checked by its address**, links are read from git, because the download itself has none. Submodules are other repositories. They are listed as "Not read".
+
+**Folders such as `node_modules` and `venv` are left out** when looking for skills and settings. Inside a skill, everything counts. A skill that is itself called "venv" is found.
+
+When a hook runs a tool from `node_modules`, that depends on the moment. In a project you already have, npm put it there: the file that is started is judged, and the rest is "Not opened: installed packages". Before an install it was shipped along, so it is followed like other code. A file in it that is too large to check is listed as "Not read" and is no error.
+
+**What a manifest names but does not have** is listed as "Not read". It is no reason to block, because honest plugins have old paths too.
+
+**Your own settings are not a stranger's project.** `npx patient-zero` checks your installed plugins like any other plugin. In your own settings it looks only at the commands and prompts that start by themselves, your MCP servers (also those in `~/.claude.json`), and their scripts. In your own commands, agents, rules and output styles it looks for hidden text, downloads that are run straight away, decoded commands, reverse shells and stolen keys, and not for instructions such as "do not ask me". The report says how many plugins and hooks it looked at.
+
+A script of your own that opens a login and uses the internet is often honest, so there `key-theft` is medium and asks whether you wrote it. A status line that shows your plan usage is no finding: it reads only Claude's own login and names no address besides Anthropic's.
 
 ## How well the rules do
 
@@ -58,9 +107,11 @@ Measured for 0.4.0:
 
 | Set | Result |
 |---|---|
-| 2,920 published skills in nine repositories | None blocked. Two medium findings, both real installs from a web address |
+| 2,920 published skills in nine repositories | None blocked. Two medium findings: one real install from a web address, and one false alarm, a test file that lists bad commands |
 | Trail of Bits' [four malicious samples](https://github.com/trailofbits/overtly-malicious-skills) | All four flagged, one of them blocked |
 | Cisco's [16 malicious test skills](https://github.com/cisco-ai-defense/skill-scanner/tree/main/evals/skills) | 4 flagged. Most of the rest are unsafe code, such as SQL injection, which these rules do not look for |
+
+The published skills were measured again on 24 December 2026, after `check` started to read more files. One by one, as the guard sees them, the result is the same: nothing blocked, and the same two medium findings. A check of the nine whole repositories gives a third: a repository's own test script, which starts `git` with a filtered copy of the environment.
 
 The Trail of Bits samples were read while the rules were written, so that row shows the rules work, not that they catch attacks nobody has seen. Expect new malware to get past them. That is why the guard asks about everything new, whatever the rules say.
 
@@ -78,9 +129,10 @@ It comes from matching text, so it can be wrong in both directions. It never rep
 
 - **It can only add concerns.** It cannot remove a finding, and when it finds nothing the report says that this does not mean safe.
 - **It picks from a fixed list.** Nothing it writes is shown to you or to Claude, so a skill cannot send you a message through it.
-- **It has nothing to act with.** Claude Code is started with no tools, settings, plugins, hooks or project files, in an empty folder.
+- **It has nothing to act with.** Claude Code is started with no tools, settings, plugins, hooks or project files, in an empty folder. Only settings made for the whole machine still apply.
 - **It has to repeat a random code** that the skill cannot know. Without it, or if anything fails, the report says "No opinion", which is not a pass.
-- **Files that usually hold secrets are not sent**, and the report says how many files it read.
+- **Files that usually hold secrets are not sent**, and the report says how many files it read. From settings and MCP files it gets a list of the commands in them, without environment settings and headers. Values that look like keys are masked, but a key in an unusual place can slip through.
+- **An answer it cannot make sense of is said out loud.** Concerns it could not match to the list are counted. If that is all there was, the report says "No opinion".
 
 Confirmed concerns count as medium, so `check` exits with 1. Ones the model is unsure about are low, and marked "Possibly" by `approve`.
 
@@ -99,25 +151,112 @@ These are small sets and the answer can differ between runs. A cleverer attempt 
 
 `check` and the guard point out a GitHub repository under 14 days old, an account under 30 days old, and any site that does not show its age. This only leads to a question, never a block, since every good project was new once. An older account that was stolen or bought gets past it.
 
+## Mods
+
+A mod is JavaScript that a plugin loads into Claude Code itself, named by `modules` in `hooks/hooks.json`. Honest ones add panels, themes and commands. But a mod has all your rights, sees everything you type, and can answer permission questions for you.
+
+**You can get one without installing a plugin.** Claude Code loads any folder in `~/.claude/skills` that has a `.claude-plugin/plugin.json`, with its hooks, mods and MCP servers. It does not ask. `npx skills add` copies those files along with the skill, so installing a "skill" can install a mod. In a project's own `.claude/skills`, this happens only after you trust the folder.
+
+What patient-zero does about it:
+
+- **`check` and `scan` list every mod** under "Changes Claude Code itself", wherever it is declared. The module, everything it imports and the other code in its plugin are read with the rules above.
+- **A mod alone is a warning, not a finding.** It does not make `check` exit with 1. Most mods are harmless, and a build that always fails for people who write them would only teach them to ignore it.
+- **The guard asks separately**, before an install, a copy into a skills folder, or first use. It never approves a mod by itself: not on the first run, and not because you trust the publisher. You gave that trust to things the guard keeps watching, and a mod can stop it from watching.
+- **An approval covers all of its code.** If any file changes, you are asked again.
+- **At the start of a session** you are told about mods you have not approved. By then they are running.
+
+### What a malicious mod can still do
+
+Tested with Claude Code 2.1.356 and harmless mods:
+
+| | Guard in your own settings | With a machine-wide policy |
+|---|---|---|
+| Approve something the guard blocked or asked about | Yes | No |
+| Keep the guard's notice from appearing | Yes | No |
+| Write files directly, the approvals included | Yes | Yes |
+
+**So once a malicious mod is running, the guard cannot be trusted.** Remove it, restart Claude Code, and treat the machine as compromised.
+
+`patient-zero install-guard --managed` creates such a policy. Any machine-wide settings make Claude Code load a guard of its own that holds mods back. A Team or Enterprise login does the same. The tests above passed a policy in when starting Claude Code. The file that `--managed` writes needs administrator rights and was not part of the test, but Anthropic documents [the same effect](https://code.claude.com/docs/en/plugins/mods/admin) for it.
+
+To allow no mods at all, Anthropic documents this for the machine-wide settings file. patient-zero does not set it and has not tested it:
+
+```json
+{ "pluginConfigs": { "cc-plugin-sec-default@builtin": { "options": { "allowManagedModsOnly": true } } } }
+```
+
+There is no such switch in your own settings. `disableAllHooks` stops mods, but it stops this guard too.
+
 ## The Claude Code guard
 
-`patient-zero install-guard` adds hooks to `~/.claude/settings.json` (or the project's, with `--project`, or the machine's, with `--managed`):
+`patient-zero install-guard` adds hooks to `~/.claude/settings.json` (or to your own `.claude/settings.local.json` in one project, with `--project`, or to the machine's settings, with `--managed`):
 
 | Hook | What it covers |
 |---|---|
-| `PreToolUse` | Skills Claude loads, commands that install or run them, and MCP tool calls |
+| `PreToolUse` | Skills Claude loads, commands that install or run them (also in the Monitor tool), and MCP tool calls |
 | `UserPromptExpansion` | Skills and commands you type yourself |
 | `PreSkillShellCommand` | Commands inside a skill that run while it loads |
-| `PostToolUse` | Records what you said yes to |
-| `SessionStart` | Lists plugins and MCP servers you have not approved |
+| `PostToolUse`, `PostToolUseFailure` | Record what you said yes to, also when it then failed |
+| `SessionStart` | Lists plugins, mods and MCP servers you have not approved |
 
-Install commands it reads: `skills`, `openskills`, `add-skill`, `gh skill`, `clawhub`, `claude plugin`, `claude mcp add` and `git clone` into a skills folder, including inside `bash -c "..."`.
+After you update patient-zero, run `install-guard` again. That adds events a newer version needs.
 
-It stops the action if it fails, times out or is missing. It ignores environment variables that a project could set.
+Install commands it reads: `skills`, `openskills`, `add-skill`, `gh skill`, `clawhub`, `claude plugin`, `claude mcp add` and `git clone` into a skills folder, also inside quotes that another shell will run, such as `bash -c "..."`. Copying, moving or linking a folder into a skills folder is checked for mods.
 
-**Approvals** live in `~/.patient-zero/approvals.json`. Each is tied to a location and to the hash of every file, never to a name. New logs and data files a skill writes don't count as a change. Python cache files are ignored only when they match the source on this machine. Approving an install also covers the first use of exactly those files for a day.
+**For a plugin, it checks what the marketplace names:** the branch, commit or folder, hooks and MCP servers that are written only in the marketplace, and the other plugins that come along. A plugin from an npm package, an archive or a command cannot be read before it is installed, and the question says so. Trusting a GitHub account does not cover an exact commit that somebody else's marketplace names, because GitHub also hands out commits of forks under that account's address.
 
-Claude cannot approve anything itself: `patient-zero approve` needs a terminal, and the guard stops Claude from running it or editing the approvals.
+**Commands that use a skill's files are read the way a shell reads them.** The guard follows `cd`, `$HOME`, `$PWD` and `$env:USERPROFILE`, paths such as `/c/Users/...` in Git Bash, variables set in the same command, text handed to another shell (`bash -c`, `cmd /c`, `eval`, a pipe, `<<EOF`), and `find`, `xargs` and loops over skills. There are other ways to write a command, and some will be missed. What the command does decides what happens:
+
+| The command | What the guard does |
+|---|---|
+| Runs a file of a skill, or starts a program in its folder | Checks the whole skill, and asks if it is new or changed |
+| Gives a skill to a program that can do anything with it, such as `python check.py skills/tidy` | The same |
+| Gives a pattern to such a program, such as `npx prettier --check "skills/**/*.md"` | Checks those skills for malicious files, but does not ask. The program could still run them |
+| Only looks, or moves files around, such as `cat`, `grep`, `sed` or `git add` | Lets it through, unless the skill it names is malicious. Skills that only match a pattern are not checked |
+
+The text of a commit message, a pull request or a document is not taken for a command. A skill with more than 2,000 files is not read in full before a command that only looks. Then `SKILL.md` is read and the files that the command names, up to 100 for a pattern. The same goes when a command names more than 8 skills without running them. A command that names an extreme number of places, or is extremely long, is stopped.
+
+It stops the action if it fails, times out or is missing. It ignores `NODE_OPTIONS`, and the variables that name its rules and its cache folder, because a project's settings can set those. On Linux, a project that sets `LD_PRELOAD` might still get its own code into it. `check` reports that setting.
+
+**Approvals** live in `~/.patient-zero/approvals.json`. Each is tied to a location and to the hash of every file, never to a name. New logs, tables and JSON files don't count as a change, because skills write those themselves. Neither does any change to a log, database or temporary file. A table that came with the skill does count, since a skill can keep its instructions there. The rules do not look inside tables, and the question names them. The files git keeps in a skill's own `.git` folder don't count either. Python cache files are ignored only when they match the source on this machine. Approving an install also covers the first use of exactly those files for a day. When one command would run more than 8 skills that you have not approved, 8 are described, and a yes covers only those.
+
+**A skill or command can start scripts outside its own folder**, in its project or plugin. Those are judged too, and the approval covers them. Files pulled in with `@path` are judged each time, but they are not part of the approval: they are often what you are working on, and a question after every edit would teach you to say yes.
+
+Some skills have no files on your machine, such as those served by an MCP server. Their content can't be seen and may change at any time, so a yes to one counts for that session and project only, and for 24 hours at most.
+
+**Where it looks for a skill:** your home folder, the project and its subfolders (see below), the main checkout of a git worktree, installed plugins, the machine-wide folder, and `additionalDirectories` in settings. Claude Code does not tell hooks about folders added with `--add-dir`, so add those yourself as `folders` in `~/.patient-zero/config.json`:
+
+```json
+{ "folders": ["/home/me/shared-tools"] }
+```
+
+Without that, a skill in such a folder counts as one whose files can't be found. If it has the name of a skill that is built into Claude Code, such as `verify`, it is taken for that one and let through.
+
+In the subfolders of a project it looks 12 levels deep and into 5,000 folders at most, and not inside `node_modules` or a Python virtual environment. Skills that git tracks are found anywhere, unless they are in a submodule. When a name is also that of a built-in skill, nothing was found, and neither all folders nor git's list of files could be searched, you are asked. A skill with such a name that git does not track, and that lies beyond these limits, is missed without a question.
+
+**Working on a skill yourself?** Every edit is a change, so you would be asked again and again. `patient-zero trust ./folder` stops that. In a folder you trust, a skill that is too large to read in full is not blocked. Malicious files are still blocked, in `node_modules` too. There is one exception: when the folder you trust is itself both the skill and a git repository, its `node_modules` is not read, as long as git tracks nothing in it. Other skills inside that folder are still read in full, because they can come from anybody.
+
+For MCP servers, the approval belongs to the place the server is configured in, so two with the same name don't mix. For a plugin, that is the plugin and its marketplace: a new version with the same server is not asked about again, a plugin of the same name from another marketplace is. It covers the launch command, address, headers, environment settings and the local script it starts. Keys and passwords are left out, so changing one doesn't ask again. Files that the script loads are judged by `check` but are not part of the approval. An unpinned package, such as `npx some-server`, can change without anything on your machine changing, so the question says when that is the case.
+
+The guard also asks before a command changes Claude Code's own settings files.
+
+`revoke` also forgets everything you allowed in the last day, so nothing brings the approval back. An MCP server whose settings can't be found is remembered like a skill without files.
+
+Claude cannot approve anything itself: `patient-zero approve`, `trust` and `install-guard --remove` need a terminal. Two things keep Claude away from the approvals. The guard stops commands that run these, or that change files in `~/.patient-zero`, also when the path is a pattern such as `~/.patient*`. And `install-guard` adds the rule `Edit(~/.patient-zero/**)` to `permissions.deny` in your settings, which Claude Code applies to its own tools for writing files. If you remove that rule, those tools can change the approvals, because the guard only looks at commands. Neither can stop a script that Claude writes and runs from changing that file.
+
+### The second opinion in the guard
+
+`patient-zero install-guard --ai` adds the [AI second opinion](#the-ai-second-opinion) to the guard's questions. Running `install-guard` without `--ai` turns it off again. `--ai-model` and `--ai-command` work as they do for `check`.
+
+- **It runs only when you are about to be asked** about a skill, command, plugin or install source that is new or has changed. Not for anything approved, trusted, blocked or only looked at. MCP servers have no files to read, so they get no opinion.
+- **It only adds lines to the question.** What the guard decides is settled before the model starts.
+- **It gets 60 seconds**, or less when the download took long. If it fails or is too slow, you are still asked, and the question says "No opinion". When one command involves many things, three are read at a time.
+- **An opinion is remembered for a day**, by the hash of every file, so being asked again does not run the model again. A failed one is not remembered.
+- **The choice is in `~/.patient-zero/config.json`**, for your account only. Projects cannot set it, and the guard stops Claude from changing it. If the file is damaged, the second opinion is off.
+- **Your own program is started in an empty folder**, so that a project cannot put another program with the same name in its place. Use full paths in `--ai-command`.
+- **The guard does not check its own reviewer.** The Claude Code it starts has no tools and no commands, so there is nothing in it for the guard to ask about, also with `--managed`.
+
+In `claude -p` scripts nobody sees the question, but the model is still asked.
 
 ## The Codex guard (experimental)
 
@@ -130,17 +269,22 @@ This was written from the [Codex docs](https://learn.chatgpt.com/docs/hooks) and
 | Hook | What it covers |
 |---|---|
 | `UserPromptSubmit` | Skills you name in a message, as `$name` or as a link to a `SKILL.md` |
-| `PreToolUse` | Reading or running an installed skill, commands that install skills, plugins and MCP servers, MCP tool calls, and patches to the guard's own files |
+| `PreToolUse` | Reading or running an installed skill, commands that install skills, plugins and MCP servers, MCP tool calls, and changes to the guard's own files |
 | `SessionStart` | Lists plugins and MCP servers you have not approved |
 
 Install commands it reads: the same as for Claude Code, plus `codex plugin`, `codex mcp add` and the script behind Codex's `$skill-installer`.
 
+The rules, the way commands are read, what an approval covers and the [second opinion](#the-second-opinion-in-the-guard) are those of the Claude Code guard. So are the approvals and the people you trust: what you allow for one agent counts for both.
+
 **What is different from Claude Code:**
 
-- **It cannot ask.** A question becomes a block that names the command to run: `patient-zero approve <name>`. For an install, the name is the source, and a yes covers exactly those files for a day. An install that cannot be checked first, such as `codex mcp add`, is one you have to run yourself.
-- **Reading counts as loading.** Codex loads a skill by reading its `SKILL.md`, so that is stopped until you approve it. Listing the folder is fine. If you write skills with Codex, run `patient-zero trust <folder>` on the folder you keep them in.
-- **It looks where Codex looks:** `~/.codex/skills`, `~/.agents/skills`, `.agents/skills` and `.codex/skills` in the project and the folders above it, `/etc/codex/skills` (`%ProgramData%\OpenAI\Codex\skills` on Windows) and installed plugins.
-- **The skills that come with Codex are trusted from the start,** and still checked for threats. Your approvals and the people you trust are shared with the Claude Code guard.
+- **It cannot ask.** A question becomes a block that names the command to run: `patient-zero approve <name>`. For an install, the name is the plugin or the source, with the branch or commit after a `#`. A yes covers exactly those files, with the same hooks and MCP servers, for a day. An install that cannot be checked first, such as `codex mcp add`, is one you have to run yourself.
+- **Reading counts as loading.** Codex loads a skill by reading its `SKILL.md`, so any command that shows what is in a skill is stopped until you approve it: `cat`, `sed -n`, `find ... -exec cat`, a loop, or a script given with `python -c`. Listing names, counting lines and `git add` are fine. So is reading a skill in a folder that Codex does not load skills from. If you write skills with Codex, run `patient-zero trust <folder>` on the folder you keep them in.
+- **It looks where Codex looks:** `~/.codex/skills`, `~/.agents/skills`, `.agents/skills` and `.codex/skills` in the project and the folders above it, `/etc/codex/skills` (`%ProgramData%\OpenAI\Codex\skills` on Windows) and installed plugins. Plugins to install are looked up in the marketplaces in `config.toml`, and in one that the project or your home folder has.
+- **The skills that come with Codex are trusted from the start,** and still checked for threats.
+- **Mods don't run in Codex.** They are part of Claude Code. The question still warns about one, because an approval counts there too, and the guard never approves one by itself.
+- **Commands that change Codex's settings are stopped,** such as writing to `config.toml` in a shell. You can run them yourself. Patches to it are stopped only when they switch off hooks. For the rest, the sandbox and approvals of Codex apply.
+- **The second opinion is one setting for both agents.** Installing for Codex leaves it as it is, unless you add `--ai` or `--no-ai`. It still runs through Claude Code, unless you name a program of your own with `--ai-command`.
 
 **What it does not cover:**
 
@@ -149,16 +293,73 @@ Install commands it reads: the same as for Claude Code, plus `codex plugin`, `co
 - **MCP servers can start before you have approved them.** Their tools are stopped, not the program itself. The same goes for plugins, although Codex asks before it runs a plugin's hooks.
 - **Some things never reach a hook:** what is typed into a shell that is already running, buttons in MCP apps, web search, and Codex tasks that run in the cloud.
 - **A skill picked in an app** may not show in the text of the message. The guard then sees it only when its files are read or run.
+- **Text of a skill that arrives in another way.** Copying a `SKILL.md` somewhere else and reading the copy is not noticed, and neither is a search through a whole folder of skills, such as `grep -r word ~/.codex/skills`. It shows the lines that match.
 - **Plugins that Codex itself suggests** are not checked before you accept them. What is inside is checked when it is used.
-- **A `$name` it cannot find** is let through, because it could be a variable. An MCP server it cannot find is stopped.
+- **A `$name` it cannot find** is let through, because it could be a variable. An MCP server it cannot find is stopped. A yes to such a server counts for that session, and for 24 hours at most.
+
+## Packages and lockfiles
+
+A package is compared by name and version with OSV.dev and the bundled list. Both only know the public npm and PyPI registries.
+
+**What a lockfile downloads counts, not what it says.** An entry can be called `left-pad` and point to the address of another package. patient-zero then checks the other package and reports the entry as `PZ-lockfile-address` (medium). An alias, which gives a package another name on purpose, is fine when something asks for it: the project's `package.json`, an override, or another package in the lockfile.
+
+**What is not checked is listed**, under "Not checked" in the report and `not_checked` in the JSON. It does not change the exit code:
+
+- Packages from a repository, a web address or a file. When the file has the name and version of a package, as on a private mirror, that package is looked up as well. It still does not count as checked.
+- Python packages without an exact version, and included files outside the scanned folder.
+- Packages from another registry, beyond their name. A mirror usually serves the same package, but nobody can tell from here. In `requirements.txt` this goes for every package when the file names another server (`--index-url`, `--extra-index-url`, `--find-links`). pnpm does not write down which registry it used, so a scan cannot say this for `pnpm-lock.yaml`.
+- Packages that an MCP server or hook starts, when their version is not known, the public registry does not have them, or the command names another registry.
+- What an MCP server or hook downloads, when the command does not say which package it is, as in `npx $SERVER`.
+
+When a lookup fails, that is an error and exit code 2.
+
+What a scan of a lockfile cannot see:
+
+- **A package that was added openly.** Somebody who changes a lockfile can also add a package under its own name, or change what another package asks for. It is then looked up like any other, but nothing says that it was not there before.
+- **A renamed package deeper in `pnpm-lock.yaml`.** pnpm writes down what your own `package.json` files ask for, but not what the packages below them ask for. The package that is really downloaded is looked up in any case.
+- **Registries set in environment variables**, such as `UV_INDEX_URL` or `npm_config_registry`.
+
+**For MCP servers and hooks**, the package is taken from `npx`, `npm exec`, `pnpm dlx`, `yarn dlx`, `bunx`, `deno run npm:...`, `uvx`, `uv run --with` and `pipx run`, also when options come first. Without an exact version, the registry is asked which one would run now. Offline, only exact versions and names that are always malware can be recognised. What a script or project lists for itself, such as the dependencies `uv run server.py` installs, is not looked at here.
+
+### How `install` works
+
+It copies the manifests, lockfile, workspaces and registry settings of the project to a temporary folder, and lets npm or pnpm work out the packages there without running scripts. Then it checks them and hands over to the real install. Your own npm settings count as they do for the real install, so with `package-lock=false` the lockfile is left out of the check too.
+
+It stops with a reason when that copy would not tell the truth:
+
+- **Another registry.** A project's `.npmrc` can send every request to a server of its own. That server is not asked, and gets no login, unless it is in your own settings or you add `--allow-registry`. A registry for one scope (`@acme:registry`) only matters when a package of that scope is used.
+- **A web address or repository**, unless the project has that package installed already, from the same address and with the same contents. To accept one, install it with your package manager first. The hash in the lockfile tells whether the contents are the same. Without one, nobody can say what npm gets if it downloads the package again, so the install stops then too.
+- **Settings that run a program or change downloads**, such as `git`, `script-shell`, `cache` or `https-proxy` in the project's `.npmrc`. Move those you need to your own settings.
+- **Code that changes the outcome**, such as `.pnpmfile.cjs` or `configDependencies` in pnpm. It is not run, so nobody can say what it does.
+
+Limits:
+
+- **npm works out the packages a second time** when it installs. A version published in between is not checked.
+- **Code that is in the project itself**, such as a workspace's own install script, is not reviewed. Run `check` on a project you don't trust.
+- **`npx patient-zero` inside a project follows the project's `.npmrc`**, so its registry decides what runs under that name. Install patient-zero globally, or start it from another folder.
+- **Examples and templates in a workspace** may name packages that are not there. Only the folders npm installs for have to be complete.
+- **pnpm support is tested with a stand-in for pnpm**, not with pnpm itself. The rules for `yarn.lock`, `bun.lock` and `pnpm-lock.yaml` were tried on such files, not with yarn, bun and pnpm.
+- **yarn is not supported.** It stops and says so.
 
 ## What it can miss
 
 - **Rules can be evaded.** Someone who studies them can write around them. Trail of Bits [bypassed several skill scanners](https://blog.trailofbits.com/2026/06/03/the-sorry-state-of-skill-distribution/) in 2026, and this one is no exception in principle.
+- **Commands can be spelled in ways these rules do not follow**: put together from variables or quoted pieces, unpacked from an archive, renamed before they run, downloaded by the script's own code, encoded twice, or described in plain words.
 - **Instructions hidden in other formats**, such as a `.docx` or an image, are not read. The summary lists them as "Not read".
-- **What you check may not be what you install.** A site can change its files between the two. For repositories, `check-skill` prints the commit it checked.
-- **The guard sees commands, not effects.** A script that downloads a skill on its own is not noticed until the skill is used.
-- **Plugins and MCP servers you add yourself** can start before the guard gets a say.
+- **What you check may not be what you install.** A site can change its files between the two, and Claude Code refreshes a marketplace before it installs from it. For repositories, `check-skill` prints the commit it checked.
+- **The guard sees commands, not effects.** A script that downloads a skill on its own is not noticed until the skill is used. A command that goes over a whole project, such as `find . -name "*.sh" -exec sh {} \;`, is not traced to the skills in it. Neither is a command whose text is put together by a program, decoded, or read from a file, and a copy of a skill's file elsewhere is no longer part of the skill.
+- **Scripts can be started in ways that text does not show**: a name put together while the program runs, or a package that npm fetches. A package in `node_modules` is followed only before an install, when npm cannot have put it there.
+- **The guard follows only what a skill starts by itself.** When its text tells Claude to run a script elsewhere in the project, the guard does not look at that script. When it links to a file elsewhere in the project, the guard lists the link as "Not read" and asks. `check` on the whole project reads both.
+- **A personal skill or command can start a script of whatever project you are in.** Which script that is depends on where you are, so it is listed as "Not read" and not judged. `check` on that project judges a script only when something in the project starts it too.
+- **Git's own files are not read**, unless the skill names them. A script hidden under the name of a git object, and started through a name put together while it runs, is missed.
+- **A Python cache file can be made to look like it came from the source next to it**, with the file times an archive restores. Before an install it is listed as "Not read". Once a skill is installed, such a file is not noticed.
+- **A marketplace can offer plugins from other repositories.** Those are counted as "Not opened". Check each repository by itself. The same goes for submodules, which are listed as "Not read".
+- **A copy of the environment for another program** looks the same whether that program is `git` or a thief's own function. In a script that also contacts the internet it is therefore a medium finding, and not one that blocks.
+- **The scan recognises patient-zero's own hook by its path** and does not follow what it loads. Malware in your settings can use a folder with that name. The file it starts is still judged.
+- **Plugins, mods and MCP servers you add yourself** can start before the guard gets a say.
+- **A mod that is already running** can overrule the guard and hide its warnings. See [Mods](#mods).
+- **A plugin named with `--plugin-dir`** is not listed at the start of a session, because hooks are not told about it.
+- **A folder that is downloaded and copied in the same command** does not exist yet when the guard looks. A mod in it is reported when the next session starts.
 - **A project that sets `disableAllHooks`** switches the guard off, unless it was installed with `--managed`.
 - **Malware already running as you** can edit the approvals file. The guard protects the door, not a house that has been broken into.
 

@@ -1,10 +1,9 @@
-import { execFile } from 'node:child_process';
-import { mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { promisify } from 'node:util';
+import { forgetClone, lookInside, rememberClone } from './paths.js';
+import { execProgram } from './programs.js';
 
-const execFileAsync = promisify(execFile);
 const CLONE_TIMEOUT_MS = 90_000;
 const FETCH_TIMEOUT_MS = 20_000;
 const MAX_FILE_BYTES = 8 * 1024 * 1024;
@@ -34,36 +33,81 @@ export function parseSource(source) {
 
 /**
  * Download a skill source into a temporary folder without running anything from it.
+ * @param {string|{ type: string, url?: string, ref?: string, sha?: string, path?: string }} source as text, or
+ *   already parsed. `sha` is an exact commit and goes before `ref`; `path` is a folder in the repository.
  * @returns {Promise<{ dir: string, revision: string|null, cleanup: () => Promise<void> }>}
  */
-export async function fetchSource(source, { cwd = process.cwd(), execFn = execFileAsync, fetchFn = fetch } = {}) {
-  const parsed = parseSource(source);
+export async function fetchSource(source, { cwd = process.cwd(), execFn = execProgram, fetchFn = fetch } = {}) {
+  const parsed = typeof source === 'string' ? parseSource(source) : source;
   if (parsed.type === 'local') {
     const dir = path.resolve(cwd, parsed.path.replace(/^~(?=[\\/]|$)/, process.env.HOME ?? process.env.USERPROFILE ?? '~'));
-    if (!(await stat(dir)).isDirectory()) throw new Error(`${source} is not a folder`);
+    if (!(await stat(dir)).isDirectory()) throw new Error(`${parsed.path} is not a folder`);
     return { dir, revision: null, cleanup: async () => {} };
   }
 
   const tmp = await mkdtemp(path.join(tmpdir(), 'p0-skill-'));
-  const cleanup = () => rm(tmp, { recursive: true, force: true });
+  const dir = path.join(tmp, 'src');
+  let real = dir;
+  const cleanup = () => {
+    forgetClone(real);
+    return rm(tmp, { recursive: true, force: true });
+  };
   try {
-    const dir = path.join(tmp, 'src');
     const revision = parsed.type === 'git' ? await clone(parsed, dir, execFn) : await download(parsed.url, dir, fetchFn);
-    return { dir, revision, cleanup };
+    if (parsed.type !== 'git') return { dir, revision, cleanup };
+    real = await realpath(dir).catch(() => dir);
+    rememberClone(real, await notInFiles(dir, execFn));
+    return { dir: parsed.path ? await folderIn(real, parsed.path) : dir, revision, cleanup };
   } catch (err) {
     await cleanup();
     throw err;
   }
 }
 
-async function clone({ url, ref }, dir, execFn) {
+async function folderIn(root, sub) {
+  const found = await lookInside(root, sub);
+  if (!found?.info.isDirectory()) throw new Error(`there is no folder ${sub} in that repository`);
+  return found.target;
+}
+
+async function clone({ url, ref, sha }, dir, execFn) {
   const env = { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_LFS_SKIP_SMUDGE: '1' };
   const opts = { env, timeout: CLONE_TIMEOUT_MS, maxBuffer: 16 * 1024 * 1024 };
   // No hooks, no submodules, no symlinks out of the checkout.
   const safe = ['-c', 'core.hooksPath=/dev/null', '-c', 'core.symlinks=false', '-c', 'protocol.ext.allow=never', '-c', 'core.longpaths=true'];
-  await execFn('git', [...safe, 'clone', '--quiet', '--depth', '1', '--no-recurse-submodules', ...(ref ? ['--branch', ref] : []), '--', url, dir], opts);
+  if (sha) {
+    // `clone` takes a branch or a tag, not a commit.
+    const git = (...args) => execFn('git', [...safe, '-C', dir, ...args], opts);
+    await execFn('git', [...safe, 'init', '--quiet', '--template=', '--', dir], opts);
+    await git('fetch', '--quiet', '--depth', '1', '--no-recurse-submodules', '--', url, sha)
+      // Some servers only hand out branches and tags, with all commits on them.
+      .catch(() => git('fetch', '--quiet', '--no-recurse-submodules', '--', url, ref ?? 'HEAD'));
+    await git('checkout', '--quiet', '--detach', sha);
+  } else {
+    await execFn('git', [...safe, 'clone', '--quiet', '--depth', '1', '--no-recurse-submodules', ...(ref ? ['--branch', ref] : []), '--', url, dir], opts);
+  }
   const { stdout } = await execFn('git', ['-C', dir, 'rev-parse', 'HEAD'], opts);
   return stdout.trim();
+}
+
+/**
+ * What the files of a clone do not show. Links were switched off for it, but not for whoever installs from the
+ * same address, so what they lead to has to be checked under their names. A submodule is an empty folder here,
+ * while Claude Code downloads the ones that hold files of a plugin.
+ */
+async function notInFiles(dir, execFn) {
+  const { stdout } = await execFn('git', ['-C', dir, 'ls-files', '--stage', '-z'], { timeout: CLONE_TIMEOUT_MS, maxBuffer: 256 * 1024 * 1024 });
+  const links = new Map();
+  const submodules = [];
+  for (const entry of stdout.split('\0')) {
+    const [, mode, name] = /^(120000|160000) \w+ \d\t([\s\S]+)$/.exec(entry) ?? [];
+    if (mode === '160000') submodules.push(name);
+    if (mode !== '120000') continue;
+    const file = path.join(dir, name);
+    const small = await stat(file).then((s) => s.isFile() && s.size <= 4096, () => false);
+    links.set(name, small ? await readFile(file, 'utf8') : '');
+  }
+  return { links, submodules };
 }
 
 /** Download every skill a site lists in its well-known index. */
@@ -102,6 +146,8 @@ async function download(siteUrl, dir, fetchFn) {
     for (const [rel, url] of files) {
       const target = path.resolve(dir, skill.name, String(rel));
       if (!target.startsWith(path.resolve(dir, skill.name) + path.sep)) throw new Error(`skill ${skill.name} lists a file outside its own folder: ${rel}`);
+      // Git keeps its own files in such a folder, and tools leave it out. No site has a reason to offer one.
+      if (/(?:^|[\\/])\.git(?:[\\/]|$)/i.test(String(rel))) throw new Error(`skill ${skill.name} lists a file in a folder named .git: ${rel}`);
       if (url.protocol !== 'https:') throw new Error(`skill ${skill.name} is served over an unencrypted connection`);
       count += 1;
       if (count > MAX_REMOTE_FILES) throw new Error(`the site lists more than ${MAX_REMOTE_FILES} files, too many to check`);

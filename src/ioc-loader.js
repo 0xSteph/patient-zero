@@ -117,13 +117,17 @@ async function withBundled(doc) {
   };
 }
 
+/** Lists of things to match on. Whatever else an entry says is decided by the release. */
+const ADDABLE = /^(?:sha256|strings|project_files|mcp_server_names|mcp_server_urls|mcp_env_names|process_names|\w+_patterns)$/;
+
 /** Same indicator in both: keep the bundled one and add the new hashes, names, patterns and versions. */
 function widen(base, extra) {
   const out = { ...base };
   for (const [key, value] of Object.entries(extra)) {
     // Only ever match more. A missing `platforms` or `versions` already means all of them.
-    if (Array.isArray(value) && (key in base || key !== 'platforms')) out[key] = [...new Map([...(base[key] ?? []), ...value].map((v) => [JSON.stringify(v), v])).values()];
-    else if (key === 'versions' && base.versions && base.versions !== '*' && typeof value === 'string' && value !== base.versions) out.versions = value === '*' ? '*' : `${base.versions} || ${value}`;
+    // A list in place of a single value would replace it with nonsense that matches nothing.
+    if (Array.isArray(value) && (Array.isArray(base[key]) || (!(key in base) && ADDABLE.test(key)))) out[key] = [...new Map([...(base[key] ?? []), ...value].map((v) => [JSON.stringify(v), v])).values()];
+    else if (key === 'versions' && typeof base.versions === 'string' && base.versions !== '*' && typeof value === 'string' && value !== base.versions) out.versions = value === '*' ? '*' : `${base.versions} || ${value}`;
   }
   return out;
 }

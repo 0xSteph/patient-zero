@@ -12,6 +12,8 @@ npx patient-zero@latest
 
 No signup, no config, no telemetry.
 
+**Checking a repo you don't trust?** Run it from outside that repo, for example in your home folder: `npx patient-zero@latest check ./the-repo`. Inside it, npm follows the repo's own `.npmrc`, which can make it download something else under this name.
+
 ## Fake AI agent skills (December 2026)
 
 Thousands of fake skills on skills.sh tell Claude Code, Cursor and Codex to run a script that installs a Windows password stealer ([SafeDep's analysis](https://safedep.io/blog/malicious-agent-skills-skills-sh-infostealer)). The agent isn't hacked. It just follows the skill's instructions.
@@ -25,7 +27,7 @@ npx patient-zero@latest check owner/repo
 npx patient-zero@latest check https://some-site.example
 ```
 
-It reads everything Claude Code would act on: skills, hooks, plugins, MCP servers, commands, agents and project settings. Then it tells you what the thing can do:
+It reads what Claude Code would act on: skills, rules, hooks, plugins, mods, MCP servers, commands, agents and project settings, and the scripts those start or tell Claude to run. Then it tells you what the thing can do:
 
 ```text
 ⚠️   No known threats found, but read the warnings below. 1 file could not be read.
@@ -37,8 +39,11 @@ What it can do
   Reads        your AWS keys, .env files
   Contacts     api.example.com
   Not read     1 file (helper.pyc)
+  Not opened   12 other code files
   Warning: It can read credentials and also reach the internet.
 ```
+
+"Not read" is what could not be read, such as compiled code, a submodule or a link that leads out of the folder. "Not opened" is code that nothing seems to start. [What is read, and what is not](docs/SKILLS.md#what-is-read).
 
 **Want a second opinion?** Rules only catch what someone thought of. Add `--ai` and Claude Code reads the files as well:
 
@@ -47,7 +52,7 @@ npx patient-zero@latest check owner/repo --ai
 npx patient-zero@latest check owner/repo --ai-command "ollama run qwen3"   # your own model instead
 ```
 
-It can add a concern but never clear one, and it is off unless you ask for it. It also works with `approve`. [How it is kept in check](docs/SKILLS.md#the-ai-second-opinion).
+It can add a concern but never clear one, and it is off unless you ask for it. It also works with `approve` and with [the guard](#a-gatekeeper-for-claude-code). [How it is kept in check](docs/SKILLS.md#the-ai-second-opinion).
 
 ## A gatekeeper for Claude Code
 
@@ -64,22 +69,37 @@ Before Claude Code loads a skill, runs one, installs one or calls an MCP server'
 | **New to you** | You are asked, with a summary of what it can do |
 | **Changed since you approved it** | You are asked again, and shown what is new |
 | **Approved and unchanged** | Nothing happens |
+| **Has no files to check**, such as a skill from an MCP server | You are asked once per session |
 
-If you type a new skill's command yourself, it is stopped once with the summary. Send it again to approve it.
+For an MCP server, "changed" covers how it starts, its environment settings, and the script it runs. If it comes from npm or PyPI, that package is looked up in the malware lists too.
+
+If you type a new skill's command yourself, it is stopped once with the summary. Send it again in the same session to approve it.
 
 ```sh
 patient-zero approvals              # what you have approved
 patient-zero approve <name>         # review something and approve it
 patient-zero revoke <name>          # take an approval back
-patient-zero trust <owner|folder>   # stop asking about a publisher, or a folder where you write skills
+patient-zero trust github:<owner>   # stop asking about a publisher
+patient-zero trust ./my-skills      # stop asking about a folder where you write skills
 ```
 
 Skills from your own claude.ai account and from Anthropic are trusted from the start. Trusted things are still checked for threats.
 
-**Three limits to know about:**
+**Mods get a warning of their own.** A plugin, or a skill folder that is also a plugin, can bring a [mod](docs/SKILLS.md#mods): code that runs inside Claude Code itself. A mod can approve actions for you and switch this guard off. So it is never approved automatically, not even from someone you trust, and any change to its files asks again.
+
+**A second opinion in the question.** Off unless you turn it on:
+
+```sh
+patient-zero install-guard --ai     # run it again without --ai to turn it off
+```
+
+Before you are asked about something new or changed, Claude Code reads its files and adds any concerns to the question. It cannot answer the question for you. It sends the contents of the files to Anthropic through your own login and counts towards your plan. A question can take up to a minute longer. `--ai-command` asks your own model instead. [Details and limits](docs/SKILLS.md#the-second-opinion-in-the-guard).
+
+**Four limits to know about:**
 
 - **A plugin or MCP server you install yourself can start before patient-zero sees it**, because Claude Code has no event for that. Run `check` first. You are told about unapproved ones when a session starts.
-- **A project can switch off all hooks in its own settings**, this guard included. `check` reports that setting. To make it impossible, run `patient-zero install-guard --managed` as administrator.
+- **A project can switch off all hooks in its own settings**, this guard included. `check` reports that setting. To prevent that, run `patient-zero install-guard --managed` as administrator.
+- **Once a malicious mod is running, the guard cannot be relied on.** It can overrule the guard and hide its warnings. With `--managed` it can do neither, but it still runs with your rights and can change any of your files, its own approval included. So check first. [Details](docs/SKILLS.md#mods).
 - **Without anyone to ask**, such as in `claude -p` scripts, anything you have not approved is refused.
 
 Needs Claude Code 2.1.332 or later. Before you uninstall patient-zero, run `patient-zero install-guard --remove`, or Claude Code will block actions because the check is missing.
@@ -109,17 +129,25 @@ It is experimental because it was written from the Codex docs and source code, a
 ## Install packages safely
 
 ```sh
-npx patient-zero@latest install <package>
+npm install -g patient-zero
+patient-zero install <package>
 ```
 
-Works out everything the install would pull in, checks all of it, and only then installs. If something is malicious, or can't be checked, nothing is installed and no install script runs. Supports npm and pnpm.
+Works out everything the install would pull in, checks all of it, and only then installs. That covers the rest of the project too: its lockfile, workspaces and registry settings. If something is malicious, or can't be checked, nothing is installed and no install script runs. Supports npm and pnpm.
 
-For packages from a GitHub repository (`github:owner/repo`), the install scripts and agent files are read first. The rest of the package's code is not reviewed.
+It also stops, and says why, when a package comes from a place the malware lists don't cover:
+
+- **A web address or repository**, even when a normal package asks for it. One that is already installed in the project, with the same contents, is named but does not stop the install.
+- **A registry that only the project names.** If you trust it, add `--allow-registry <url>` or put it in your own npm settings. Its packages are then checked by name only, and you are told so.
+
+For packages you ask for from a GitHub repository (`github:owner/repo`), the install scripts and agent files are read first. The rest of the package's code is not reviewed.
+
+`npx patient-zero@latest install` works as well, but not in a project you don't trust: npx follows the project's registry before patient-zero starts. [Details and limits](docs/SKILLS.md#packages-and-lockfiles).
 
 ## In CI
 
 ```yaml
-- uses: 0xSteph/patient-zero@v0.4.0
+- uses: 0xSteph/patient-zero@v0.4.1
   with:
     fail-on: medium   # critical | high | medium | low | info
 
@@ -129,16 +157,19 @@ For packages from a GitHub repository (`github:owner/repo`), the install scripts
     sarif_file: patient-zero.sarif
 ```
 
-The job also fails if the scan could not finish. For a pre-commit hook, run `npx patient-zero install-hook` (husky, lefthook, pre-commit or plain git).
+The job also fails if the scan could not finish.
+
+For a pre-commit hook, run `npx patient-zero install-hook` (husky, lefthook, pre-commit or plain git). Before every commit it runs `npx --yes patient-zero@latest scan --no-user`: the npm and Python lockfiles, agent files and MCP servers of the project, with a live lookup. It needs the network, and stops the commit when it can't finish. `git commit --no-verify` skips it. With `install-hook --offline` it sends no package names, but only finds the packages in named attacks.
 
 ## What it checks
 
 | | |
 |---|---|
-| **Packages** | `package-lock.json`, `npm-shrinkwrap.json`, `pnpm-lock.yaml`, `yarn.lock`, `bun.lock`, `requirements.txt` (pinned versions), `poetry.lock`, `uv.lock` |
-| **Agent skills** | Skills in your project and in `~/.<agent>/skills`, plus `CLAUDE.md`, `AGENTS.md`, `.cursorrules`, commands and agents |
-| **Things that start by themselves** | Hooks, plugins, background monitors, VS Code tasks and risky project settings |
-| **MCP servers** | Claude, Cursor, VS Code, Cline, Windsurf, Codex and Gemini configs |
+| **Packages** | `package-lock.json`, `npm-shrinkwrap.json`, `pnpm-lock.yaml`, `yarn.lock`, `bun.lock`, `requirements.txt` (pinned versions, also in files it includes), `poetry.lock`, `uv.lock` |
+| **Agent skills** | Skills in your project and in `~/.<agent>/skills`, plus `CLAUDE.md`, `AGENTS.md`, `.claude/rules`, `.cursorrules`, commands, agents, output styles and the files they import |
+| **Your own instruction files** | `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md` and `~/.gemini/GEMINI.md`, which apply to every project |
+| **Things that start by themselves** | Hooks, plugins, mods, background monitors, VS Code tasks and risky project settings, with the scripts they start. Also your installed plugins and the hooks in your own settings |
+| **MCP servers** | Claude, Cursor, VS Code, Cline, Windsurf, Codex and Gemini configs, and the npm or PyPI packages that servers and hooks start |
 | **Your machine** | Known malware processes and files left behind |
 | **GitHub account** | Repositories created with stolen credentials. Off unless you add `--github` |
 
@@ -147,11 +178,13 @@ Package versions are checked against two sources:
 - **[OSV.dev](https://osv.dev), live.** Every malicious npm and PyPI package reported to the OpenSSF database.
 - **A bundled list** of the packages in [named attacks](docs/ATTACKS.md), which also works offline.
 
+A lockfile entry is judged by the address it downloads from, not by the name it gives itself. What no list can answer for is listed under "Not checked" and not counted, such as Python packages without an exact version, packages from a web address, or an MCP server whose command does not say what it downloads.
+
 ### What leaves your machine
 
-Package names and versions from your lockfiles go to `api.osv.dev`. If you have private package names you don't want to send, use `--offline`: only named attacks are checked then. The threat list is downloaded from this repo. When you check something from GitHub, or the guard sees one being installed, GitHub is asked how old the repository and its account are. Nothing else is sent.
+Package names and versions from your lockfiles go to `api.osv.dev`. If you have private package names you don't want to send, use `--offline`: only named attacks are checked then. The threat list is downloaded from this repo. When you check something from GitHub, or the guard sees one being installed, GitHub is asked how old the repository and its account are. For an MCP server or hook that runs an npm or PyPI package, the package's name goes to OSV.dev and to that registry. `install` asks your package manager to work out the packages, which contacts the registries in your settings. Nothing else is sent.
 
-With `--ai`, the contents of the files being checked go to Anthropic through your own Claude Code login, and count towards your plan. Files that usually hold secrets, such as `.env` and private keys, are left out. With `--ai-command`, they go to the program you name instead.
+With `--ai`, the contents of the files being checked go to Anthropic through your own Claude Code login, and count towards your plan. Files that usually hold secrets, such as `.env` and private keys, are left out. From settings and MCP files only the commands are sent, with anything that looks like a key masked. With `--ai-command`, they go to the program you name instead. If you turned this on for the guard, it happens whenever you are asked about something new or changed.
 
 ## Exit codes
 

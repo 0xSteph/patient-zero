@@ -1,4 +1,5 @@
 import pc from 'picocolors';
+import { describeAi } from './ai-lines.js';
 import { describe, warnings } from './capabilities.js';
 import { clean } from './text.js';
 
@@ -23,6 +24,8 @@ const SEVERITY_STYLES = {
  *   durationMs: number,
  *   iocSource: string,
  *   iocAgeMs: number,
+ *   mods?: Array<{ name: string|null, path: string }>,
+ *   notChecked?: string[],
  * }} args
  * @returns {string} the rendered text (write to stdout via the caller)
  */
@@ -55,7 +58,7 @@ export function renderTerminal(args) {
     // Never print a green tick over a scan that did not finish.
     const unread = args.capabilities?.not_read.length ?? 0;
     // A green tick above a warning is what people would remember.
-    const worries = args.sourceAge?.hold || (args.capabilities && warnings(args.capabilities).length > 0);
+    const worries = args.sourceAge?.hold || args.mods?.length > 0 || (args.capabilities && warnings(args.capabilities).length > 0);
     lines.push(
       errors.length > 0
         ? `${pc.yellow('⚠️ ')} Nothing found, but the scan is incomplete. See the errors below.`
@@ -84,6 +87,15 @@ export function renderTerminal(args) {
     }
   }
 
+  if (args.mods?.length > 0) {
+    lines.push(pc.bold('Changes Claude Code itself'));
+    lines.push(pc.dim('──────────────────────────'));
+    for (const mod of args.mods) lines.push(`  ${mod.name ? `Plugin "${clean(mod.name)}"  ` : ''}${printable(mod.path)}`);
+    lines.push(pc.yellow('  These are mods: code that runs inside Claude Code with all your rights. A mod is not proof of malware,'));
+    lines.push(pc.yellow('  but it can approve actions for you and switch off protection. Remove any you do not recognise.'));
+    lines.push('');
+  }
+
   if (args.capabilities) {
     lines.push(pc.bold('What it can do'));
     lines.push(pc.dim('──────────────'));
@@ -99,6 +111,16 @@ export function renderTerminal(args) {
     lines.push('');
   }
 
+  if (args.notChecked?.length > 0) {
+    lines.push(pc.bold('Not checked'));
+    lines.push(pc.dim('───────────'));
+    for (const what of args.notChecked) lines.push(pc.yellow(`  ${printable(what)}`));
+    lines.push('');
+  }
+
+  // Findings say something was found, not that everything was looked at.
+  if (findings.length > 0 && errors.length > 0) lines.push(pc.yellow('⚠️  This scan is incomplete. See the errors below.'), '');
+
   // Summary line
   lines.push(pc.dim(renderScanLine(scanned, skipped)));
   lines.push(pc.dim(renderMetaLine(iocs, durationMs, iocSource, iocAgeMs)));
@@ -106,21 +128,11 @@ export function renderTerminal(args) {
   if (errors.length > 0) {
     lines.push('');
     lines.push(pc.yellow(`Scanner errors (${errors.length}):`));
-    for (const e of errors) lines.push(pc.yellow(`  - ${e}`));
+    for (const e of errors) lines.push(pc.yellow(`  - ${printable(e)}`));
   }
 
   lines.push('');
   return lines.join('\n');
-}
-
-/** What the AI did, worded so that silence is never taken for approval. */
-export function describeAi({ findings, sent, total, held, error }) {
-  if (error) return [`No opinion: ${error}. This is not a pass.`];
-  const kept = held.length > 0 ? ` ${held.length} that could hold secrets ${held.length === 1 ? 'was' : 'were'} not sent.` : '';
-  return [
-    findings.length > 0 ? `It raised ${findings.length} concern${findings.length === 1 ? '' : 's'}, listed above. It can be wrong.` : 'It raised no concerns. That does not mean this is safe.',
-    `It read ${sent} of ${total} files.${kept}${sent + held.length < total ? ' The rest were over the size limit.' : ''}`,
-  ];
 }
 
 function renderFinding(finding, repeated) {
@@ -155,26 +167,29 @@ function renderArtifact(finding) {
   const { indicator: ind, artifact: art } = finding;
   switch (ind.type) {
     case 'package':
-      return `${pc.bold('Package:')} ${art.name}@${art.version} in ${art.lockfile}`;
+      return `${pc.bold('Package:')} ${printable(art.name)}@${printable(art.version)} in ${printable(art.lockfile)}${art.claimed ? `, where the entry says ${printable(art.claimed)}` : ''}`;
     case 'file':
-      return `${pc.bold('File:')} ${art.path}`;
+      return `${pc.bold('File:')} ${printable(art.path)}`;
     case 'process':
-      return `${pc.bold('Process:')} ${art.process}`;
+      return `${pc.bold('Process:')} ${printable(art.process)}`;
     case 'github':
-      return `${pc.bold('Repo:')} ${art.repo}${art.reasons ? ` (${art.reasons.join(', ')})` : ''}`;
+      return `${pc.bold('Repo:')} ${printable(art.repo)}${art.reasons ? ` (${printable(art.reasons.join(', '))})` : ''}`;
     case 'network':
-      return `${pc.bold('Network:')} ${art.value ?? JSON.stringify(art)}`;
+      return `${pc.bold('Network:')} ${printable(art.value ?? JSON.stringify(art))}`;
     case 'mcp':
-      return `${pc.bold('MCP server:')} ${art.server} in ${art.config}${art.url ? ` (url: ${art.url})` : ''}`;
+      return `${pc.bold('MCP server:')} ${printable(art.server)} in ${printable(art.config)}${art.url ? ` (url: ${printable(art.url)})` : ''}`;
     case 'skill':
-      return `${art.part ? pc.bold('File:') : `${pc.bold('Skill:')} ${art.skill} ·`} ${printable(art.path)}${art.line ? `:${art.line}` : ''}${art.evidence ? `\n     ${pc.bold('Matched:')} ${art.evidence}` : ''}`;
+      return `${art.part ? pc.bold('File:') : `${pc.bold('Skill:')} ${printable(art.skill)} ·`} ${printable(art.path)}${art.line ? `:${art.line}` : ''}${art.evidence ? `\n     ${pc.bold('Matched:')} ${printable(art.evidence)}` : ''}`;
     default:
-      return JSON.stringify(art);
+      return printable(JSON.stringify(art));
   }
 }
 
-/** File names in a hostile skill may contain terminal escape codes. */
-function printable(s) {
+/**
+ * Names, values and error messages can come from a hostile file. Terminal codes in them could wipe
+ * the report and draw another one.
+ */
+export function printable(s) {
   return String(s).replace(/[\x00-\x1f\x7f-\x9f]/g, '?');
 }
 
@@ -196,6 +211,8 @@ function renderScanLine(scanned, skipped) {
   }
   if (scanned.skills_found != null) parts.push(`${scanned.skills_found} agent skills`);
   if (scanned.agent_parts_found) parts.push(`${scanned.agent_parts_found} other agent parts`);
+  if (scanned.installed_plugins != null) parts.push(`${scanned.installed_plugins} installed plugins`);
+  if (scanned.own_hooks != null) parts.push(`${scanned.own_hooks} hooks of your own`);
   if (scanned.processes_checked != null) parts.push(`${scanned.processes_checked} processes`);
   if (scanned.configs_found != null) parts.push(`${scanned.configs_found} MCP configs`);
   if (scanned.repos_checked != null) parts.push(`${scanned.repos_checked} repos`);
@@ -251,7 +268,9 @@ export function renderJson(args) {
       scanned: args.scanned,
       skipped: args.skipped,
       errors: args.errors,
+      not_checked: args.notChecked ?? [],
       ...(args.capabilities ? { capabilities: args.capabilities } : {}),
+      ...(args.mods ? { mods: args.mods } : {}),
       ...(args.ai ? { ai: { read: args.ai.sent, total: args.ai.total, held_back: args.ai.held.length, error: args.ai.error ?? null, concerns: args.ai.findings.length } } : {}),
       ...(args.sourceAge ? { source_age: args.sourceAge } : {}),
       findings: args.findings.map((f) => ({

@@ -1,34 +1,38 @@
 #!/usr/bin/env node
-import { execFile } from 'node:child_process';
+import '../src/safe-start.js';
 import { readFile, stat, writeFile } from 'node:fs/promises';
+import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
-import { promisify } from 'node:util';
-import { Command } from 'commander';
+import { Command, Option } from 'commander';
 import ora from 'ora';
 import pc from 'picocolors';
 import semver from 'semver';
 
 import { loadIocs } from '../src/ioc-loader.js';
-import { renderTerminal, renderJson } from '../src/reporter.js';
+import { printable, renderTerminal, renderJson } from '../src/reporter.js';
 import { renderMarkdown } from '../src/markdown-reporter.js';
 import { renderSarif } from '../src/sarif-reporter.js';
 import { scan as scanLockfiles } from '../src/scanners/lockfiles.js';
-import { scan as scanMcp } from '../src/scanners/mcp.js';
+import { scan as scanMcp, serverMatcher } from '../src/scanners/mcp.js';
 import { scan as scanLocalFiles } from '../src/scanners/local-files.js';
 import { scan as scanProcesses } from '../src/scanners/processes.js';
 import { scan as scanGithub } from '../src/scanners/github.js';
+import { OWN, scan as scanHome } from '../src/scanners/home.js';
 import { scan as scanSkills } from '../src/scanners/skills.js';
-import { aiReview } from '../src/ai-review.js';
+import { aiReview, isModelName } from '../src/ai-review.js';
 import { MIN_CODEX } from '../src/agents/codex.js';
 import { installCodexGuard, removeCodexGuard } from '../src/agents/codex-installer.js';
-import { loadApprovals } from '../src/approvals.js';
-import { approve, approveExisting, revoke, setTrust } from '../src/approve-cli.js';
+import { loadApprovals, loadConfig, setAi, stillCounts } from '../src/approvals.js';
+import { approve, approveExisting, needPerson, revoke, setTrust } from '../src/approve-cli.js';
 import { describe } from '../src/capabilities.js';
 import { installGuard, MIN_CLAUDE_CODE, removeGuard } from '../src/guard-installer.js';
 import { realHome, runGuard } from '../src/guard-run.js';
+import { checkLaunches } from '../src/mcp-servers.js';
+import { execProgram } from '../src/programs.js';
 import { checkTree } from '../src/repo-check.js';
 import { fetchSource, parseSource } from '../src/skill-source.js';
+import { realPath } from '../src/skill-finder.js';
 import { sourceAge } from '../src/source-age.js';
 import { clean } from '../src/text.js';
 import { runInterceptor } from '../src/install-interceptor.js';
@@ -67,6 +71,7 @@ program
   .option('--report <file>', 'also write a markdown report to <file>')
   .option('--sarif <file>', 'also write a SARIF v2.1.0 file (for GitHub Security tab)')
   .option('--debug', 'verbose error output')
+  .allowExcessArguments(false) // `patient-zero some/repo` would scan this folder instead and look clean
   .action(runScan);
 
 // New v0.2 subcommand: install interceptor.
@@ -75,6 +80,7 @@ program
   .description('Resolve a proposed install, scan it against IoCs, block on hit')
   .option('--pm <name>', 'force package manager: npm|pnpm|yarn (default: detect from lockfile)')
   .option('--offline', 'never reach OSV.dev: check named campaigns only')
+  .option('--allow-registry <url>', 'also accept packages from this registry, which the malware lists do not cover (can be repeated)', (url, all) => [...all, url], [])
   .option('--json', 'emit JSON output')
   .option('--debug', 'verbose error output')
   .action(runInstall);
@@ -93,10 +99,15 @@ program
 program
   .command('install-guard')
   .description('Make Claude Code, or Codex (experimental), check skills, plugins and MCP servers before using them')
-  .option('--agent <name>', 'which agent to protect: claude, or codex (experimental)', 'claude')
+  .option('--agent <name>', 'claude, or codex (experimental)', 'claude')
   .option('--project', 'add to this project\'s settings instead of your user settings')
   .option('--managed', 'add to the machine-wide settings, which a project cannot switch off (needs administrator rights)')
+  .option('--ai', 'also ask Claude Code for a second opinion on anything new or changed (sends the files to Anthropic and uses your plan)')
+  .option('--ai-model <name>', 'which Claude model to ask (default: opus)')
+  .option('--ai-command <command>', 'ask your own program instead, such as "ollama run qwen3"')
+  .option('--no-ai', 'switch the second opinion off again')
   .option('--remove', 'remove the guard')
+  .addOption(new Option('--home <dir>', 'use another home folder, for tests').hideHelp())
   .action(runInstallGuard);
 
 program
@@ -109,7 +120,7 @@ program
   .action(approvalCommand(runApprove));
 program.command('revoke <name>').description('Take back an approval').action(approvalCommand(runRevoke));
 program.command('approvals').description('List what you have approved').action(approvalCommand(runApprovals));
-program.command('trust <owner-or-folder>').description('Stop asking about a GitHub owner, or a folder where you write skills').action(approvalCommand(runTrust(true)));
+program.command('trust <owner-or-folder>').description('Stop asking about a GitHub owner (github:name), or a folder where you write skills (./folder)').action(approvalCommand(runTrust(true)));
 program.command('untrust <owner-or-folder>').description('Undo trust').action(approvalCommand(runTrust(false)));
 
 // The hook installed by 0.3.0 still calls this. Newer ones start bin/guard.js, which loads faster.
@@ -120,12 +131,13 @@ program
   .command('install-hook')
   .description('Install patient-zero as a pre-commit hook (husky / lefthook / pre-commit / native)')
   .option('--system <name>', 'force a specific system: husky|lefthook|pre-commit|native')
+  .option('--offline', 'let the hook check named campaigns only, so that it sends no package names to OSV.dev')
   .option('--remove', 'remove the patient-zero hook instead of installing it')
   .option('--json', 'emit JSON output')
   .action(runInstallHook);
 
 program.parseAsync(process.argv).catch((err) => {
-  process.stderr.write(pc.red(`patient-zero: fatal: ${err.message}\n`));
+  process.stderr.write(pc.red(`patient-zero: fatal: ${printable(err.message)}\n`));
   process.exit(EXIT_ERROR);
 });
 
@@ -135,7 +147,7 @@ async function runScan(opts) {
   try {
     await runScanImpl(opts);
   } catch (err) {
-    process.stderr.write(pc.red(`patient-zero: fatal: ${err.message}\n`));
+    process.stderr.write(pc.red(`patient-zero: fatal: ${printable(err.message)}\n`));
     if (opts.debug) process.stderr.write(err.stack + '\n');
     process.exit(EXIT_ERROR);
   }
@@ -151,7 +163,7 @@ async function runScanImpl(opts) {
     iocsResult = await loadIocs({ offline: Boolean(opts.offline) });
   } catch (err) {
     spinner?.fail('Failed to load IoC database');
-    process.stderr.write(pc.red(`patient-zero: cannot load IoCs: ${err.message}\n`));
+    process.stderr.write(pc.red(`patient-zero: cannot load IoCs: ${printable(err.message)}\n`));
     process.exit(EXIT_ERROR);
   }
   const { iocs, source: iocSource, ageMs: iocAgeMs } = iocsResult;
@@ -166,11 +178,14 @@ async function runScanImpl(opts) {
   else runGithub = false; // default off
 
   const scanSpinner = useSpinners ? ora({ text: 'Scanning…', color: 'cyan' }).start() : null;
-  const root = path.resolve(opts.dir);
+  const root = await realPath(path.resolve(opts.dir)); // some scanners report real paths, and one file must have one name
   const depth = Number.parseInt(opts.depth, 10);
+  if (opts.ecosystem !== undefined && !['npm', 'pypi'].includes(opts.ecosystem)) throw new Error(`--ecosystem must be npm or pypi, got "${opts.ecosystem}"`);
   if (!Number.isInteger(depth) || depth < 0) throw new Error(`--depth must be a whole number, got "${opts.depth}"`);
   if (!(await stat(root).catch(() => null))?.isDirectory()) throw new Error(`${root} is not a folder`);
-  const nothing = { findings: [], scanned: {}, errors: [] };
+  const nothing = { findings: [], scanned: {}, errors: [], mods: [], parts: 0, trees: [], unread: [] };
+  // Started in the home folder, the user's own settings are not those of a project from somebody else.
+  const own = opts.user && root === (await realPath(homedir())) ? OWN : undefined;
   const results = await Promise.all([
     scanLockfiles(iocs, { root, depth, ecosystem: opts.ecosystem, osv: !opts.offline }),
     opts.user ? scanSkills(iocs, { depth }) : { ...nothing, dirs: [] },
@@ -178,24 +193,32 @@ async function runScanImpl(opts) {
     scanLocalFiles(iocs, opts.user ? { root } : { root, home: root, localAppData: [] }),
     opts.user ? scanProcesses(iocs) : nothing,
     scanGithub(iocs, { enabled: runGithub }),
-    checkTree(iocs, root, { depth }),
+    checkTree(iocs, root, { depth, own }),
+    opts.user ? scanHome(iocs) : nothing,
   ]);
   const rGithub = results[5];
+  const trees = [results[6], ...results[7].trees];
+  results.push(await checkStarted(trees, iocs, { online: !opts.offline, servers: results[2].servers }));
   scanSpinner?.succeed('Scan complete');
 
-  // A skill can be reached from the home folder and from the scanned one. Report it once.
-  const once = new Map(results.flatMap((r) => r.findings).map((f) => [JSON.stringify([f.indicator.id, f.artifact]), f]));
+  // A file can be reached from the home folder and from the scanned one, under different names. Report it once.
+  const once = new Map(results.flatMap((r) => r.findings).map((f) => [JSON.stringify([f.indicator.id, f.artifact.path ? [f.artifact.path, f.artifact.line, f.artifact.evidence] : f.artifact]), f]));
   const allFindings = [...once.values()].map((f) => withFamilyRemediation(f, iocs));
   const allErrors = results.flatMap((r) => r.errors);
   const scanned = Object.assign({}, ...results.map((r) => r.scanned));
   scanned.skills_found = new Set([...results[1].dirs, ...results[6].skillDirs]).size;
   scanned.skill_files_checked = (results[1].scanned.skill_files_checked ?? 0) + results[6].scanned.skill_files_checked;
+  scanned.agent_parts_found = results[6].scanned.agent_parts_found + results[7].parts;
+  const mods = new Map([...results[6].mods.map((m) => ({ name: null, path: path.join(results[6].root, m) })), ...results[7].mods].map((m) => [m.path, m]));
   const skipped = [];
   if (rGithub.skipped) skipped.push('GitHub account, add --github');
   if (opts.offline) skipped.push('live OSV.dev lookup, offline');
+  const links = new Set(results.flatMap((r) => r.unread ?? []).map((u) => u.path ?? u.rel)).size;
+  if (links > 0) skipped.push(`${links} link${links === 1 ? '' : 's'} or path${links === 1 ? '' : 's'} that could not be followed`);
 
   const durationMs = Number(process.hrtime.bigint() - start) / 1_000_000;
-  const reportArgs = { iocs, findings: allFindings, scanned, errors: allErrors, skipped, durationMs, iocSource, iocAgeMs };
+  const notChecked = results.flatMap((r) => r.notChecked ?? []);
+  const reportArgs = { iocs, findings: allFindings, notChecked, mods: [...mods.values()], scanned, errors: allErrors, skipped, durationMs, iocSource, iocAgeMs };
 
   if (opts.json) process.stdout.write(renderJson(reportArgs) + '\n');
   else process.stdout.write(renderTerminal(reportArgs));
@@ -205,7 +228,7 @@ async function runScanImpl(opts) {
       await writeFile(opts.report, renderMarkdown(reportArgs), 'utf8');
       if (!opts.json) process.stdout.write(pc.dim(`Markdown report written: ${opts.report}\n\n`));
     } catch (err) {
-      process.stderr.write(pc.red(`patient-zero: failed to write report: ${err.message}\n`));
+      process.stderr.write(pc.red(`patient-zero: failed to write report: ${printable(err.message)}\n`));
     }
   }
 
@@ -214,13 +237,12 @@ async function runScanImpl(opts) {
       await writeFile(opts.sarif, JSON.stringify(renderSarif(reportArgs), null, 2) + '\n', 'utf8');
       if (!opts.json) process.stdout.write(pc.dim(`SARIF report written: ${opts.sarif}\n\n`));
     } catch (err) {
-      process.stderr.write(pc.red(`patient-zero: failed to write SARIF: ${err.message}\n`));
+      process.stderr.write(pc.red(`patient-zero: failed to write SARIF: ${printable(err.message)}\n`));
     }
   }
 
-  if (allErrors.length > 0 && allFindings.length === 0) process.exit(EXIT_ERROR);
   if (allFindings.some((f) => severityRank(f.indicator.severity) <= severityRank('medium'))) process.exit(EXIT_FINDING);
-  process.exit(EXIT_CLEAN);
+  process.exit(allErrors.length > 0 ? EXIT_ERROR : EXIT_CLEAN);
 }
 
 // ---------- install (new v0.2) ----------
@@ -229,7 +251,7 @@ async function runInstall(pkgs, opts) {
   try {
     await runInstallImpl(pkgs, opts);
   } catch (err) {
-    process.stderr.write(pc.red(`patient-zero install: fatal: ${err.message}\n`));
+    process.stderr.write(pc.red(`patient-zero install: fatal: ${printable(err.message)}\n`));
     if (opts.debug) process.stderr.write(err.stack + '\n');
     process.exit(EXIT_ERROR);
   }
@@ -249,6 +271,7 @@ async function runInstallImpl(pkgs, opts) {
     iocs,
     pm: opts.pm,
     osv: !opts.offline,
+    allowRegistries: opts.allowRegistry,
     onProgress: (event, data) => {
       if (event === 'detect') resolveSpinner && (resolveSpinner.text = `Resolving install (${data.pm})…`);
       if (event === 'repositories' && !opts.json) {
@@ -256,6 +279,8 @@ async function runInstallImpl(pkgs, opts) {
       }
       if (event === 'resolved') resolveSpinner?.succeed(`Resolved ${data.count} packages`);
       if (event === 'scanned' && data.findings === 0) {
+        // On stderr, so that a script that reads the package manager's output is not disturbed.
+        for (const what of data.notChecked) process.stderr.write(pc.yellow(`Not checked: ${printable(what)}\n`));
         if (useSpinners) process.stdout.write(pc.green(`✅  No known IoCs in proposed install. Passing through.\n\n`));
       }
     },
@@ -264,7 +289,7 @@ async function runInstallImpl(pkgs, opts) {
   result.findings = result.findings.map((f) => withFamilyRemediation(f, iocs));
   if (result.error) {
     resolveSpinner?.fail(result.error);
-    process.stderr.write(pc.red(`patient-zero install: ${result.error}\n`));
+    process.stderr.write(pc.red(`patient-zero install: ${result.error.split('\n').map(printable).join('\n')}\n`));
     if (opts.debug) process.stderr.write(`hint: try running the dry-run manually:\n  npm install --package-lock-only --dry-run --json ${pkgs.join(' ')}\n`);
     process.exit(EXIT_ERROR);
   }
@@ -283,6 +308,7 @@ async function runInstallImpl(pkgs, opts) {
         description: f.indicator.description,
         remediation: f.indicator.remediation,
       })),
+      not_checked: result.notChecked,
       passedThrough: result.passedThrough,
       exitCode: result.exitCode,
     }, null, 2) + '\n');
@@ -329,13 +355,16 @@ async function runCheck(source, opts) {
     ]);
     const result = await checkTree(iocs, fetched.dir, { strict: true, installScripts: true });
     if (result.scanned.skills_found + result.scanned.agent_parts_found === 0) throw new Error(`found nothing in ${source} that an AI agent would read or run`);
+    const started = await checkStarted([result], iocs, { online: !opts.offline, relative: true });
+    result.errors.push(...started.errors);
     const ai = await secondOpinion(result.texts, opts);
     // Report paths inside the source, not the temporary download folder.
     const findings = [
       ...result.findings.map((f) => ({ ...f, artifact: { ...f.artifact, path: path.relative(result.root, f.artifact.path) || f.artifact.file } })),
+      ...started.findings,
       ...(ai?.findings ?? []),
     ];
-    const report = { iocs, findings, scanned: result.scanned, errors: result.errors, capabilities: result.capabilities, sourceAge: age, ai, skipped: [], durationMs: Date.now() - start, iocSource, iocAgeMs };
+    const report = { iocs, findings, scanned: result.scanned, errors: result.errors, notChecked: started.notChecked, capabilities: result.capabilities, sourceAge: age, ai, skipped: [], durationMs: Date.now() - start, iocSource, iocAgeMs };
     if (opts.json) {
       process.stdout.write(renderJson(report) + '\n');
     } else {
@@ -345,16 +374,38 @@ async function runCheck(source, opts) {
     if (findings.some((f) => severityRank(f.indicator.severity) <= severityRank('medium'))) code = EXIT_FINDING;
     else code = result.errors.length > 0 ? EXIT_ERROR : EXIT_CLEAN;
   } catch (err) {
-    process.stderr.write(pc.red(`patient-zero check: ${err.message}\n`));
+    process.stderr.write(pc.red(`patient-zero check: ${printable(err.message)}\n`));
   } finally {
     await fetched?.cleanup();
   }
   process.exitCode = code;
 }
 
+/**
+ * What MCP servers and hooks would download and start, and the rules for MCP servers.
+ * @param {Array} trees results of checkTree
+ * @param {{ online: boolean, servers?: Array, relative?: boolean }} options `servers` come from settings outside
+ *   the trees; `relative` names files by their place in the tree, for one that is only a temporary download
+ */
+async function checkStarted(trees, iocs, { online, servers = [], relative = false }) {
+  const match = serverMatcher(iocs);
+  const where = (tree, rel) => ({ path: relative ? rel : path.join(tree.root, rel), file: rel });
+  const launches = trees.flatMap((tree) => [
+    ...tree.mcp.map(({ rel, name, server }) => ({ ...where(tree, rel), what: `The MCP server "${clean(name)}"`, words: [server.command, ...server.args] })),
+    ...tree.autoruns.map(({ rel, when, command }) => ({ ...where(tree, rel), what: `A command that runs ${when}`, line: command })),
+  ]);
+  const known = new Set(launches.map((l) => l.path));
+  for (const { config, server } of servers) if (!known.has(config)) launches.push({ path: config, file: config, what: `The MCP server "${clean(server.name)}"`, words: [server.command, ...server.args] });
+  const result = await checkLaunches(launches, iocs, { online });
+  result.findings.push(...trees.flatMap((tree) => tree.mcp.flatMap(({ rel, server }) => match(server, where(tree, rel).path))));
+  return result;
+}
+
 /** Only when asked for: it sends file contents to a model. */
+const wantsAi = (opts) => Boolean(opts.ai || opts.aiCommand || opts.aiModel);
+
 async function secondOpinion(texts, opts) {
-  if (!opts.ai && !opts.aiCommand && !opts.aiModel) return null;
+  if (!wantsAi(opts)) return null;
   const spinner = !opts.json && process.stdout.isTTY ? ora({ text: 'Asking for a second opinion…', color: 'cyan' }).start() : null;
   const ai = await aiReview(texts, { command: opts.aiCommand, model: opts.aiModel });
   spinner?.stop();
@@ -373,7 +424,7 @@ function approvalCommand(fn) {
     try {
       await fn(...args);
     } catch (err) {
-      process.stderr.write(pc.red(`patient-zero: ${err.message}\n`));
+      process.stderr.write(pc.red(`patient-zero: ${printable(err.message)}\n`));
       process.exitCode = EXIT_ERROR;
     }
   };
@@ -381,45 +432,52 @@ function approvalCommand(fn) {
 
 async function runApprove(name, opts) {
   const { iocs } = await loadIocs({ offline: Boolean(opts.offline) });
-  const count = await approve(name, iocs, { home: realHome(), cwd: process.cwd(), codexHome: codexHome(), print, review: (texts) => secondOpinion(texts, opts) });
+  const count = await approve(name, iocs, { home: realHome(), cwd: process.cwd(), codexHome: codexHome(), print, review: (texts) => secondOpinion(texts, opts), online: !opts.offline });
   print(count > 0 ? pc.green('✅  Approved. You will be asked again if it changes.\n') : 'Nothing was approved.\n');
 }
 
 async function runRevoke(name) {
   const count = await revoke(name, { home: realHome() });
-  print(count > 0 ? pc.green(`✅  Approval removed for ${name}\n`) : `${name} was not approved.\n`);
+  print(count > 0 ? pc.green(`✅  Approval removed for ${clean(name)}. You will be asked the next time it is used.\n`) : `There was no saved approval for ${clean(name)}. Anything you allowed in the last day has been forgotten too, so you will be asked again.\n`);
 }
 
 async function runApprovals() {
   const { approved, trusted } = await loadApprovals(realHome());
-  const rows = Object.entries(approved).map(([key, v]) => `  ${key.split(':')[0].padEnd(8)}${clean(v.name).padEnd(32)}${String(v.at).slice(0, 10)}`);
+  const rows = Object.entries(approved).map(([key, v]) => `  ${key.split(':')[0].padEnd(8)}${clean(v.name).padEnd(32)}${String(v.at).slice(0, 10)}${stillCounts(v) ? '' : '  expired'}`);
   print(`${rows.length > 0 ? `Approved\n${rows.sort().join('\n')}` : 'Nothing approved yet.'}\n\nTrusted: ${trusted.map((t) => clean(t)).join(', ') || 'nobody'}\n`);
 }
 
 function runTrust(on) {
   return async (what) => {
-    const value = await setTrust(what, on, { home: realHome(), cwd: process.cwd() });
-    print(pc.green(`✅  ${value} is ${on ? 'trusted: still checked for threats, but you will not be asked about it' : 'no longer trusted'}\n`));
+    if (on) needPerson('trusting someone');
+    const { value, kind } = await setTrust(what, on, { home: realHome(), cwd: process.cwd() });
+    print(pc.green(`✅  The ${kind} ${value} is ${on ? 'trusted: still checked for threats, but you will not be asked about it' : 'no longer trusted'}\n`));
   };
 }
 
 // ---------- guard ----------
 
-/** Where Codex keeps its settings, when that is not ~/.codex. */
-function codexHome() {
-  return process.env.CODEX_HOME ? path.resolve(process.env.CODEX_HOME) : undefined;
+/** Where Codex keeps its settings, when that is not ~/.codex. It belongs to this account, not to another `home`. */
+function codexHome(home) {
+  return process.env.CODEX_HOME && !home ? path.resolve(process.env.CODEX_HOME) : undefined;
 }
 
 async function runInstallGuard(opts) {
-  const where = { project: opts.project, managed: opts.managed };
+  const where = { project: opts.project, managed: opts.managed, ...(opts.home ? { home: opts.home } : {}) };
+  const home = opts.home ?? realHome();
   try {
     if (!['claude', 'codex'].includes(opts.agent)) throw new Error(`unknown agent "${opts.agent}". Use claude or codex.`);
-    if (opts.agent === 'codex') return await runInstallCodexGuard({ ...where, codexHome: codexHome() }, opts);
     if (opts.remove) {
+      needPerson('removing the guard');
+      if (opts.agent === 'codex') return await runRemoveCodexGuard({ ...where, codexHome: codexHome(opts.home) });
       const { removed, path: file } = await removeGuard(where);
       print(removed ? pc.green(`✅  Guard removed from ${file}\n`) : pc.dim(`No guard found in ${file}\n`));
       return;
     }
+    // Found out now, not by every question saying there is no opinion.
+    if (opts.aiModel !== undefined && !isModelName(opts.aiModel)) throw new Error(`"${opts.aiModel}" is not a model name`);
+    if (opts.aiCommand !== undefined && !opts.aiCommand.trim()) throw new Error('--ai-command needs a command');
+    if (opts.agent === 'codex') return await runInstallCodexGuard({ ...where, codexHome: codexHome(opts.home) }, home, opts);
     const version = await installedVersion('claude');
     if (version && semver.lt(version, MIN_CLAUDE_CODE)) {
       print(pc.yellow(`⚠️  You have Claude Code ${version}. Some checks need ${MIN_CLAUDE_CODE} or later. Run "claude update".\n`));
@@ -427,26 +485,22 @@ async function runInstallGuard(opts) {
     const { iocs } = await loadIocs();
     const { action, path: file } = await installGuard({ ...where, guardPath: path.join(HERE, 'guard.js') });
     print(pc.green(`✅  Guard ${action} in ${file}\n`));
+    const config = await setAi(home, wantsAi(opts) ? { command: opts.aiCommand, model: opts.aiCommand ? undefined : opts.aiModel } : null);
 
-    printExisting(await approveExisting(iocs, { home: realHome(), cwd: process.cwd() }));
+    printExisting(await approveExisting(iocs, { home, cwd: process.cwd(), online: true }));
 
     print(pc.dim('\nClaude Code now checks skills, plugins and MCP servers before it uses them. Restart open sessions.\n'));
-    if (!opts.managed) print(pc.dim('A project can switch off all hooks in its own settings. To prevent that, run "patient-zero install-guard --managed" as administrator.\n'));
+    print(aboutAi(opts, config));
+    if (!opts.managed) print(pc.dim('A project can switch off all hooks in its own settings, and a mod can overrule this guard. To prevent both, run "patient-zero install-guard --managed" as administrator.\n'));
     print(pc.dim('Before you uninstall patient-zero, run: patient-zero install-guard --remove\n'));
   } catch (err) {
     const hint = opts.managed && ['EACCES', 'EPERM'].includes(err.code) ? ' Run this from an administrator terminal.' : '';
-    process.stderr.write(pc.red(`patient-zero install-guard: ${err.message}${hint}\n`));
+    process.stderr.write(pc.red(`patient-zero install-guard: ${printable(err.message)}${hint}\n`));
     process.exitCode = EXIT_ERROR;
   }
 }
 
-async function runInstallCodexGuard(where, opts) {
-  if (opts.remove) {
-    const { removed, moved, path: file } = await removeCodexGuard(where);
-    print(removed ? pc.green(`✅  Guard removed from ${file}\n`) : pc.dim(`No guard found in ${file}\n`));
-    if (moved) print(pc.yellow('Your other hooks changed position, so Codex will skip them until you trust them again. Type /hooks in Codex.\n'));
-    return;
-  }
+async function runInstallCodexGuard(where, home, opts) {
   const version = await installedVersion('codex');
   if (version && semver.lt(version, MIN_CODEX)) print(pc.yellow(`⚠️  You have Codex ${version}. Before ${MIN_CODEX}, Codex carries on when a check fails. Update it.\n`));
   const { iocs } = await loadIocs();
@@ -454,13 +508,26 @@ async function runInstallCodexGuard(where, opts) {
   print(pc.green(`✅  Guard ${action} in ${file}\n`));
   for (const note of notes) print(pc.yellow(`\n${note}\n`));
 
-  printExisting(await approveExisting(iocs, { home: realHome(), cwd: process.cwd(), codexHome: where.codexHome, agent: 'codex' }));
+  printExisting(await approveExisting(iocs, { home, cwd: process.cwd(), codexHome: where.codexHome, agent: 'codex', online: true }));
 
+  // One setting for both agents. Leaving out --ai here says nothing about what was chosen for Claude Code.
+  if (wantsAi(opts)) print(aboutAi(opts, await setAi(home, { command: opts.aiCommand, model: opts.aiCommand ? undefined : opts.aiModel })));
+  else if (opts.ai !== false && (await loadConfig(home)).ai) print('\nAI second opinion: on, as you chose earlier. It is one setting for Claude Code and Codex. Add --no-ai to switch it off.\n');
+  else {
+    if (opts.ai === false) await setAi(home, null);
+    print(aboutAi(opts));
+  }
   if (!where.managed) print(pc.bold('\nOne more step: open Codex, type /hooks, and trust the patient-zero hooks. Codex skips them until you do.\n'));
   else print(`\nCodex trusts this file without a review. To stop projects from switching hooks off, also put this in ${path.join(path.dirname(file), 'requirements.toml')}:\n  [features]\n  hooks = true\n`);
   print(pc.dim('\nCodex support is experimental. It follows the Codex docs and source, but has not been tested with the real program.\n'));
   if (!where.managed) print(pc.dim('A project you trust in Codex can switch hooks off in its own settings.\n'));
   print(pc.dim('Before you uninstall patient-zero, run: patient-zero install-guard --agent codex --remove\n'));
+}
+
+async function runRemoveCodexGuard(where) {
+  const { removed, moved, path: file } = await removeCodexGuard(where);
+  print(removed ? pc.green(`✅  Guard removed from ${file}\n`) : pc.dim(`No guard found in ${file}\n`));
+  if (moved) print(pc.yellow('Your other hooks changed position, so Codex will skip them until you trust them again. Type /hooks in Codex.\n'));
 }
 
 function printExisting({ passed, review, failed }) {
@@ -469,10 +536,24 @@ function printExisting({ passed, review, failed }) {
   for (const f of failed) print(pc.red(`\nNot approved: ${clean(f.name)}\n${f.reason}\n`));
 }
 
+/** Says where file contents go, since that is what the person agrees to. */
+function aboutAi(opts, config) {
+  if (!wantsAi(opts)) return pc.dim('\nAI second opinion: off. Add --ai to get one with each question. It sends the contents of the files to Anthropic through your own Claude Code login, and counts towards your plan.\n\n');
+  return [
+    '\nAI second opinion: on.',
+    `  Before you are asked about something new or changed, the contents of its files are sent to ${opts.aiCommand ? `this program: ${opts.aiCommand}` : 'Anthropic through your own Claude Code login. This counts towards your plan'}.`,
+    '  Files that usually hold secrets, such as .env and private keys, are left out.',
+    ...(opts.aiCommand ? ['  It is started in an empty folder, so name any files in the command by their full path.'] : []),
+    '  A question can take up to a minute longer. The opinion never decides anything.',
+    `  This is saved for your account only, in ${config}`,
+    opts.agent === 'codex' ? '  To turn it off, run "patient-zero install-guard --agent codex --no-ai". It is one setting for Claude Code and Codex.\n\n' : '  To turn it off, run "patient-zero install-guard" again without --ai.\n\n',
+  ].join('\n');
+}
+
 /** The version of an agent on this machine, or null when it cannot be found. */
 async function installedVersion(program) {
   try {
-    const { stdout } = await promisify(execFile)(program, ['--version'], { timeout: 10_000 });
+    const { stdout } = await execProgram(program, ['--version'], { timeout: 10_000 });
     return semver.coerce(stdout)?.version ?? null;
   } catch {
     return null;
@@ -500,17 +581,19 @@ async function runInstallHook(opts) {
       process.exit(EXIT_CLEAN);
     }
 
-    const result = await installHook({ system: opts.system });
+    const result = await installHook({ system: opts.system, offline: opts.offline });
     if (opts.json) {
       process.stdout.write(JSON.stringify({ mode: 'install-hook', action: 'install', ...result }, null, 2) + '\n');
     } else {
       process.stdout.write(pc.green(`✅  Hook ${result.action}: ${result.path} (${result.system})\n`));
-      process.stdout.write(pc.dim(`     The hook runs ${pc.bold('npx patient-zero scan')} before every commit.\n`));
+      process.stdout.write(pc.dim(`     Before every commit it runs: ${pc.bold(result.command)}\n`));
+      process.stdout.write(pc.dim(`     It checks the lockfiles and agent files of this project. ${opts.offline ? 'It only knows the packages in named attacks. Leave out --offline to look up all of them on OSV.dev' : 'Package names go to OSV.dev. Use --offline to prevent that, which only finds the packages in named attacks'}.\n`));
+      process.stdout.write(pc.dim(`     It also stops a commit when it cannot finish, for example without a network. To commit then: ${pc.bold('git commit --no-verify')}\n`));
       process.stdout.write(pc.dim(`     To remove: ${pc.bold('npx patient-zero install-hook --remove')}\n`));
     }
     process.exit(EXIT_CLEAN);
   } catch (err) {
-    process.stderr.write(pc.red(`patient-zero install-hook: ${err.message}\n`));
+    process.stderr.write(pc.red(`patient-zero install-hook: ${err.message.split('\n').map(printable).join('\n')}\n`));
     process.exit(EXIT_ERROR);
   }
 }

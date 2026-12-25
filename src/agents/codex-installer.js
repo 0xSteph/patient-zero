@@ -1,7 +1,7 @@
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
-import { assertPermanent } from '../guard-installer.js';
+import { assertPermanent, lastingNode } from '../guard-installer.js';
 import { systemFolder } from './codex.js';
 
 /**
@@ -36,7 +36,7 @@ export async function installCodexGuard(options) {
   const file = hooksFile(options);
   const doc = await load(file);
   // A machine-wide hook runs for every user, so it cannot carry one user's CODEX_HOME.
-  const command = commandLine([nodePath, guardPath], options.managed ? undefined : codexHome, platform);
+  const command = commandLine([await lastingNode(nodePath), guardPath], options.managed ? undefined : codexHome, platform);
   doc.hooks ??= {};
   let existed = false;
   for (const [event, group] of Object.entries(hooksFor(command))) {
@@ -106,6 +106,10 @@ async function load(file) {
  * One line that starts the guard. On Windows it has to work in both PowerShell and cmd, because Codex
  * uses either. PowerShell does not run a command that begins with a quote, so only the parts of the
  * program's path that need quotes get them.
+ *
+ * NODE_OPTIONS is not taken out here, as it is for Claude Code. There a project's settings can set it.
+ * Codex gives hooks the environment it was started with, and a project's config.toml cannot add to that
+ * (codex-rs/hooks/src/registry.rs).
  */
 export function commandLine([node, guard], codexHome, platform) {
   const paths = [node, guard, ...(codexHome ? [codexHome] : [])];

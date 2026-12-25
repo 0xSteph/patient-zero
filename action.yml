@@ -72,7 +72,9 @@ runs:
         if [ -n "$PZ_ECOSYSTEM" ]; then ARGS+=(--ecosystem "$PZ_ECOSYSTEM"); fi
         if [ "$PZ_OFFLINE" = "true" ]; then ARGS+=(--offline); fi
         if [ -n "$PZ_VERSION" ]; then
-          npx -y "patient-zero@$PZ_VERSION" "${ARGS[@]}" > "$PZ_JSON"
+          # From an empty folder: npm would obey an .npmrc in the repo and could fetch another package.
+          (cd "$(mktemp -d)" && npm install --no-save --ignore-scripts --no-audit --no-fund --prefix . "patient-zero@$PZ_VERSION" >&2 && pwd > "$RUNNER_TEMP/pz-dir")
+          node "$(cat "$RUNNER_TEMP/pz-dir")/node_modules/patient-zero/bin/cli.js" "${ARGS[@]}" > "$PZ_JSON"
         else
           # Run the exact commit the workflow pinned, not whatever was published last.
           npm ci --prefix "$PZ_ACTION" --omit=dev --ignore-scripts --no-audit --no-fund >&2
@@ -101,6 +103,6 @@ runs:
           const hit = report.findings.filter((f) => (order[f.severity] ?? 0) <= order[PZ_FAIL_ON]);
           for (const f of hit) console.error('  - ' + f.severity.toUpperCase() + ' ' + f.id + ' (' + (f.attack_family_display ?? f.attack_family) + ')');
           if (hit.length > 0) fail(hit.length + ' finding(s) at or above ' + PZ_FAIL_ON);
-          if (PZ_EXIT_CODE === '2') fail('the scan is incomplete: ' + (report.errors ?? []).join('; '));
+          if (PZ_EXIT_CODE === '2' || report.errors?.length > 0) fail('the scan is incomplete: ' + (report.errors ?? []).join('; '));
           console.log('patient-zero: no findings at or above ' + PZ_FAIL_ON);
         "

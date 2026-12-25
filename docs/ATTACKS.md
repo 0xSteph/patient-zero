@@ -2,7 +2,7 @@
 
 Auto-generated from [`data/iocs.json`](../data/iocs.json) by the [aggregator](../aggregator/). To add an attack family, see [docs/CONTRIBUTING.md](CONTRIBUTING.md). Every row must cite a `primary_external_source`.
 
-**Coverage window:** 2025-09-08 → present  · **Families tracked:** 9  · **Indicators:** 1414  · **Last updated:** 2026-12-24T15:57:01.258Z
+**Coverage window:** 2025-09-08 → present  · **Families tracked:** 9  · **Indicators:** 1416  · **Last updated:** 2026-12-24T17:35:34.960Z
 
 | Attack family | First observed | Ecosystem | IoC class | Active threat | Source |
 |---|---|---|---|---|---|
