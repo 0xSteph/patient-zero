@@ -37,7 +37,8 @@ export function parseSource(source) {
  * @returns {Promise<{ type: string, url?: string, ref?: string, path?: string }>}
  */
 export async function typedSource(source, { cwd = process.cwd() } = {}) {
-  const isFolder = await stat(path.resolve(cwd, source)).then((s) => s.isDirectory(), () => false);
+  // An empty name, from a variable that was not set, would be this folder.
+  const isFolder = Boolean(source) && (await stat(path.resolve(cwd, source)).then((s) => s.isDirectory(), () => false));
   let parsed;
   try {
     parsed = parseSource(source);

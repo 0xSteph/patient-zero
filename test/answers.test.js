@@ -123,6 +123,7 @@ test('check: anything else that is a folder here is checked, and the report says
       assert.ok(what?.endsWith(path.normalize(name.replace(/^\.\//, ''))) && path.isAbsolute(what), `${name}\n${r.out}`);
       assert.ok(r.out.indexOf('Checked  ') < r.out.search(/Findings|No known threats/), r.out);
     }
+    assert.equal((await run(w, 'check', '', '--offline')).code, 2, 'an empty name, from a variable that was not set');
     const json = JSON.parse((await run(w, 'check', 'src', '--offline', '--json')).out);
     assert.equal(json.source, path.join(await realpath(w.cwd), 'src'));
   }));
