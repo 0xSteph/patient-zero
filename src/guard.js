@@ -354,7 +354,7 @@ function changesSettings(command) {
   return nestedCommands(command).some((c) => /\.claude[\\/]settings(?:\.local)?\.json|\.claude\.json|managed-settings|\bdisableAllHooks\b/.test(c.text) && !onlyLooks(c));
 }
 
-async function checkInstall({ kind, value, command, ref, catalogue, marketplace }, ctx) {
+async function checkInstall({ kind, value, command, env, ref, catalogue, marketplace }, ctx) {
   if (kind === 'copy') {
     // Skills are checked when they are used. A mod starts with the next session, so this is the last moment to ask.
     const dir = path.resolve(ctx.cwd, expandHome(value, ctx));
@@ -364,15 +364,29 @@ async function checkInstall({ kind, value, command, ref, catalogue, marketplace 
   if (kind === 'opaque') return ask(`patient-zero: "${clean(value)}" cannot be checked before it is installed. It will be checked when it is first used.`);
   if (kind === 'mcp') {
     if (DOWNLOAD_AND_RUN.test(command)) return block(`patient-zero blocked this: the MCP server "${clean(value)}" would download code and run it: ${clean(command)}`);
-    const words = shellWords(command);
-    const pkg = await checkServerPackage(words, ctx.iocs, { ...ctx.fetchOptions, online: ctx.online });
+    const server = { ...(await addedServer(value, command, env)), bases: [ctx.cwd], home: ctx.home };
+    const pkg = await checkServerPackage([server.command, ...server.args], ctx.iocs, { ...ctx.fetchOptions, online: ctx.online, server });
     if (pkg?.malicious) return block(`patient-zero blocked this: ${pkg.line}. It would run as the MCP server "${clean(value)}". Tell the user.`);
-    const server = /^https?:\/\//.test(command) ? { args: [], url: command } : { command: words[0], args: words.slice(1) };
     return ask([`patient-zero: this adds the MCP server "${clean(value)}", which runs on your machine whenever Claude Code is open.`, ...indent([...describeServer(server), ...(pkg ? [pkg.line] : [])])].join('\n'));
   }
   if (kind === 'plugin') return checkPlugin(value, ctx, { marketplace });
   const source = () => (catalogue ? marketplaceSource(value) : pin(parseSource(value), ref ?? parseSource(value).ref));
   return checkSource(source, ctx, `source "${clean(value)}"`);
+}
+
+/** What `claude mcp add` or `add-json` writes into the settings. */
+async function addedServer(name, command, env) {
+  if (/^\s*\{/.test(command)) {
+    const [{ extractMcpServers }, { parseJsonc }] = await Promise.all([import('./scanners/mcp.js'), import('./jsonc.js')]);
+    try {
+      const [server] = extractMcpServers({ mcpServers: { [name]: parseJsonc(command) } });
+      if (server) return server;
+    } catch {
+      // Then it is shown as it is.
+    }
+  }
+  const words = shellWords(command);
+  return /^https?:\/\//.test(command) ? { args: [], url: command, env } : { command: words[0], args: words.slice(1), env };
 }
 
 /**
@@ -506,7 +520,7 @@ async function calledServers({ tool_name: tool, mcp_server: called }, ctx) {
 async function checkServer(s, approved, ctx) {
   const { parts, before, changed } = await serverStatus(s, approved);
   if (before && changed?.length === 0) return ALLOW;
-  const pkg = await checkServerPackage([s.command, ...s.args], ctx.iocs, { ...ctx.fetchOptions, online: ctx.online, helper: s.headersHelper });
+  const pkg = await checkServerPackage([s.command, ...s.args], ctx.iocs, { ...ctx.fetchOptions, online: ctx.online, server: s });
   const label = `MCP server "${clean(serverName(s))}"`;
   if (pkg?.malicious) return block(`patient-zero blocked the ${label}: ${pkg.line}. It may already have run. Tell the user to remove it and to treat this machine as compromised.`);
   const why = !before ? 'is new and you have not approved it yet' : changed === null ? 'needs your approval once more, because patient-zero now checks more about MCP servers' : 'has changed since you approved it';

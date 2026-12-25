@@ -387,11 +387,11 @@ async function checkStarted(trees, iocs, { online, servers = [], relative = fals
   const match = serverMatcher(iocs);
   const where = (tree, rel) => ({ path: relative ? rel : path.join(tree.root, rel), file: rel });
   const launches = trees.flatMap((tree) => [
-    ...tree.mcp.map(({ rel, name, server }) => ({ ...where(tree, rel), what: `The MCP server "${clean(name)}"`, words: [server.command, ...server.args] })),
-    ...tree.autoruns.map(({ rel, when, command }) => ({ ...where(tree, rel), what: `A command that runs ${when}`, line: command })),
+    ...tree.mcp.map(({ rel, name, server }) => ({ ...where(tree, rel), what: `The MCP server "${clean(name)}"`, words: [server.command, ...server.args], server: { ...server, bases: [tree.root] } })),
+    ...tree.autoruns.map(({ rel, when, command }) => ({ ...where(tree, rel), what: `A command that runs ${when}`, line: command, server: { bases: [tree.root] } })),
   ]);
   const known = new Set(launches.map((l) => l.path));
-  for (const { config, server } of servers) if (!known.has(config)) launches.push({ path: config, file: config, what: `The MCP server "${clean(server.name)}"`, words: [server.command, ...server.args] });
+  for (const { config, server } of servers) if (!known.has(config)) launches.push({ path: config, file: config, what: `The MCP server "${clean(server.name)}"`, words: [server.command, ...server.args], server: { ...server, bases: [path.dirname(config)] } });
   const result = await checkLaunches(launches, iocs, { online });
   result.findings.push(...trees.flatMap((tree) => tree.mcp.flatMap(({ rel, server }) => match(server, where(tree, rel).path))));
   return result;

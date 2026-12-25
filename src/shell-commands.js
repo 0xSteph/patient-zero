@@ -425,6 +425,19 @@ function positionals(words, at) {
   return out;
 }
 
+/** The variables in `-e A=1 B=2 --env=C=3`, in front of the command. */
+function envOptions(words) {
+  const env = {};
+  let isEnv = false;
+  for (const word of words.slice(0, words.includes('--') ? words.indexOf('--') : undefined)) {
+    const inline = /^(?:--env=|-e)(?=\w+=)/.exec(word)?.[0] ?? '';
+    const [, name, value] = (isEnv || inline ? ASSIGNS.exec(word.slice(inline.length)) : null) ?? [];
+    if (name) env[name] = value;
+    isEnv = /^(?:-e|--env)$/.test(word) || (isEnv && Boolean(name));
+  }
+  return env;
+}
+
 /** The value of an option after position `at`, written as `--ref x`, `--ref=x`, `-b x` or `-bx`. */
 function optionValue(words, at, names) {
   for (; at < words.length; at += 1) {
@@ -470,7 +483,7 @@ const INSTALLERS = /^(?:gh|claw(?:d)?hub|claude|git|cp|mv|ln|rsync|copy-item|mov
 
 /**
  * Everything a command would install into an AI agent.
- * @returns {Array<{ kind: 'source'|'plugin'|'mcp'|'opaque'|'copy', value: string, command?: string, ref?: string, catalogue?: boolean, marketplace?: string }>}
+ * @returns {Array<{ kind: 'source'|'plugin'|'mcp'|'opaque'|'copy', value: string, command?: string, env?: Object, ref?: string, catalogue?: boolean, marketplace?: string }>}
  *   `copy` is a folder on this machine that is copied, moved or linked to where skills are loaded from.
  *   `ref` is the branch, tag or commit the command asks for. `catalogue` marks a plugin marketplace, and
  *   `marketplace` is the one a plugin is taken from
@@ -501,11 +514,12 @@ export function agentInstalls(command, cwd = '') {
           for (const value of positionals(words, i + 3)) found.push({ kind: 'plugin', value, marketplace: optionValue(words, i + 3, ['--marketplace']) });
         }
       } else if (name === 'claude' && at(i + 1) === 'mcp' && /^add(?:-json)?$/.test(at(i + 2))) {
-        const [value, ...rest] = positionals(words, i + 3);
-        // Everything after the name, options included: `-y some-package` matters here.
         const all = words.slice(i + 3);
+        const env = envOptions(all);
+        const [value, ...rest] = positionals(words, i + 3).filter((w) => !Object.hasOwn(env, ASSIGNS.exec(w)?.[1] ?? ''));
+        // Everything after the name, options included: `-y some-package` matters here.
         const launch = all.includes('--') ? all.slice(all.indexOf('--') + 1) : rest;
-        if (value) found.push({ kind: 'mcp', value, command: launch.join(' ') });
+        if (value) found.push({ kind: 'mcp', value, command: launch.join(' '), env });
       } else if (name === 'git' && at(i + 1) === 'clone') {
         const [value, dest = ''] = positionals(words, i + 2);
         if (value && /[\\/]skills?(?:[\\/]|$)/i.test(`${dest}\n${cwd}`)) found.push({ kind: 'source', value, ref: optionValue(words, i + 2, ['-b', '--branch', '--revision']) });

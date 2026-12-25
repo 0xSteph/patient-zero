@@ -8,6 +8,7 @@ import { launchedPackages, packagesOf } from './launchers.js';
 import { within } from './mods.js';
 import { loadsExtraCode } from './patterns.js';
 import { installedPlugins } from './plugin-finder.js';
+import { withRegistry } from './registry-settings.js';
 import { coversCode, localCode } from './server-code.js';
 import { foldersBeside, realPath } from './skill-finder.js';
 import { clean } from './text.js';
@@ -32,7 +33,7 @@ export async function serversOnDisk({ home, cwd, plugins, agents = true }) {
   const out = [];
   const read = (file) => readFile(file, 'utf8').then(parseJsonc).catch(() => null);
   const add = (doc, file, source, place, start) => {
-    for (const s of extractMcpServers(doc)) out.push({ ...s, name: String(s.name), file, source, place, bases: [start, cwd] });
+    for (const s of extractMcpServers(doc)) out.push({ ...s, name: String(s.name), file, source, place, bases: [start, cwd], home });
   };
   const personal = path.join(home, '.claude.json');
   const { mcpServers, projects } = (await read(personal)) ?? {};
@@ -63,7 +64,7 @@ async function agentServers({ home, cwd }) {
     const { files } = await markdownBelow(root, ['.claude/agents']);
     const { mcp } = files.length > 0 ? await collect(root, { only: files }) : { mcp: [] };
     // Two agents can each have a server with the same name, so it belongs to the file.
-    for (const { server, rel } of mcp) out.push({ ...server, name: String(server.name), file: path.join(root, rel), source: 'agent', place: path.join(root, rel), bases: [root, cwd] });
+    for (const { server, rel } of mcp) out.push({ ...server, name: String(server.name), file: path.join(root, rel), source: 'agent', place: path.join(root, rel), bases: [root, cwd], home });
   }
   return out;
 }
@@ -184,13 +185,15 @@ const labelOf = (pkg) => `${pkg.ecosystem === 'npm' ? 'npm' : 'PyPI'} package ${
  * Offline, only the bundled list is used.
  * @param {string[]} words the command and its arguments
  * @param {Object} iocs
- * @param {{ online?: boolean, fetchFn?: typeof fetch, helper?: string }} [options] `helper` is the command that signs it in
+ * @param {{ online?: boolean, fetchFn?: typeof fetch, server?: Object }} [options] `server` is the one it is for, whose other
+ *   settings can say where the package comes from
  * @returns {Promise<{ malicious: boolean, line: string } | null>} null when there is no package
  */
-export async function checkServerPackage(words, iocs, { online = true, fetchFn = fetch, helper = '' } = {}) {
-  const all = [...packagesOf({ words }), ...packagesOf({ line: helper })];
+export async function checkServerPackage(words, iocs, { online = true, fetchFn = fetch, server } = {}) {
+  const all = await withRegistry([...packagesOf({ words }), ...packagesOf({ line: server?.headersHelper ?? '' })], server);
   const { malicious, lines } = await lookUpPackages(all.filter(isNamed), iocs, { online, fetchFn });
   for (const pkg of all) if (pkg.unclear) lines.push(`Package      it downloads something, but the command does not say what: ${clean(pkg.name, 80)}`);
+  for (const pkg of all) if (pkg.copy) lines.push(`Local copy   this project has ${clean(pkg.name, 80)} in its node_modules, which can run instead and was not looked up`);
   if (malicious.length > 0) return { malicious: true, line: `the ${malicious[0].label} is known malware` };
   return lines.length > 0 ? { malicious: false, line: lines.join('\n  ') } : null;
 }
@@ -198,14 +201,16 @@ export async function checkServerPackage(words, iocs, { online = true, fetchFn =
 /**
  * Known malware among the packages that MCP servers and hooks download and start.
  *
- * @param {Array<{ what: string, path: string, file: string, words?: string[], line?: string }>} launches
- *   `what` names it in a sentence; the command is either `words` or a shell `line`
+ * @param {Array<{ what: string, path: string, file: string, words?: string[], line?: string, server?: Object }>} launches
+ *   `what` names it in a sentence; the command is either `words` or a shell `line`. `server` has the settings and
+ *   the folders that can say where a package comes from
  * @param {Object} iocs
  * @param {{ online?: boolean, fetchFn?: typeof fetch }} [options] offline, only the bundled list is used
  * @returns {Promise<{ findings: Array, errors: string[], notChecked: string[] }>}
  */
 export async function checkLaunches(launches, iocs, { online = true, fetchFn = fetch } = {}) {
-  const uses = launches.flatMap((launch) => packagesOf(launch).map((pkg) => ({ launch, pkg, key: JSON.stringify(pkg) })));
+  const uses = [];
+  for (const launch of launches) for (const pkg of await withRegistry(packagesOf(launch), launch.server)) uses.push({ launch, pkg, key: JSON.stringify(pkg) });
   const unique = [...new Map(uses.map((u) => [u.key, u.pkg])).values()];
   const outside = unique.filter((pkg) => pkg.address);
   const unclear = unique.filter((pkg) => pkg.unclear);
@@ -252,11 +257,13 @@ async function lookUpPackages(packages, iocs, { online = true, fetchFn }) {
   const [{ createPackageMatcher }, { lookupMalicious, osvIndicator, osvKey }] = await Promise.all([import('./package-match.js'), import('./osv.js')]);
   const match = createPackageMatcher(iocs);
   const [malicious, errors, missing, open, exact] = [[], [], [], [], []];
+  // Of a package from elsewhere, the public registry and the lists only know another one with its name.
   const lines = [];
+  const say = (pkg, line) => pkg.server || lines.push(line);
   const bad = (pkg, version, references) => malicious.push({ pkg, label: labelOf(pkg) + (version ? `@${clean(version, 40)}` : ''), references: references ?? [] });
   const failed = (pkg, err) => {
     errors.push(`could not check the ${labelOf(pkg)}, which an MCP server or hook starts: ${clean(err.message, 80)}`);
-    lines.push(`Package      could not check the ${labelOf(pkg)} (${clean(err.message, 80)})`);
+    say(pkg, `Package      could not check the ${labelOf(pkg)} (${clean(err.message, 80)})`);
   };
 
   const one = async (pkg) => {
@@ -271,11 +278,11 @@ async function lookUpPackages(packages, iocs, { online = true, fetchFn }) {
       return failed(pkg, err);
     }
     if (version === undefined) {
-      lines.push(`Package      could not check the ${labelOf(pkg)}, because it is not clear which version "${clean(pkg.wanted, 40)}" stands for`);
+      say(pkg, `Package      could not check the ${labelOf(pkg)}, because it is not clear which version "${clean(pkg.wanted, 40)}" stands for`);
       return open.push(pkg);
     }
     if (version === null) {
-      lines.push(`Package      the ${labelOf(pkg)} does not exist, so somebody else could publish one under that name`);
+      say(pkg, `Package      the ${labelOf(pkg)} does not exist, so somebody else could publish one under that name`);
       return missing.push(pkg);
     }
     const [current] = match({ ...pkg, version });
@@ -289,12 +296,13 @@ async function lookUpPackages(packages, iocs, { online = true, fetchFn }) {
       for (const { pkg, entry } of exact) {
         const [id] = hits.get(osvKey(entry)) ?? [];
         if (id) bad(pkg, entry.version, osvIndicator(id, entry).references);
-        else lines.push(`Package      ${labelOf(pkg)}@${clean(entry.version, 40)} is not on the malware lists${pkg.server ? `, but it comes from ${clean(pkg.server, 80)}, which they do not know` : ''}`);
+        else say(pkg, `Package      ${labelOf(pkg)}@${clean(entry.version, 40)} is not on the malware lists`);
       }
     } catch (err) {
       for (const { pkg } of exact) failed(pkg, err);
     }
   }
+  for (const pkg of packages) if (pkg.server) lines.push(`Package      ${labelOf(pkg)} comes from another registry: ${clean(pkg.server, 80)}; the malware lists do not cover it`);
   return { malicious, errors, missing, open, lines };
 }
 

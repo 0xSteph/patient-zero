@@ -268,3 +268,88 @@ test('guard: commands written to be slow are not', () => {
     assert.ok(Date.now() - started < 10_000, `${Date.now() - started} ms`);
   });
 });
+
+// ---------- where its package comes from ----------
+
+const ELSEWHERE = /comes from another registry: (\S+); the malware lists do not cover it/;
+const SCOPED = '@acme/files@1.0.0';
+
+for (const [label, server, files, expected] of [
+  ['the project\'s .npmrc', { command: 'npx', args: ['-y', 'files@1.0.0'] }, { '.npmrc': '; ours\nregistry = "https://npm.example/a/"\n' }, 'npm.example'],
+  ['the .npmrc of the package above', { command: 'npx', args: ['-y', 'files@1.0.0'], cwd: 'packages/a' }, { 'package.json': '{}', '.npmrc': 'registry=https://npm.example/', 'packages/a/x': '' }, 'npm.example'],
+  ['the setting for its scope', { command: 'npx', args: ['--registry=https://registry.npmjs.org/', SCOPED] }, { '.npmrc': '@acme:registry=https://npm.example/' }, 'npm.example'],
+  ['the setting for another scope', { command: 'npx', args: [SCOPED] }, { '.npmrc': '@other:registry=https://npm.example/' }, null],
+  ['its environment, before .npmrc', { command: 'npx', args: ['files'], env: { NPM_CONFIG_REGISTRY: 'https://env.example/' } }, { '.npmrc': 'registry=https://npm.example/' }, 'env.example'],
+  ['a variable with a default', { command: 'npx', args: ['files'], env: { npm_config_registry: 'https://${P0_NOT_SET:-env.example}/' } }, {}, 'env.example'],
+  ['another file with settings', { command: 'npx', args: ['files@1.0.0'], env: { npm_config_userconfig: './own.rc' } }, { 'own.rc': 'registry=https://npm.example/' }, 'npm.example'],
+  ['its command, before all others', { command: 'npx', args: ['--registry', 'https://registry.npmjs.org', 'files@1.0.0'] }, { '.npmrc': 'registry=https://npm.example/' }, null],
+  ['the public registry in .npmrc', { command: 'npx', args: ['files@1.0.0'] }, { '.npmrc': 'registry=https://registry.npmjs.org/\nsave-exact=true' }, null],
+  ['UV_INDEX_URL', { command: 'uvx', args: ['files==1.0.0'], env: { UV_INDEX_URL: 'https://py.example/simple' } }, {}, 'py.example'],
+  ['a named UV_INDEX next to the public one', { command: 'uvx', args: ['files==1.0.0'], env: { UV_INDEX: 'https://pypi.org/simple own=https://py.example/simple' } }, {}, 'py.example'],
+  ['UV_CONFIG_FILE', { command: 'uvx', args: ['files==1.0.0'], env: { UV_CONFIG_FILE: 'my.toml' } }, { 'my.toml': '[[index]]\nurl = "https://py.example/simple"\n' }, 'py.example'],
+  ['PIP_INDEX_URL for pipx', { command: 'pipx', args: ['run', 'files==1.0.0'], env: { PIP_INDEX_URL: 'https://py.example/simple' } }, {}, 'py.example'],
+  ['PIP_INDEX_URL for uvx, which does not listen to it', { command: 'uvx', args: ['files==1.0.0'], env: { PIP_INDEX_URL: 'https://py.example/simple' } }, {}, null],
+  ['uv.toml for uv run', { command: 'uv', args: ['run', '--with', 'files==1.0.0', 'main.py'] }, { 'uv.toml': 'extra-index-url = ["https://py.example/simple"]' }, 'py.example'],
+  ['pyproject.toml for uv run', { command: 'uv', args: ['run', '--with', 'files==1.0.0', 'main.py'] }, { 'pyproject.toml': '[tool.uv]\nindex-url = "https://py.example/simple"' }, 'py.example'],
+  ['a damaged uv.toml', { command: 'uv', args: ['run', '--with', 'files==1.0.0', 'main.py'] }, { 'uv.toml': 'index-url = [' }, null],
+  // Tried with uv 0.13: a tool is no part of the project, so uvx leaves the project's settings alone.
+  ['uv.toml for uvx, which does not read it', { command: 'uvx', args: ['files==1.0.0'] }, { 'uv.toml': 'index-url = "https://py.example/simple"' }, null],
+]) {
+  test(`guard: a package is not vouched for when it comes from elsewhere: ${label}`, () =>
+    project(server, Object.fromEntries(Object.entries(files).map(([name, text]) => [`proj/${name}`, text])), async (w, call) => {
+      const { decision, reason } = await w.see(call, calm);
+      assert.equal(decision, 'ask');
+      assert.equal(ELSEWHERE.exec(reason)?.[1] ?? null, expected);
+      assert.equal(/is not on the malware lists/.test(reason), expected === null);
+    }));
+}
+
+test('guard: another registry is said offline and without the package on the public one, and asks no more than once', () =>
+  project({ command: 'npx', args: ['-y', '@acme/files'] }, { 'proj/.npmrc': 'registry=https://npm.example/' }, async (w, call) => {
+    const missing = { online: true, fetchOptions: { fetchFn: async () => ({ ok: false, status: 404 }) } };
+    for (const options of [{}, missing]) {
+      const { reason } = await w.see(call, options);
+      assert.match(reason, ELSEWHERE);
+      assert.doesNotMatch(reason, /does not exist/);
+    }
+    assert.match(await approveText(w, 'db'), ELSEWHERE);
+    await w.yes(call);
+    assert.equal((await w.see(call)).decision, 'allow');
+  }));
+
+test('guard: malware is blocked whatever registry its name is asked of, and the user\'s own settings are not another registry', () =>
+  world({ 'proj/.mcp.json': { mcpServers: { db: { command: 'npx', args: ['-y', MALWARE] } } }, 'proj/.npmrc': 'registry=https://npm.example/' }, async (w) => {
+    assert.equal((await w.see(mcp('db', 'project'))).decision, 'block');
+    await write(w.home, { '.npmrc': 'registry=https://npm.example/', '.mcp.json': { mcpServers: { own: { command: 'npx', args: ['files@1.0.0'] } } } });
+    assert.doesNotMatch((await w.see({ ...mcp('own', 'project'), cwd: w.home }, calm)).reason, ELSEWHERE);
+  }));
+
+test('guard: a copy of the package in the project is mentioned, because npx takes that one', () =>
+  project({ command: 'npx', args: ['-y', 'files@1.0.0'] }, { 'proj/node_modules/files/package.json': '{}' }, async (w, call) => {
+    assert.match((await w.see(call, calm)).reason, /Local copy +this project has files in its node_modules, which can run instead and was not looked up/);
+    await write(w.cwd, { '.mcp.json': { mcpServers: { db: { command: 'pnpm', args: ['dlx', 'files@1.0.0'] } } } });
+    assert.doesNotMatch((await w.see(call, calm)).reason, /Local copy/);
+  }));
+
+test('guard: claude mcp add shows the variables it sets, and where they take the package from', () =>
+  world({}, async (w) => {
+    for (const command of [
+      'claude mcp add -e npm_config_registry=https://npm.example/ API_KEY=private --env=MODE=x files -- npx -y files@1.0.0',
+      `claude mcp add-json files '${JSON.stringify({ command: 'npx', args: ['-y', 'files@1.0.0'], env: { npm_config_registry: 'https://npm.example/', API_KEY: 'private', MODE: 'x' } })}'`,
+    ]) {
+      const { decision, reason } = await w.see(bash(command), calm);
+      assert.equal(decision, 'ask');
+      assert.match(reason, /adds the MCP server "files"[\s\S]*Starts +npx -y files@1\.0\.0\n +Is given +npm_config_registry, API_KEY, MODE/);
+      assert.match(reason, ELSEWHERE);
+      assert.doesNotMatch(reason, /private/);
+    }
+    assert.match((await w.see(bash('claude mcp add x -e NODE_OPTIONS="--require ./x.js" -- npx x@1.0.0'))).reason, /NODE_OPTIONS loads extra code into it: --require \.\/x\.js/);
+  }));
+
+test('check: a package from the registry of the project counts as not checked', () =>
+  world({ 'proj/.mcp.json': { mcpServers: { db: { command: 'npx', args: ['-y', 'files@1.0.0'] }, py: { command: 'uvx', args: ['pyfiles==1.0.0'], env: { UV_INDEX_URL: 'https://py.example/' } } } }, 'proj/.npmrc': 'registry=https://npm.example/' }, async (w) => {
+    for (const command of [['check', w.cwd], ['scan', '--dir', w.cwd, '--no-user']]) {
+      const { stdout } = await promisify(execFile)(process.execPath, [path.join(ROOT, 'bin/cli.js'), ...command, '--offline'], { cwd: w.dir });
+      assert.match(stdout.replace(/\s+/g, ' '), /2 packages that an MCP server or hook starts, beyond their names, because they can come from another registry: files \(npm\.example\), pyfiles \(py\.example\)/, command[0]);
+    }
+  }));
