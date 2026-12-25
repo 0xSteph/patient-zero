@@ -305,6 +305,8 @@ function finder(root, { listed = [], walked = new Set(), closed = new Set() }) {
 
 /** Looks like a file, for a name that led nowhere. Programs of the system are not worth a word. */
 const likeAFile = (word) => (word.includes('/') || CODE_NAME.test(word)) && !/["'`()=;,|&<>$*?{}%\s]|^-|:\/\/|^@/.test(word) && !/^(?:[A-Za-z]:)?\/(?:(?:usr\/)?(?:local\/)?s?bin|opt\/homebrew\/bin|dev|proc|Windows|Program)(?:\/|$)/i.test(word);
+/** A path in quotes can have spaces in it. */
+const FULL_PATH = /^(?:[A-Za-z]:)?\/[^"'`;|&<>$*?{}%]+$/;
 
 /**
  * The files behind everything that starts by itself, in the order they were found, and then the ones that
@@ -426,7 +428,7 @@ export async function startedFiles(root, parts, { shipped = false, texts = new M
       if (!runs.has(word) && DATA_NAME.test(word)) continue;
       const found = await openWord(word, at, { plugin, when, runs: runs.has(word), loose: runs.has(word) || word.includes('/') });
       if (found) met.add(word.replace(AT_HOME, '~/'));
-      else if (started.has(word) && likeAFile(word)) lost.add(word.replace(AT_HOME, '~/'));
+      else if ((started.has(word) && likeAFile(word)) || (quoted.includes(word) && FULL_PATH.test(word) && CODE_NAME.test(word))) lost.add(word.replace(AT_HOME, '~/'));
     }
     await runScripts(plain, at, plugin, when, depth);
   };

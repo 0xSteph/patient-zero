@@ -5,6 +5,7 @@ import path from 'node:path';
 
 import { approveExisting, lookUp } from '../src/approve-cli.js';
 import { sessionNotice } from '../src/guard.js';
+import { runInterceptor } from '../src/install-interceptor.js';
 
 import { bash, FETCH_AND_RUN, iocs, mcp, ROOT, skill, SKILL, world, write } from './fixtures/guard-world.js';
 
@@ -59,11 +60,14 @@ const refusal = ({ decision, reason }) => (decision === 'block' ? null : `${deci
 const exits = ({ code, out }) => (code === 1 ? null : `exit ${code}: ${out}`);
 const firstOf = (list) => list.find((v) => v !== null) ?? null;
 
+const installFrom = (w) => runInterceptor({ pkgs: ['github:o/r'], iocs, cwd: w.cwd, pm: 'npm', fetchSourceFn: async () => ({ dir: w.source, revision: null, cleanup: async () => {} }), resolveFn: async () => [], passThroughFn: async () => ({ code: 0 }) });
+
 /** Each returns null when it refuses, and otherwise what it said. */
 const ENTRANCES = {
   // The same marketplace looks the same to it, wherever it is.
   check: async (w) => (w.again ? null : exits(await cli(w, 'check', w.source))),
   scan: async (w) => exits(await cli(w, 'scan', '--dir', w.cwd)),
+  'patient-zero install': async (w) => ((await installFrom(w)).passedThrough ? 'npm was started' : null),
   'the guard at the install': async (w) => refusal(await w.see(bash(w.install))),
   'the guard at each use': (w) => atEachUse(w),
   approve: async (w) => ((await lookUp(w.called, iocs, w)).some((e) => e.blocked) ? null : 'it can be approved'),
@@ -134,6 +138,7 @@ async function refusedNowhere(w) {
     const { code, out } = await cli(w, ...args);
     assert.equal(code, 0, out);
   }
+  assert.equal((await installFrom(w)).passedThrough, true);
   for (const event of [bash(w.install), ...w.uses]) {
     const { decision, reason } = await w.see(event);
     assert.equal(decision, 'ask', reason);

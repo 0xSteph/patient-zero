@@ -3,13 +3,13 @@ import { homedir } from 'node:os';
 import path from 'node:path';
 import { emptyCapabilities } from '../capabilities.js';
 import { addServers, collect, markdownBelow } from '../components.js';
-import { followImports, startedFiles } from '../follow.js';
+import { followImports, IN_PACKAGES, startedFiles } from '../follow.js';
 import { parseJsonc } from '../jsonc.js';
 import { KEY_FILES } from '../patterns.js';
 import { loadedPlugin } from '../judge.js';
-import { within } from '../paths.js';
+import { locate, within } from '../paths.js';
 import { installedPlugins } from '../plugin-finder.js';
-import { checkTree, flagInto, judgeCommands, judgeStarted, scanText } from '../repo-check.js';
+import { checkTree, flagInto, judgeCommands, judgeStarted, lostWhy, scanText } from '../repo-check.js';
 import { realPath, skillDirs } from '../skill-finder.js';
 import { scanFiles } from './skills.js';
 
@@ -45,7 +45,7 @@ const OWN_KEYS = 'A script that your own settings start opens saved logins or pr
  * @param {Object} iocs
  * @param {{ home?: string }} [options]
  * @returns {Promise<{ findings: Array, errors: string[], scanned: { installed_plugins: number, own_hooks: number },
- *   parts: number, mods: Array<{ name: string, path: string }>, unread: Array, trees: Array }>}
+ *   parts: number, mods: Array<{ name: string, path: string }>, unread: Array, notChecked: string[], trees: Array }>}
  *   `trees` holds what each plugin and skill, and the user's own settings, start
  */
 export async function scan(iocs, { home = homedir() } = {}) {
@@ -69,7 +69,7 @@ export async function scan(iocs, { home = homedir() } = {}) {
   const unread = [...imported, ...own.unread];
   let parts = present.length + own.parts;
   const mods = [];
-  const trees = [own];
+  const trees = [own, ...own.elsewhere];
   const plugins = await installedPlugins(root, { sessionId: '*', env: process.env });
   for (const plugin of plugins) {
     const result = await loadedPlugin(iocs, plugin, root);
@@ -84,7 +84,7 @@ export async function scan(iocs, { home = homedir() } = {}) {
     results.push(result);
     trees.push(result);
   }
-  return { findings: results.flatMap((r) => r.findings), errors: results.flatMap((r) => r.errors), scanned: { installed_plugins: plugins.length, own_hooks: own.hooks }, parts, mods, unread, trees };
+  return { findings: results.flatMap((r) => r.findings), errors: results.flatMap((r) => r.errors), scanned: { installed_plugins: plugins.length, own_hooks: own.hooks }, parts, mods, unread, notChecked: own.notChecked, trees };
 }
 
 /** Skills of the user's own with hooks or servers. Those of a plugin were looked at with it. */
@@ -110,20 +110,30 @@ async function ownCommands(iocs, root, settings) {
   const hooks = found.autoruns.filter((a) => settings.includes(a.rel)).length;
   if (servers && typeof servers === 'object') await addServers(servers, '.claude.json', found);
 
-  const started = await startedFiles(root, found, { stopAt: GUARD, personal: true });
-  const texts = new Map();
-  const scripts = await judgeStarted(iocs, root, started, { visit: ({ rel, text }) => void texts.set(rel, text ?? '') });
+  const { started, ...scripts } = await ownScripts(iocs, root, found, GUARD);
+  const elsewhere = [];
+  const notChecked = [];
+  for (const name of started.lost) {
+    // It is the user's own command, so the file it names may be anywhere. What it loads is only followed next to it.
+    const real = path.isAbsolute(name) ? await locate(root, name) : null;
+    if (real && (await stat(real).then((s) => s.isFile(), () => false))) {
+      const known = GUARD.test(real.replaceAll('\\', '/')) || IN_PACKAGES.test(real.replaceAll('\\', '/'));
+      elsewhere.push(await ownScripts(iocs, path.dirname(real), { autoruns: [], mcp: [], programs: [path.basename(real)] }, known ? /./ : undefined));
+    } else notChecked.push(`${name}, which your own settings start: ${real === null && path.isAbsolute(name) ? 'on another machine' : /^(?:~|[A-Za-z]:)?\//.test(name) ? 'not found' : lostWhy(true)}`);
+  }
   const prose = await scanFiles(iocs, root, markdown.files, { rules: NEVER_HONEST });
   const findings = [
-    ...scripts.findings.map((f) => asOwn(f, texts.get(f.artifact.file) ?? '')).filter(Boolean),
+    ...[scripts, ...elsewhere].flatMap((s) => s.findings),
     ...prose.findings,
     ...found.inline.flatMap(({ rel, text }) => scanText(iocs, { root, rel, text, rules: NEVER_HONEST })),
   ];
   judgeCommands({ autoruns: [...found.autoruns, ...started.derived], mcp: found.mcp, preapproved: [] }, emptyCapabilities(), flagInto(findings, iocs, root));
   return {
     findings,
-    errors: [...found.errors, ...markdown.errors, ...scripts.errors, ...prose.errors],
+    errors: [...found.errors, ...markdown.errors, ...[scripts, ...elsewhere].flatMap((s) => s.errors), ...prose.errors],
     unread: [...markdown.unread, ...started.unread],
+    notChecked,
+    elsewhere,
     hooks,
     root,
     // The scanner for MCP servers has those in the user's settings.
@@ -132,6 +142,14 @@ async function ownCommands(iocs, root, settings) {
     derived: started.derived,
     parts: markdown.files.length + found.autoruns.length + found.mcp.length,
   };
+}
+
+/** Judges what the user's own commands start in `root`, and what that loads. */
+async function ownScripts(iocs, root, parts, stopAt) {
+  const started = await startedFiles(root, parts, { stopAt, personal: true });
+  const texts = new Map();
+  const { findings, errors } = await judgeStarted(iocs, root, started, { visit: ({ rel, text }) => void texts.set(rel, text ?? '') });
+  return { root, started, errors, findings: findings.map((f) => asOwn(f, texts.get(f.artifact.file) ?? '')).filter(Boolean), derived: started.derived.map((d) => ({ ...d, when: d.when ?? 'when a script of your own runs' })) };
 }
 
 /** A finding in a script of the user's own, or null when it says nothing there. */

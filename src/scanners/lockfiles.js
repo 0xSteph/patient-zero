@@ -12,7 +12,8 @@ const MAX_HOSTS = 5;
  * against the bundled IoC database and, unless `osv` is false, against OSV.dev.
  *
  * @param {Object} iocs — the full iocs.json document
- * @param {{ root?: string, depth?: number, ecosystem?: 'npm'|'pypi', osv?: boolean, fetchFn?: typeof fetch }} [options]
+ * @param {{ root?: string, depth?: number, ecosystem?: 'npm'|'pypi', osv?: boolean, fetchFn?: typeof fetch, aside?: RegExp }} [options]
+ *   `aside` matches lockfiles that are examples for a test. What is in them is mentioned and no more.
  * @returns {Promise<{ findings: Array, scanned: Object, errors: string[], notChecked: string[] }>}
  *   `notChecked` says in words what no list could be asked about. Those packages are not counted in `scanned`.
  */
@@ -34,7 +35,7 @@ export async function scan(iocs, options = {}) {
     try {
       entries = await LOCKFILE_PARSERS[path.basename(lockfile)](lockfile, { root, note: (kind, what) => (kind === 'unpinned' ? loose.push(what) : unread.push(`${what} (named in ${rel})`)) });
     } catch (err) {
-      errors.push(`failed to parse ${lockfile}: ${err.message}`);
+      if (!options.aside?.test(rel)) errors.push(`failed to parse ${lockfile}: ${err.message}`);
       continue;
     }
     for (const entry of entries) {
@@ -59,12 +60,14 @@ export async function scan(iocs, options = {}) {
   }
 
   return {
-    findings,
+    findings: findings.map((f) => (options.aside?.test(f.artifact.lockfile) ? { ...f, indicator: { ...f.indicator, severity: 'low', remediation: JUST_A_TEST } } : f)),
     scanned: { lockfiles_found: lockfiles.length, packages_checked: packages.length, packages_checked_osv: osvChecked },
     errors,
     notChecked: [...describeSources([...outside, ...packages]), ...(options.ecosystem === 'npm' ? [] : describePython(unpinned, unread))],
   };
 }
+
+const JUST_A_TEST = { what_to_do: ['This lockfile is in a folder for tests, so installing the project does not use it. Do not install anything in that folder'], commands: [] };
 
 /** What the Python files say to install without saying which version, and what they refer to that was not read. */
 function describePython(unpinned, unread) {

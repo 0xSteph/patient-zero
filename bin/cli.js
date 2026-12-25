@@ -338,6 +338,9 @@ function withFamilyRemediation(finding, iocs) {
 
 // ---------- check ----------
 
+/** Lockfiles in here are examples for a test. The install of the project does not read them. */
+const TEST_FOLDERS = /(?:^|[\\/])(?:tests?|specs?|__tests__|testdata|(?:__)?fixtures?(?:__)?)[\\/]/i;
+
 async function runCheck(source, opts) {
   let fetched;
   let code = EXIT_ERROR;
@@ -349,14 +352,17 @@ async function runCheck(source, opts) {
       opts.offline || parsed.type === 'local' ? null : sourceAge(parsed),
       fetchSource(source).then((f) => (fetched = f)),
     ]);
-    const result = await judgeFolder(iocs, fetched.dir, { strict: true, installScripts: true, online: !opts.offline });
-    if (result.scanned.skills_found + result.scanned.agent_parts_found === 0) throw new Error(`found nothing in ${source} that an AI agent would read or run`);
-    result.errors.push(...result.doubts);
+    const [result, locks] = await Promise.all([
+      judgeFolder(iocs, fetched.dir, { strict: true, installScripts: true, online: !opts.offline }),
+      scanLockfiles(iocs, { root: fetched.dir, depth: 12, osv: !opts.offline, aside: TEST_FOLDERS }),
+    ]);
+    if (result.scanned.skills_found + result.scanned.agent_parts_found + locks.scanned.lockfiles_found === 0) throw new Error(`found nothing in ${source} that an AI agent would read or run, and no lockfile`);
+    result.errors.push(...result.doubts, ...locks.errors.map((e) => e.replaceAll(path.resolve(fetched.dir) + path.sep, '')));
     const ai = await secondOpinion(result.texts, opts);
     // Report paths inside the source, not the temporary download folder.
     const inside = ({ path: full, config, ...artifact }) => ({ ...artifact, ...(config ? { config: path.relative(result.root, config) } : { path: path.relative(result.root, full) || artifact.file }) });
-    const findings = [...result.findings.map((f) => ({ ...f, artifact: inside(f.artifact) })), ...(ai?.findings ?? [])];
-    const report = { iocs, findings, scanned: result.scanned, errors: result.errors, notChecked: result.notChecked, capabilities: result.capabilities, sourceAge: age, ai, skipped: [], durationMs: Date.now() - start, iocSource, iocAgeMs };
+    const findings = [...result.findings.map((f) => ({ ...f, artifact: inside(f.artifact) })), ...locks.findings.map((f) => withFamilyRemediation(f, iocs)), ...(ai?.findings ?? [])];
+    const report = { iocs, findings, scanned: { ...result.scanned, ...locks.scanned }, errors: result.errors, notChecked: [...result.notChecked, ...locks.notChecked], capabilities: result.capabilities, sourceAge: age, ai, skipped: [], durationMs: Date.now() - start, iocSource, iocAgeMs };
     if (opts.json) {
       process.stdout.write(renderJson(report) + '\n');
     } else {

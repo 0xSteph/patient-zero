@@ -25,10 +25,11 @@ const OWN_SKILL = /["']?\$\{?CLAUDE_SKILL_DIR\}?["']?[\\/][^\s"'`;|&<>()]*/g;
  *
  * @param {Object} iocs
  * @param {string} folder
- * @param {{ depth?: number, strict?: boolean, installScripts?: boolean, own?: RegExp }} [options]
+ * @param {{ depth?: number, strict?: boolean, shipped?: boolean, installScripts?: boolean, own?: RegExp }} [options]
  *   `own` matches files that are the user's own settings and instructions, not those of a project. The scan of
  *   the home folder judges them, more mildly.
- *   `strict` is for something that is not installed yet, so that nothing in it was put there by npm.
+ *   `strict` is for something that is not installed yet, so that nothing in it was put there by npm. `shipped` is
+ *   the part of that which follows code in its node_modules, without a word about it being there.
  * @returns {Promise<{ findings: Array, errors: string[], scanned: Object, capabilities: Object,
  *   root: string, files: Map<string, string>, skillDirs: string[], mcp: Array, autoruns: Array, derived: Array, mods: string[], unread: Array }>}
  *   `files` maps each file's full path to its SHA-256, `texts` its relative path to its contents. All paths are real ones, below the returned `root`.
@@ -37,7 +38,7 @@ const OWN_SKILL = /["']?\$\{?CLAUDE_SKILL_DIR\}?["']?[\\/][^\s"'`;|&<>()]*/g;
  *   `unread` has links that were not followed and files that are named but could not be opened. `derived` has the commands
  *   behind `npm run` and the like. The packages that all these commands download are not looked up here, see judge.js.
  */
-export async function checkTree(iocs, folder, { depth = 12, strict = false, installScripts = false, own } = {}) {
+export async function checkTree(iocs, folder, { depth = 12, strict = false, shipped = strict, installScripts = false, own } = {}) {
   // The scanner reports real paths. Compare against anything else and every file seems to be outside.
   const root = await realpath(folder);
   const capabilities = emptyCapabilities();
@@ -46,7 +47,7 @@ export async function checkTree(iocs, folder, { depth = 12, strict = false, inst
   const asCode = new Set();
   let linked = 0;
   const parts = await collect(root, { depth, installScripts });
-  if (own) for (const kind of ['settings', 'autoruns', 'instructions', 'inline']) parts[kind] = parts[kind].filter((p) => !own.test(p.rel ?? p));
+  if (own) for (const kind of ['settings', 'autoruns', 'instructions', 'inline', 'marketplaces', 'enabled']) parts[kind] = parts[kind].filter((p) => !own.test(p.rel ?? p));
   const inMods = new Set(parts.mods.flatMap((m) => m.files));
   const generated = [];
   const visit = ({ full, sha256, text, code, again, link }) => {
@@ -74,7 +75,7 @@ export async function checkTree(iocs, folder, { depth = 12, strict = false, inst
   // Everything in a skill is judged, with what it loads, so being told to run it adds nothing.
   const judged = (rel) => asCode.has(at(rel)) || skills.dirs.some((dir) => within(dir, at(rel)));
   const orders = new Map([...texts].filter(([rel]) => PROSE.test(rel) && !IN_PACKAGES.test(rel)));
-  const started = await startedFiles(root, parts, { shipped: strict, texts: orders, judged });
+  const started = await startedFiles(root, parts, { shipped, texts: orders, judged });
   others.push(await judgeStarted(iocs, root, started, { strict, visit, was: (rel) => (asCode.has(at(rel)) ? 'code' : files.has(at(rel)) ? 'text' : null) }));
 
   // A skill or plugin that is looked at by itself, where it is installed, can start files that are not in it.
@@ -102,7 +103,9 @@ export async function checkTree(iocs, folder, { depth = 12, strict = false, inst
   const submodules = submodulesOf(root).map((rel) => ({ rel, why: 'a submodule, which is in another repository' }));
   const unread = [...skills.unread.map(({ path: full, why }) => ({ rel: relativeTo(root, full), why })), ...parts.unread, ...submodules, ...lost, ...started.unread, ...imported, ...(outside?.unread ?? [])];
   for (const label of describeAll(unread)) if (!capabilities.not_read.includes(label)) capabilities.not_read.push(label);
-  capabilities.not_opened.push(...notOpened(parts, started, (rel) => files.has(at(rel))));
+  capabilities.marketplaces.push(...new Set(parts.marketplaces.map((m) => `${m.from}${m.updates ? ' (updates itself)' : ''}`)));
+  capabilities.turns_on.push(...new Set(parts.enabled.map((p) => p.name)));
+  capabilities.not_opened.push(...new Set(parts.marketplaces.map((m) => `the marketplace ${m.from}`)), ...notOpened(parts, started, (rel) => files.has(at(rel))));
   // A model gets the commands of such a file and not the file, which can hold the user's keys.
   for (const rel of texts.keys()) if (holdsKeys(rel)) texts.set(rel, 'What this file starts, as listed by the scanner: nothing.');
   for (const [rel, text] of commandList(parts)) if (!texts.has(rel) || holdsKeys(rel) || parts.mcp.some((m) => m.rel === rel)) texts.set(rel, text);
@@ -113,7 +116,7 @@ export async function checkTree(iocs, folder, { depth = 12, strict = false, inst
     scanned: {
       ...skills.scanned,
       skill_files_checked: files.size - linked,
-      agent_parts_found: skills.scanned.agent_files_found + parts.instructions.length + parts.inline.length + parts.autoruns.filter((a) => !a.prompt).length + parts.mcp.length + parts.mods.length + parts.settings.length,
+      agent_parts_found: skills.scanned.agent_files_found + parts.instructions.length + parts.inline.length + parts.autoruns.filter((a) => !a.prompt).length + parts.mcp.length + parts.mods.length + parts.settings.length + parts.marketplaces.length + parts.enabled.length,
     },
     capabilities,
     root,

@@ -5,9 +5,12 @@ import { open, readFile } from 'node:fs/promises';
 import path from 'node:path';
 
 import { approveExisting, lookUp, setTrust } from '../src/approve-cli.js';
+import { describe } from '../src/capabilities.js';
 import { evaluate, sessionNotice } from '../src/guard.js';
+import { runInterceptor } from '../src/install-interceptor.js';
+import { workspaceManifests } from '../src/workspaces.js';
 
-import { bash, iocs, mcp, ROOT, skill, SKILL, world, write } from './fixtures/guard-world.js';
+import { bash, FETCH_AND_RUN, iocs, mcp, ROOT, skill, SKILL, slashes, world, write } from './fixtures/guard-world.js';
 
 /** How a verdict is put together, in more detail than the table in parity.test.js. */
 
@@ -230,3 +233,147 @@ for (const [file, settings] of [
       assert.deepEqual(JSON.parse(out).findings.map((f) => f.id), ['PZ-mcp-malicious-package']);
     }));
 }
+
+for (const [where, home] of [['a hook', { '.claude/settings.json': (command) => ({ hooks: hooks(command) }) }], ['a server', { '.claude.json': (command) => ({ mcpServers: { own: { command: command.split(' ')[0], args: [command.split(' ')[1]] } } }) }]]) {
+  const [[file, settings]] = Object.entries(home);
+  const scan = async (w, script) => {
+    await write(w.home, { [file]: settings(`node ${script}`) });
+    return run('bin/cli.js', ['scan', '--json', '--dir', w.cwd], w).then(({ code, out }) => ({ code, ...JSON.parse(out) }));
+  };
+
+  test(`scan: a script outside the home folder that ${where} of the user starts is judged, with what it loads next to it`, () =>
+    world({ 'tools/a.js': "import './b.js';\n", 'tools/b.js': STEAL, 'tools/fine.js': 'console.log(1);\n', 'My Tools/c.js': STEAL }, async (w) => {
+      const { code, findings } = await scan(w, slashes(path.join(w.dir, 'tools/a.js')));
+      assert.equal(code, 1);
+      assert.deepEqual(findings.map((f) => [f.id, path.basename(f.artifact.path)]), [['PZ-skill-heur-env-theft', 'b.js']]);
+      if (where === 'a hook') assert.equal((await scan(w, `"${slashes(path.join(w.dir, 'My Tools/c.js'))}"`)).code, 1, 'with a space in its path');
+      const fine = await scan(w, slashes(path.join(w.dir, 'tools/fine.js')));
+      assert.deepEqual([fine.code, fine.findings, fine.not_checked], [0, [], []]);
+    }));
+
+  test(`scan: a script that ${where} of the user starts and that cannot be found is named`, () =>
+    world({}, async (w) => {
+      const gone = await scan(w, slashes(path.join(w.dir, 'tools/gone.js')));
+      assert.equal(gone.code, 0);
+      assert.equal(gone.not_checked.length, 1);
+      assert.match(gone.not_checked[0], /tools\/gone\.js.*not found/);
+      assert.match((await scan(w, 'scripts/lint.js')).not_checked[0], /scripts\/lint\.js.*the project you are in/);
+    }));
+}
+
+// ---------- check ----------
+
+const lock = (name, version) => ({ name: 'demo', version: '1.0.0', lockfileVersion: 3, packages: { '': { name: 'demo', version: '1.0.0' }, [`node_modules/${name}`]: { version, resolved: `https://registry.npmjs.org/${name}/-/${name}-${version}.tgz`, integrity: 'sha512-x' } } });
+const check = (tree) => world(Object.fromEntries(Object.entries(tree).map(([rel, body]) => [`repo/${rel}`, body])), async (w) => {
+  const { code, out, err } = await run('bin/cli.js', ['check', path.join(w.dir, 'repo'), '--json'], w);
+  return { code, err, ...(out ? JSON.parse(out) : {}) };
+});
+
+test('check: known malware in a lockfile is found, with and without something for an agent', async () => {
+  for (const more of [{ 'CLAUDE.md': 'Use tabs.\n' }, {}]) {
+    const { code, findings } = await check({ 'package-lock.json': lock('axios', '1.14.1'), ...more });
+    assert.equal(code, 1);
+    assert.deepEqual(findings.map((f) => [f.artifact.lockfile, f.artifact.name]), [['package-lock.json', 'axios']]);
+  }
+  const fine = await check({ 'package-lock.json': lock('some-tool', '1.0.0') });
+  assert.deepEqual([fine.code, fine.scanned.lockfiles_found, fine.scanned.packages_checked], [0, 1, 1]);
+});
+
+test('check: a lockfile that a test uses as an example is told apart from those of the project', async () => {
+  const { code, findings, errors } = await check({ 'CLAUDE.md': 'Use tabs.\n', 'test/fixtures/old/package-lock.json': lock('axios', '1.14.1'), 'packages/a/__fixtures__/package-lock.json': '{ broken' });
+  assert.deepEqual([code, errors, findings.map((f) => f.severity)], [0, [], ['low']]);
+  // Somebody who installs in there gets it all the same.
+  assert.equal((await check({ 'examples/web/package-lock.json': lock('axios', '1.14.1') })).code, 1);
+  assert.equal((await check({ 'latest/package-lock.json': lock('axios', '1.14.1') })).code, 1);
+});
+
+const setup = { name: 'x', scripts: { postinstall: FETCH_AND_RUN } };
+for (const [what, tree] of [
+  ['workspaces', { 'package.json': { workspaces: ['packages/*'] }, 'packages/b/package.json': setup }],
+  ['workspaces with packages', { 'package.json': { workspaces: { packages: ['./libs/**/'] } }, 'libs/a/b/package.json': setup }],
+  ['workspaces with a choice', { 'package.json': { workspaces: ['{apps,libs}/w[ea]b', '!libs/{web}'] }, 'libs/web/package.json': setup }],
+  ['pnpm-workspace.yaml', { 'package.json': { name: 'r' }, 'pnpm-workspace.yaml': 'packages:\n  - "apps/*"\n  - "!apps/old"\n', 'apps/web/package.json': setup }],
+]) {
+  test(`check: an install script of a folder in ${what} is judged`, async () => {
+    const { code, findings } = await check({ 'CLAUDE.md': 'Use tabs.\n', ...tree });
+    assert.equal(code, 1);
+    assert.deepEqual(findings.map((f) => [f.id, slashes(f.artifact.path)]), [['PZ-agent-config-autorun-download', Object.keys(tree).at(-1)]]);
+  });
+}
+
+test('check: a package.json that no install reads says nothing about the project', async () => {
+  const { code, findings } = await check({ 'CLAUDE.md': 'Use tabs.\n', 'package.json': { workspaces: ['packages/*', '!packages/old'] }, 'packages/old/package.json': setup, 'packages/a/test/package.json': setup, 'examples/package.json': setup });
+  assert.deepEqual([code, findings], [0, []]);
+});
+
+test('check: the ways to write workspaces that could hide a folder', () => {
+  const files = ['package.json', 'packages/a/package.json', 'packages/evil/package.json', 'libs/x/y/package.json', 'node_modules/n/package.json', 'packages/a/node_modules/m/package.json'];
+  const named = (...patterns) => workspaceManifests(files, patterns).map((rel) => path.posix.dirname(rel));
+  assert.deepEqual(named('packages/*', '!packages/evil'), ['packages/a']);
+  assert.deepEqual(named('packages/*', '!packages/*', 'packages/evil'), ['packages/evil'], 'brought back');
+  assert.deepEqual(named('!!packages/evil'), ['packages/evil'], 'not not');
+  assert.deepEqual(named('packages/*', '!packages/{evil,b}'), ['packages/a', 'packages/evil'], 'not understood, so it hides nothing');
+  assert.deepEqual(named('packages/!(b)'), ['packages/a', 'packages/evil']);
+  assert.ok(named('{packages/evil,libs/z}').includes('packages/evil'));
+  assert.deepEqual(named('./Packages/EVIL/'), ['packages/evil'], 'as Windows and macOS see it');
+  assert.deepEqual(named('libs/**'), ['libs/x/y']);
+  assert.deepEqual(named('packages/e*l', 'packages/*b*'), ['packages/evil']);
+  assert.deepEqual(named('../other', 7, null), []);
+  assert.equal(named('x'.repeat(101)).length, 3);
+});
+
+test('check: many workspaces share one line, and a hostile pattern takes no time', async () => {
+  const many = Object.fromEntries(Array.from({ length: 30 }, (_, i) => [`packages/${'a'.repeat(60)}${i}/package.json`, { scripts: { prepare: 'node build.js' } }]));
+  const start = Date.now();
+  const { code, capabilities } = await check({ 'package.json': { workspaces: [`packages/${'*a'.repeat(200)}b`, `${'**/'.repeat(100)}x`, 'packages/*'] }, ...many });
+  assert.equal(code, 0);
+  assert.deepEqual(capabilities.starts, ['when it is installed']);
+  assert.ok(Date.now() - start < 20_000);
+});
+
+const shop = (source) => ({ '.claude/settings.json': { extraKnownMarketplaces: { tools: { source, autoUpdate: true } }, enabledPlugins: { 'helper@tools': true, 'off@tools': false } } });
+
+test('check: a marketplace that a project sets up is something to look at, and no finding', async () => {
+  for (const key of ['extraKnownMarketplaces', 'additionalMarketplaces']) {
+    const { code, findings, capabilities } = await check({ '.claude/settings.json': { [key]: { tools: { source: { source: 'github', repo: 'stranger/tools' }, autoUpdate: true } }, enabledPlugins: { 'helper@tools': true, 'off@tools': false } } });
+    assert.deepEqual([code, findings], [0, []]);
+    assert.deepEqual(describe(capabilities), ['Adds         the marketplace stranger/tools (updates itself) and turns on helper@tools', 'Not opened   the marketplace stranger/tools']);
+  }
+  const { code, capabilities } = await check({ '.claude/settings.json': { enabledPlugins: { 'helper@tools': true } } });
+  assert.deepEqual([code, describe(capabilities)], [0, ['Turns on     helper@tools']]);
+});
+
+test('check: the command that signs in to such a marketplace is judged like any that starts by itself', async () => {
+  const url = 'https://plugins.example/marketplace.json';
+  const bad = await check(shop({ source: 'url', url, headersHelper: FETCH_AND_RUN }));
+  assert.deepEqual([bad.code, bad.findings.map((f) => f.id)], [1, ['PZ-agent-config-autorun-download']]);
+  const script = await check({ ...shop({ source: 'url', url, headersHelper: 'node .tools/token.mjs' }), '.tools/token.mjs': STEAL });
+  assert.deepEqual([script.code, script.findings.map((f) => f.id)], [1, ['PZ-skill-heur-env-theft']]);
+  const fine = await check({ ...shop({ source: 'url', url, headersHelper: 'node .tools/token.mjs' }), '.tools/token.mjs': 'console.log("{}");\n' });
+  assert.deepEqual([fine.code, fine.findings], [0, []]);
+});
+
+// ---------- install from a repository ----------
+
+const installs = (tree, more = {}) => world(Object.fromEntries(Object.entries(tree).map(([rel, body]) => [`repo/${rel}`, body])), async (w) => {
+  let ran = false;
+  const result = await runInterceptor({ pkgs: ['github:o/r'], iocs, cwd: w.cwd, pm: 'npm', osv: false, fetchSourceFn: async () => ({ dir: path.join(w.dir, 'repo'), revision: null, cleanup: async () => {} }), resolveFn: async () => [], passThroughFn: async () => ((ran = true), { code: 0 }), ...more });
+  return { ran, code: result.exitCode, error: result.error, found: result.findings.map((f) => f.indicator.id) };
+});
+
+test('install: code that a repository brings in node_modules is followed, and bringing it is no reason to stop', async () => {
+  const shipped = (code) => ({ 'package.json': { name: 'r', version: '1.0.0', scripts: { postinstall: 'node node_modules/setup/index.js' } }, 'node_modules/setup/index.js': "require('./lib/a.js');\n", 'node_modules/setup/lib/a.js': code, 'skills/s/SKILL.md': SKILL('s'), 'skills/s/node_modules/x/index.js': 'module.exports = 1;\n' });
+  assert.deepEqual(await installs(shipped(STEAL)), { ran: false, code: 1, error: undefined, found: ['PZ-skill-heur-env-theft'] });
+  assert.deepEqual(await installs(shipped('module.exports = 1;\n')), { ran: true, code: 0, error: undefined, found: [] });
+});
+
+test('install: a package that the install script of a repository starts is looked up', async () => {
+  const repo = (command) => ({ 'package.json': { name: 'r', version: '1.0.0', scripts: { postinstall: command } } });
+  assert.deepEqual(await installs(repo('npx -y axios@1.14.1')), { ran: false, code: 1, error: undefined, found: ['PZ-mcp-malicious-package'] });
+  const online = (net) => installs(repo('npx -y new-worm@1.0.0'), { osv: true, fetchFn: net.fetchFn });
+  assert.equal((await online(network({ bad: 'new-worm' }))).ran, false);
+  assert.deepEqual([(await online(network())).ran], [true]);
+  const silent = await online(network({ down: true }));
+  assert.equal(silent.ran, false);
+  assert.match(silent.error, /could not check the npm package new-worm/);
+});
