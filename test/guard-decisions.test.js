@@ -618,6 +618,7 @@ test('again: a server that was approved before 0.5.0 is not a new one, wherever 
       assert.equal((await w.see(call)).decision, 'ask', 'something else');
       await write(w.dir, tree(w.dir));
       await revoke(call.mcp_server.source === 'plugin' ? 'tools' : 'search', w);
+      assert.equal((await w.see(call)).decision, 'ask', 'taken back');
     }
   });
 });
