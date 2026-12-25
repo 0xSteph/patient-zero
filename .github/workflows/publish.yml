@@ -32,14 +32,13 @@ jobs:
         if: github.ref_type == 'tag'
         run: test "v$(node -p "require('./package.json').version")" = "$GITHUB_REF_NAME"
 
+      # This job may publish, so nothing runs in it that the lockfile does not name. try-package.mjs installs
+      # the newest dependencies, as people get them. That is why it has a job of its own.
       - run: npm ci
-      - run: npm test
       # Bundle a fresh IoC snapshot so --offline works at npm-install time
       - name: Refresh bundled IoCs
         run: node aggregator/build.js
-
-      - name: Try the package once more, with the fresh IoCs in it
-        run: node scripts/try-package.mjs
+      - run: npm test
 
       # npm trusts this file in this repository (package settings > Trusted publisher) and adds provenance by itself
       - name: Publish

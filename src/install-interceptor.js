@@ -108,6 +108,8 @@ export async function runInterceptor(args) {
   // Before resolving: working out the tree already makes npm download the repository.
   const { git, other } = outsideRegistry(args.pkgs);
   const stop = (error, resolvedCount = 0) => ({ pm, resolvedCount, findings: [], notChecked: [], passedThrough: false, exitCode: 2, error });
+  // cmd.exe, which has to start npm there, would go to C:\Windows instead and npm would install into that.
+  if (process.platform === 'win32' && cwd.startsWith('\\\\')) return stop('Windows cannot start npm in a network folder. Give the folder a drive letter (net use) and try again. Nothing was installed.');
   if (other.length > 0) return stop(`${other[0]} is not from the npm registry or a GitHub repository, so it cannot be checked. Nothing was installed.`);
   let repositories = { findings: [], checked: [], notChecked: [] };
   try {

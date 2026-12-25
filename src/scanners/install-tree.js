@@ -220,5 +220,6 @@ export function packageManagerCommand(pm, args, plat = process.platform) {
   const bad = args.find((a) => /["%\r\n]/.test(a));
   if (bad !== undefined) throw new Error(`unsupported character in argument: ${bad}`);
   // As one line, because Node warns the person about a list of arguments together with a shell.
-  return { file: [pm, ...args.map((a) => `"${a}"`)].join(' '), args: [], options: { shell: true } };
+  // Backslashes at the end are doubled, or the last one would take the closing quote with it.
+  return { file: [pm, ...args.map((a) => `"${a.replace(/\\+$/, '$&$&')}"`)].join(' '), args: [], options: { shell: true } };
 }
