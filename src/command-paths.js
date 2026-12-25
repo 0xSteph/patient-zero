@@ -156,7 +156,7 @@ export async function reaches(command, { cwd, home }, files, { spelled = true, i
 }
 
 /** Windows also gives a file a short name: `HOOKS~1.JSO` for hooks.json. */
-function isShortFor(part, name) {
+export function isShortFor(part, name) {
   const [, start, end = ''] = (process.platform === 'win32' && /^([^.~]{1,6})~\d{1,4}(?:\.([^.]{0,3}))?$/.exec(part)) || [];
   return start !== undefined && name.replace(/^\.+/, '').startsWith(start) && path.extname(name).slice(1).startsWith(end);
 }
