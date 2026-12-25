@@ -73,7 +73,7 @@ The places come from the [Claude Code documentation](https://code.claude.com/doc
 |---|---|
 | **Instructions** | Skills, commands, agents, `.claude/rules`, output styles, `CLAUDE.md`, `AGENTS.md`, and files they pull in with `@path` |
 | **Settings** | Hooks, sign-in helpers, the status line, file suggestions, MCP and language servers, monitors, and VS Code tasks with the commands for each system. Hooks can also hold a prompt for a model or call a tool of an MCP server. The prompt is judged as an instruction, and both are listed. So are marketplaces that a project adds and plugins it turns on. That is no finding, because teams do it too |
-| **Install scripts** | With `check` and `install`: those of the project and of the folders that `workspaces` or `pnpm-workspace.yaml` names |
+| **Install scripts** | With `check`, and with `install` for a GitHub repository: those of the project and of the folders that `workspaces` or `pnpm-workspace.yaml` names |
 | **Plugins** | Everything a `plugin.json` or `marketplace.json` names, wherever it is in the plugin |
 | **Scripts** | What those start or tell the agent to run, and what the scripts load in turn |
 
