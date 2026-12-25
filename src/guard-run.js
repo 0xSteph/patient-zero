@@ -10,14 +10,15 @@ const DEADLINE_MS = 150_000;
 const RELEVANT_COMMAND = /skill|plugin|dev-mods|\bmcp\b|claw(?:d)?hub|patient-zero|\bp0\b|managed-settings|disableAllHooks/i;
 /**
  * Only looked for in the command, since a worktree can lie below .claude. The last part is a pattern such as
- * `.pat*` that can stand for the folder of the approvals.
+ * `.pat*` or `.cl*` that can stand for the folder of the approvals or the settings.
  */
-const RELEVANT_HERE = /\.(?:claude|agents)(?![\w-])|CLAUDE_CONFIG_DIR|approvals\.json|(?:^|[\s\\/"'=:])\.p?a?t?i?e?n?t?-?z?e?r?[*?[{]/i;
+const RELEVANT_HERE = /\.(?:claude|agents)(?![\w-])|CLAUDE_CONFIG_DIR|approvals\.json|(?:^|[\s\\/"'=:])\.(?:p?a?t?i?e?n?t?-?z?e?r?|c?l?a?u?d?)[*?[{]/i;
 
 /** Copies, unpacks or deletes something, for example all of the home folder or into this one. `.claude` can be in it. */
-const MOVES = /\b(?:cp|mv|ln|rm|rsync|scp|ditto|install|tar|bsdtar|unzip|7za?|clone|degit|tiged|copy|xcopy|robocopy|move|del|erase|rd|rmdir|ri|(?:copy|move|remove)-item|expand-archive)\b/i;
-const HOME_ITSELF = /(?:^|[\s"'=])(?:~|\$(?:env:)?\{?(?:HOME|USERPROFILE)\}?|(?:\/home|\/Users|(?:\/[a-z]|[a-z]:)[\\/]Users)[\\/][^\s\\/"';&|]+|\/root)["']?[\\/]?[.*]?["']?(?=$|[\s;&|)])/im;
-const TO_HERE = /\s["']?\.[\\/]?["']?[ \t]{0,9}(?:$|[\n;&|)])/;
+const MOVES = /\b(?:cp|mv|ln|rm|rsync|scp|ditto|install|tar|bsdtar|unzip|7za?|clone|degit|tiged|copy|xcopy|robocopy|move|del|erase|rd|rmdir|ri|(?:copy|move|remove)-item|expand-archive|delete)\b/i;
+const HOME_ITSELF = /(?:^|[\s"'=])(?:~|\$(?:env:)?\{?(?:HOME|USERPROFILE)\}?|%USERPROFILE%|(?:\/home|\/Users|(?:\/[a-z]|[a-z]:)[\\/]Users)[\\/][^\s\\/"';&|]+|\/root)["']?[\\/]?[.*]?["']?(?=$|[\s;&|)])/im;
+/** `cp -r x/. .`, also with an option or `2>/dev/null` behind it. */
+const TO_HERE = /\s["']?(?:\.\.?|\$\{?PWD\}?|\$\(pwd\)|`pwd`)["']?[\\/]?["']?[ \t]{0,9}(?:$|[\n;&|)]|[ \t]-|\d?>)/;
 /** `claude -p "/deploy"` */
 const CLAUDE = /\bclaude(?:-code)?(?:@[\w.-]+|\.exe|\.cmd)?["']?\s/i;
 const PRINTS = /\s(?:-[a-z]*p[a-z]*|--print)(?=[\s=]|$)/;

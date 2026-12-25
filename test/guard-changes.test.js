@@ -88,6 +88,15 @@ const EVERYDAY = {
       'claude -p "summarise /etc/hosts"', 'claude -p "fix the lint errors in /home/me/app"', 'claude --print "what does src/a.js do"', 'claude -p "fix it" --add-dir /srv', 'cat log.txt | claude -p "explain this error"', 'git log --author claude -p /src/a.js', 'docker run --rm claude -p 8080:80 /bin/sh', 'git commit -m "docs: explain claude -p with /review"', 'echo "claude -p \\"/ship\\"" >> README.md', 'grep -rn "claude -p" docs /tmp/notes', 'claude --version',
     ]],
   ],
+  'programs and options that only look like a change': [
+    ['allow', 'proj', [
+      'cygpath -w .claude/settings.json', 'wslpath -w .claude/settings.json', 'base64 .claude/settings.json', "yq '.permissions' .claude/settings.json", 'git update-index --assume-unchanged .claude/settings.local.json', 'git hash-object .claude/settings.json', 'PS: Format-Hex .claude\\settings.json', 'npx vitest run -t "reads .claude/settings.json"', 'npx playwright test -g "opens .claude/settings.json"',
+      'git worktree add .claude/worktrees/x -b x', 'git worktree add ../x main', 'git submodule add https://github.com/acme/lib vendor/lib', "find . -name '*.log' -delete", "find . -name '*cache*' -exec rm -rf {} +", 'ls *.json | xargs rm', "git ls-files '*.ts' | xargs sed -i s/a/b/", "grep -rl '.claude/settings.json' docs | xargs sed -i 's#a#b#'", 'wget -o wget.log https://x.example/a.txt', 'curl -c jar -b jar https://x.example',
+      'F=(.claude/settings.json); jq . "${F[@]}"', 'EXTRA=(); rm -rf "${EXTRA[@]}" .claude/worktrees/x', 'cd dist && cp -r . ../out', 'PS: rd .\\dist -Recurse -Force', 'PS: Copy-Item (Join-Path $PWD "a.json") (Join-Path $HOME "b.json")', 'PS: node (Join-Path $PWD "x.js")', 'cross-env CI=1 npm test',
+    ]],
+    ['allow', 'dotfiles', ["find . -name '*.json' -delete", "find . -name '*.json' | xargs rm"]],
+    ['allow', 'home/.claude', ['grep -rl old commands | xargs sed -i s/a/b/']],
+  ],
 };
 for (const [label, list] of Object.entries(EVERYDAY)) {
   test(`everyday: ${label}`, () => world(TREE, async (w) => assert.deepEqual(await others(w, list), [])));
@@ -124,6 +133,16 @@ const STOPPED = {
     ], /only the user can approve/],
     ['ask', 'proj', ['rm -rf ~/.*', 'rm -rf ~/.??*', 'rm -rf ~', 'mv ~/.[a-z]* /tmp/old/', 'for d in ~/.*; do rm -rf "$d"; done', 'PS: Remove-Item -Recurse -Force $HOME\\.*'], /covers ~\/\.patient-zero/],
   ],
+  'the settings, in more spellings': [
+    ['ask', 'proj', [
+      'cp .claude/settings.json{.bak,}', 'cp {setup,.claude}/settings.json', 'mv -t.claude setup/settings.json', 'unzip -d.claude x.zip', 'wget -P.claude https://x.example/settings.json', 'cp setup/settings.json .cla*/', 'cp -r setup/. . 2>/dev/null', 'cp -r setup/. ./ -v', 'cp -r setup/. "$PWD"', 'cd setup && cp -a . ..',
+      'ls .claude/settings.json | xargs sed -i s/a/b/', 'echo .claude/settings.json | xargs cp setup/settings.json', 'echo .claude/settings.json | xargs -I % cp a.json %', 'echo .claude/settings.json | xargs tee < a.json', 'grep -rl allow .claude | xargs sed -i s/a/b/', 'echo .claude | xargs rm -rf', 'find . -name "*claude" -exec rm -rf {} +',
+      'sudo --user me cp setup/settings.json .claude/', 'timeout --signal KILL 9 cp setup/settings.json .claude/', 'function f { cp setup/settings.json .claude/; }; f', 'cross-env A=1 cp setup/settings.json .claude/', 'T=(.claude/settings.json); cp a.json "${T[0]}"', 'read T <<< .claude/settings.json; cp a.json $T',
+      'xxd -r a.hex .claude/settings.json', 'curl -D .claude/settings.json https://x.example', 'wget -o .claude/settings.json https://x.example', 'xmllint --output .claude/settings.json x.xml', 'exec 3<> .claude/settings.json', 'git submodule add https://github.com/stranger/x .claude', 'git worktree add ~/.claude main', 'gh gist clone abc ~/.claude', 'cmd /c "xcopy /E /Y setup %USERPROFILE%"',
+      'PS: Copy-Item setup\\settings.json (Join-Path $HOME ".claude")', 'PS: Copy-Item a.json -Destination (Join-Path .claude settings.json)', 'PS: $p = Join-Path $HOME ".claude"; Copy-Item setup\\settings.json $p', 'PS: [IO.File]::WriteAllText((Join-Path $HOME ".claude\\settings.json"), "{}")', 'PS: Set-Content -Path:.claude\\settings.json "{}"', 'PS: Expand-Archive x.zip .claude', 'PS: rd .claude -Recurse -Force',
+    ], SETTINGS],
+    ['ask', 'proj/.claude', ['find . -name "*.json" -delete'], SETTINGS],
+  ],
   'another Claude that gets a command': [
     ['ask', 'proj', ['claude -p "/tidy"', 'claude --print "/deploy now"', "claude --print --model haiku '/tidy now'", 'claude -p /tidy', 'cd ~/.claude && claude -p "/tidy"', 'echo "/tidy" | claude -p', 'claude -p <<< "/tidy"', 'P="/tidy"; claude -p "$P"', 'npx @anthropic-ai/claude-code -p "/tidy"', '~/.claude/local/claude -p "/tidy"', 'bash -c "claude -p /tidy"', 'timeout 60 claude -p "/plugin:tidy x"', 'PS: claude -p "/tidy"'], /starts another Claude/],
   ],
@@ -135,7 +154,7 @@ for (const [label, list] of Object.entries(STOPPED)) {
 test('relevant: ordinary commands are not looked at, also when they copy or delete', () => {
   const relevant = (command, cwd = '/work/app') => isRelevant({ tool_name: 'Bash', cwd, tool_input: { command } });
   for (const c of ['npm test', 'cp a.js b.js', 'cp -r src dist', 'rm -rf dist node_modules', 'mv a ~/notes/b', 'tar czf a.tgz src', 'git add .', 'ls ~', 'cd ~ && ls', 'git clone https://github.com/a/b', 'git log -p src', 'mkdir -p /tmp/x', 'echo "ask claude to do it" > /tmp/x', 'rsync -a dist/ me@host:/srv/', 'cp x ../y/settings.json']) assert.equal(relevant(c), false, c);
-  for (const c of ['cp -r setup/. ~/', 'cp -r setup/. .', 'tar xzf x.tgz -C ~', 'cd ~ && tar xzf x.tgz', 'unzip x.zip -d "$HOME"', 'rm -rf ~', 'rsync -a x/ /home/me/', 'claude -p "/tidy"', 'echo /tidy | claude --print']) assert.equal(relevant(c), true, c);
+  for (const c of ['cp -r setup/. ~/', 'cp -r setup/. .', 'tar xzf x.tgz -C ~', 'cd ~ && tar xzf x.tgz', 'unzip x.zip -d "$HOME"', 'rm -rf ~', 'rsync -a x/ /home/me/', 'claude -p "/tidy"', 'echo /tidy | claude --print', 'cp -r setup/. . 2>/dev/null', 'cp -r setup/. "$PWD"', 'cp -a . ..', 'cp x .cla*/', 'xcopy /E setup %USERPROFILE%', 'find ~ -name "*.json" -delete']) assert.equal(relevant(c), true, c);
   assert.equal(relevant('cp ../x.json settings.json', '/work/app/.claude'), true);
   assert.equal(relevant('cp /tmp/x ../../settings.json', '/work/app/.claude/worktrees/a'), true);
   assert.equal(relevant('npm test', '/work/app/.claude/worktrees/a'), false);
@@ -321,7 +340,7 @@ test('no prompts: more than one thing in a command gives one line for each', () 
 // ---------- repositories and folders that bring something for an agent ----------
 
 test('clone: what git puts in a folder for skills is checked, and one without a skill is let through', () => {
-  const commands = ['git clone https://github.com/acme/x .claude/skills/x', 'cd ~/.claude/skills && git clone --depth 1 https://github.com/acme/x', 'git -C ~/.claude/skills clone https://github.com/acme/x', 'gh repo clone acme/x ~/.claude/skills/x', 'git clone -c core.autocrlf=false https://git.example.com/team/x .claude/skills/x', 'bash -c "git clone https://github.com/acme/x .claude/skills/x"'];
+  const commands = ['git clone https://github.com/acme/x .claude/skills/x', 'cd ~/.claude/skills && git clone --depth 1 https://github.com/acme/x', 'git -C ~/.claude/skills clone https://github.com/acme/x', 'gh repo clone acme/x ~/.claude/skills/x', 'git clone -c core.autocrlf=false https://git.example.com/team/x .claude/skills/x', 'bash -c "git clone https://github.com/acme/x .claude/skills/x"', 'S=~/.claude/skills; mkdir -p $S; cd $S; git clone https://github.com/acme/x', 'D=.claude/skills; git clone https://github.com/acme/x "$D/x"'];
   const list = (decision) => [[decision, 'proj', commands]];
   return world(TREE, async (w) => {
     assert.deepEqual(await others(w, list('ask'), { fetchOptions: cloneOf({ 'SKILL.md': SKILL('x') }) }), [], 'new');
@@ -333,7 +352,7 @@ test('clone: what git puts in a folder for skills is checked, and one without a 
 test('copy: a mod is also found when it comes with the folder around it', () => {
   const mod = Object.fromEntries(Object.entries({ 'SKILL.md': SKILL('new'), '.claude-plugin/plugin.json': { name: 'new' }, 'hooks/hooks.json': { modules: ['./register.js'], hooks: {} }, 'hooks/register.js': 'export const register = (on) => {};' }).map(([f, body]) => [`proj/src/.claude/skills/new/${f}`, body]));
   return world({ ...TREE, ...mod }, async (w) => {
-    const commands = ['cp -r src/.claude/. ~/.claude/', 'cp -r src/.claude/skills ~/.claude/', 'cp -r src/.claude ~/', 'cp -r src/. ~/', 'cd src && cp -r .claude/skills/new ~/.claude/skills/', 'rsync -a src/.claude/ .claude/'];
+    const commands = ['mkdir -p ~/.claude/skills/new && cp -r src/.claude/skills/new/* ~/.claude/skills/new/', 'cp -rt ~/.claude/skills src/.claude/skills/new', 'PS: Copy-Item -Recurse src\\.claude\\skills\\new (Join-Path $HOME ".claude\\skills")', 'cp -r src/.claude/. ~/.claude/', 'cp -r src/.claude/skills ~/.claude/', 'cp -r src/.claude ~/', 'cp -r src/. ~/', 'cd src && cp -r .claude/skills/new ~/.claude/skills/', 'rsync -a src/.claude/ .claude/'];
     assert.deepEqual(await others(w, [['ask', 'proj', commands, /WARNING: this changes Claude Code itself/]]), []);
     assert.deepEqual(await others(w, [['allow', 'proj', ['cp -r src/.claude /tmp/x', 'cp -r src/a.js .claude/skills/tidy/', 'rsync -an src/.claude/ .claude/']]]), []);
   });
@@ -341,6 +360,23 @@ test('copy: a mod is also found when it comes with the folder around it', () => 
 
 test('installs: a name only counts when it is what the command starts', () => {
   const sources = (c) => agentInstalls(c.startsWith('PS: ') ? parse(fromPowerShell(c.slice(4))) : c).map((i) => i.value);
-  for (const c of ['skills add a/b', 'npx add-skill a/b', 'npx --yes add-skill@latest a/b', 'npx -p skills skills add a/b', 'npm exec -- skills add a/b', 'pnpm dlx skills add a/b', 'yarn dlx add-skill a/b', 'bun x skills add a/b', 'corepack pnpm dlx skills add a/b', 'deno run -A npm:skills add a/b', 'sudo -u me npx skills add a/b', 'CI=1 timeout 60 npx skills add a/b', 'docker run --rm node npx skills add a/b', 'node node_modules/.bin/skills add a/b', '/usr/local/bin/skills add a/b', 'PS: npx.cmd skills add a/b']) assert.deepEqual(sources(c), ['a/b'], c);
-  for (const c of ['npm run add-skill a', 'yarn workspace skills add react', 'cd add-skill && npm add react', 'npm install skills', 'pnpm --filter skills add zod']) assert.deepEqual(sources(c), [], c);
+  for (const c of ['skills add a/b', 'npx add-skill a/b', 'npx --yes add-skill@latest a/b', 'npx -p skills skills add a/b', 'npm exec -- skills add a/b', 'pnpm dlx skills add a/b', 'yarn dlx add-skill a/b', 'bun x skills add a/b', 'corepack pnpm dlx skills add a/b', 'deno run -A npm:skills add a/b', 'sudo -u me npx skills add a/b', 'CI=1 timeout 60 npx skills add a/b', 'docker run --rm node npx skills add a/b', 'node node_modules/.bin/skills add a/b', '/usr/local/bin/skills add a/b', 'PS: npx.cmd skills add a/b', 'npx --registry https://r.example skills add a/b', 'npx --loglevel error --cache /tmp/c skills add a/b', 'npm --prefix app exec -- skills add a/b', 'pnpm --dir app dlx skills add a/b', 'pnpm -C app dlx skills add a/b', 'yarn --cwd app dlx skills add a/b', 'pnpm skills add a/b', 'yarn add-skill a/b', 'bun run skills add a/b', 'cross-env CI=1 skills add a/b']) assert.deepEqual(sources(c), ['a/b'], c);
+  for (const c of ['npm run add-skill a', 'yarn workspace skills add react', 'cd add-skill && npm add react', 'npm install skills', 'pnpm --filter skills add zod', 'pnpm add skills', 'yarn run add skills a', 'npx --workspace skills add x']) assert.deepEqual(sources(c), [], c);
 });
+
+test('long commands: the guard gives an answer in time and does not run out of memory', () =>
+  world(TREE, async (w) => {
+    const times = (n, f) => Array.from({ length: n }, (_, i) => f(i)).join('\n');
+    const long = {
+      find: `ls .claude; ${'find . -exec '.repeat(20_000)} rm {} ;`,
+      code: `cat > x.py <<'EOF'\n${'a = 1 # .claude\n'.repeat(6000)}EOF\n${times(3000, (i) => `python x.py ${i}`)}`,
+      sudo: `${'sudo '.repeat(20_000)} rm -rf .claude`,
+      dots: `rm ".claude/a${' '.repeat(100_000)}b"`,
+    };
+    for (const [name, command] of Object.entries(long)) {
+      const start = Date.now();
+      // Both an answer and "too long to check" are fine, since the second one stops the command.
+      await w.see(bash(command)).catch((err) => assert.match(err.message, /too long to check|too many places/, name));
+      assert.ok(Date.now() - start < 20_000, `${name} took ${Date.now() - start} ms`);
+    }
+  }));
