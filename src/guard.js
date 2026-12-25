@@ -21,7 +21,7 @@ import { fromPowerShell, parse } from './shell-syntax.js';
 import { findSkill, isBuiltIn, marketplaceOwner, projectFolder, realPath as real } from './skill-finder.js';
 import { fetchSource, parseSource } from './skill-source.js';
 import { githubRepo, sourceAge } from './source-age.js';
-import { clean } from './text.js';
+import { asArgument, clean } from './text.js';
 
 /**
  * The guard's decisions, and the Claude Code events that lead to them. Each answer is allow, ask or block:
@@ -145,7 +145,7 @@ const kept = (writing) => writing.then(() => true, () => false);
 
 /** What to type to approve something on this machine. Its name can come from anybody, so an odd one is not made part of a command. */
 function approveIt(name) {
-  const command = /^[\p{L}\p{N}_][\p{L}\p{N}_@.:+ -]*$/u.test(name) ? `: patient-zero approve ${name.includes(' ') ? `"${name}"` : name}` : ' with "patient-zero approve" and its name.';
+  const command = /^[\p{L}\p{N}_][\p{L}\p{N}_@.:+ -]*$/u.test(name) ? `: patient-zero approve ${asArgument(name)}` : ' with "patient-zero approve" and its name.';
   return `The user can approve it in their own terminal, in this folder${command}`;
 }
 
@@ -355,7 +355,8 @@ function codeOf(before, now, texts) {
 async function ownSkillHint({ kind, path: folder }, { home, codexHome }) {
   if (kind !== 'skill' || within(await real(claudeDir(home)), folder)) return [];
   if (codexHome && within(await real(codexHome), folder)) return [];
-  return [`If you write this skill yourself, you can stop these questions in a terminal: patient-zero trust "${clean(folder, 300)}"`];
+  const at = asArgument(folder);
+  return at ? [`If you write this skill yourself, you can stop these questions in a terminal: patient-zero trust ${at}`] : [];
 }
 
 /**
@@ -546,12 +547,13 @@ async function checkInstall({ kind, value, command, env, ref, catalogue, clone, 
     return ask([`patient-zero: this adds the MCP server "${clean(value)}", which runs on your machine whenever ${(cli === 'claude' ? CLAUDE_CODE : ctx.agent).name} is open.`, ...indent([...describeServer(server), ...(pkg ? [pkg.line] : [])])].join('\n'));
   }
   if (kind === 'plugin') return checkPlugin(value, cli === 'claude' ? forClaude(ctx) : ctx, { marketplace });
-  const parsed = () => (clone && GIT_ADDRESS.test(value) && !githubRepo(value) ? { type: 'git', url: value } : parseSource(value));
+  const git = clone && GIT_ADDRESS.test(value) && !githubRepo(value);
+  const parsed = () => (git ? { type: 'git', url: value } : parseSource(value));
   const source = () => {
     const found = catalogue ? marketplaceSource(value) : parsed();
     return pin(found, ref ?? found.sha ?? found.ref);
   };
-  return checkSource(source, ctx, `source "${clean(value)}"`, { any: clone, name: value });
+  return checkSource(source, ctx, `source "${clean(value)}"`, { any: clone, name: git && !isRepository(value) ? `git+${value}` : value });
 }
 
 /** Another agent installs something into Claude Code. The answer still goes to that agent. */
@@ -562,15 +564,23 @@ const forClaude = (ctx) => ({ ...ctx, agent: { ...CLAUDE_CODE, asks: ctx.agent.a
  * @param {string} name `plugin@marketplace`, or a source with the branch, tag or commit after a `#`
  */
 export function reviewSource(name, ctx) {
-  if (PLUGIN_ID.test(name)) return checkPlugin(name, ctx);
+  if (PLUGIN_ID.test(name)) return reviewPlugin(name, ctx);
   const source = () => {
     // A path can have a space or a # in it.
     if (/^(?:\.{1,2}(?:[\\/]|$)|[\\/~]|[A-Za-z]:[\\/])/.test(name)) return { type: 'local', path: name };
     const [address, ref] = name.split(/#(.*)/s);
-    const parsed = parseSource(address);
+    const git = /^git\+(.+)$/s.exec(address)?.[1];
+    const parsed = git && GIT_ADDRESS.test(git) ? { type: 'git', url: git } : parseSource(address);
     return pin(parsed, ref || parsed.ref);
   };
   return checkSource(source, ctx, `source "${clean(name)}"`, { name });
+}
+
+/** Both agents have marketplaces, and the install that was stopped can have been for either. */
+async function reviewPlugin(name, ctx) {
+  const known = [];
+  for (const c of [ctx, forClaude(ctx)]) if ((await c.agent.pluginEntries(name, c)).length > 0) known.push(c);
+  return combine(await each(known.length > 0 ? known : [ctx], (c) => checkPlugin(name, c)));
 }
 
 /** What `claude mcp add` or `add-json` writes into the settings. */
@@ -590,6 +600,15 @@ async function addedServer(name, command, env) {
 
 /** What git can fetch. An address without .git at the end is a website for `skills add`, but not for `git clone`. */
 const GIT_ADDRESS = /^(?:(?:https?|ssh|git):\/\/|git@[\w.-]+:)[^\s\0]+$/;
+
+/** Is it a repository to `skills add` and `approve` too? Any other gets `git+` in front, which says to `approve` what it is. */
+function isRepository(address) {
+  try {
+    return parseSource(address).type === 'git';
+  } catch {
+    return false;
+  }
+}
 
 /**
  * @param {{ marketplace?: string, root?: string, neededBy?: string, seen?: Set<string> }} from
@@ -631,7 +650,8 @@ async function checkEntry(hit, ctx, label, { seen, fetched }) {
     return ask([`patient-zero: the ${label} comes from ${clean(source.from, 200)}. Its files cannot be checked before it is installed, and its ${ctx.agent.startsWith} can run as soon as it is.`, ...(pkg ? [`  ${pkg.line}`] : [])].join('\n'));
   }
   const needs = [];
-  const own = await checkSource(() => source, ctx, label, { hit, needs });
+  // Nobody can find it by its name when only the command says where its marketplace is.
+  const own = await checkSource(() => source, ctx, label, { hit, needs, name: fetched ? undefined : hit.id });
   // A name without a marketplace is one from the same marketplace.
   const others = await each(own.decision === 'block' || !ctx.agent.loadsMods ? [] : needs, ({ plugin, marketplace }) =>
     fetched && !marketplace ? checkPlugin(plugin, ctx, { root: hit.root, neededBy: hit.id, seen }) : checkPlugin(`${plugin}@${marketplace ?? hit.id.split('@')[1]}`, ctx, { neededBy: hit.id, seen }),
@@ -646,7 +666,7 @@ const cannotCheck = (label, err) => block(`patient-zero could not check the ${la
  * @param {{ hit?: Object, needs?: Object[], any?: boolean, name?: string }} [more] `any` when it can be something
  *   without skills. `name` is what `patient-zero approve` can find it by
  */
-async function checkSource(source, ctx, label, { hit, needs, any, name = hit?.id } = {}) {
+async function checkSource(source, ctx, label, { hit, needs, any, name } = {}) {
   const { iocs, home, cwd, fetchOptions } = ctx;
   let parsed;
   let fetched;
@@ -712,7 +732,9 @@ async function checkSource(source, ctx, label, { hit, needs, any, name = hit?.id
 /** What `patient-zero approve` needs to find the same files again: `owner/repo@v2` with `--ref v3` is `owner/repo#v3`. */
 function pinnedName(name, { type, url, ref, sha }) {
   const at = sha ?? ref;
-  if (type === 'local' || !at || name.endsWith(`#${at}`) || PLUGIN_ID.test(name)) return name;
+  // A shell would take a backslash at the end together with the quote behind it.
+  if (type === 'local') return name.replace(/(?<=[^\\/:])[\\/]+$/, '');
+  if (!at || name.endsWith(`#${at}`) || PLUGIN_ID.test(name)) return name;
   const bare = name.replace(/#.*$/, '');
   if (/^[\w-][\w.-]*\/[\w.-]+@/.test(bare)) return `${bare.slice(0, bare.indexOf('@'))}#${at}`;
   // The address of a page on a branch says it already.
@@ -782,6 +804,7 @@ export async function checkServer(s, { approved, trusted }, ctx) {
     { key, prints: [fingerprint(parts)], records: { [key]: { name: clean(name), files: parts, at: now() } } },
     undefined,
     approveIt(name),
+    [name],
   );
 }
 

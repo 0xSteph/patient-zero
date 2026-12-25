@@ -151,6 +151,7 @@ for (const [input, expected] of [
   ['https://github.com/a/b/tree/main/skills/x', { type: 'git', url: 'https://github.com/a/b.git', ref: 'main' }],
   ['https://demo.surge.sh', { type: 'site', url: 'https://demo.surge.sh' }],
   ['./local', { type: 'local', path: './local' }],
+  ['C:/My Skills/tidy (1)', { type: 'local', path: 'C:/My Skills/tidy (1)' }],
 ]) {
   test(`source: ${input}`, () => {
     const parsed = Object.fromEntries(Object.entries(parseSource(input)).filter(([, v]) => v !== undefined));
@@ -159,7 +160,7 @@ for (const [input, expected] of [
 }
 
 test('source: options and odd schemes are refused', () => {
-  for (const s of ['--upload-pack=touch /tmp/x', '-c', 'ext::sh -c id', 'http://plain.example', 'file:///etc', '']) {
+  for (const s of ['--upload-pack=touch /tmp/x', '-c', 'ext::sh -c id', 'http://plain.example', 'file:///etc', 'my skills', 'https://a.example/x y', './a\0b', '']) {
     assert.throws(() => parseSource(s), undefined, s);
   }
 });
