@@ -201,7 +201,7 @@ There is no such switch in your own settings. `disableAllHooks` stops mods, but 
 
 After you update patient-zero, run `install-guard` again. That adds events a newer version needs.
 
-Install commands it reads: `skills`, `openskills`, `add-skill`, `gh skill`, `clawhub`, `claude plugin`, `claude mcp add` and `git clone` into a skills folder, also inside quotes that another shell will run, such as `bash -c "..."`. Copying, moving or linking a folder into a skills folder is checked for mods.
+Install commands it reads: `skills`, `openskills`, `add-skill`, `gh skill`, `clawhub`, `claude plugin`, `claude mcp add` and `git clone` into a skills folder, also inside quotes that another shell will run, such as `bash -c "..."`. The name has to be the program that the command starts: a branch called `add-skill` is no install. A clone that holds nothing for an agent is let through. Copying, moving or linking a folder into a skills folder is checked for mods, also when it comes along with the `.claude` folder around it.
 
 **For a plugin, it checks what the marketplace names:** the branch, commit or folder, hooks and MCP servers that are written only in the marketplace, and the other plugins that come along. A plugin from an npm package, an archive or a command cannot be read before it is installed, and the question says so. Trusting a GitHub account does not cover an exact commit that somebody else's marketplace names, because GitHub also hands out commits of forks under that account's address.
 
@@ -238,11 +238,15 @@ In the subfolders of a project it looks 12 levels deep and into 5,000 folders at
 
 For MCP servers, the approval belongs to the place the server is configured in, so two with the same name don't mix. For a plugin, that is the plugin and its marketplace: a new version with the same server is not asked about again, a plugin of the same name from another marketplace is. It covers the launch command, address, headers, environment settings and the local script it starts. Keys and passwords are left out, so changing one doesn't ask again. Files that the script loads are judged by `check` but are not part of the approval. An unpinned package, such as `npx some-server`, can change without anything on your machine changing, so the question says when that is the case.
 
-The guard also asks before a command changes Claude Code's own settings files.
+**Claude Code's own settings** can switch the guard off, so it also asks before a command changes them: `settings.json` and `settings.local.json` in the `.claude` folder of your home folder or the project, `~/.claude.json`, and the files with settings for the whole machine. That goes for writing, copying, moving, linking and deleting, also when it happens to the whole `.claude` folder, and for unpacking or cloning something into `.claude` or your home folder. Reading or committing these files, or naming them in a text, is not asked about. A yes also counts for the same command later in the session, while the files it uses stay the same. A command that downloads something, runs other code or copies a whole folder is asked about each time.
+
+Some changes are not noticed: those by a script or a program for managing dotfiles, by `git pull` or a switch to another branch, by an archive that is unpacked in the project itself, and by a command in a spelling the guard cannot follow.
 
 `revoke` also forgets everything you allowed in the last day, so nothing brings the approval back. An MCP server whose settings can't be found is remembered like a skill without files.
 
-Claude cannot approve anything itself: `patient-zero approve`, `trust` and `install-guard --remove` need a terminal. Two things keep Claude away from the approvals. The guard stops commands that run these, or that change files in `~/.patient-zero`, also when the path is a pattern such as `~/.patient*`. And `install-guard` adds the rule `Edit(~/.patient-zero/**)` to `permissions.deny` in your settings, which Claude Code applies to its own tools for writing files. If you remove that rule, those tools can change the approvals, because the guard only looks at commands. Neither can stop a script that Claude writes and runs from changing that file.
+**With permission prompts off** (`bypassPermissions`), nobody can be asked, so the guard stops everything it would ask about. The message says what you can do yourself: the `patient-zero approve` command for something that is installed, or running an install or a change to the settings in your own terminal.
+
+Claude cannot approve anything itself: `patient-zero approve`, `trust` and `install-guard --remove` need a terminal. Two things keep Claude away from the approvals. The guard stops commands that run these, or that change files in `~/.patient-zero`, also when the path is a pattern such as `~/.patient*`. When a command covers that folder along with much else, such as `rm -rf ~/.*`, you are asked. And `install-guard` adds the rule `Edit(~/.patient-zero/**)` to `permissions.deny` in your settings, which Claude Code applies to its own tools for writing files. If you remove that rule, those tools can change the approvals, because the guard only looks at commands. Neither can stop a script that Claude writes and runs from changing that file.
 
 ### The second opinion in the guard
 

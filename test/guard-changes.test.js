@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { readFile, symlink } from 'node:fs/promises';
 import path from 'node:path';
 
 import { approve } from '../src/approve-cli.js';
@@ -137,6 +137,32 @@ test('relevant: ordinary commands are not looked at, also when they copy or dele
   assert.equal(relevant('cp ../x.json settings.json', '/work/app/.claude'), true);
   assert.equal(relevant('cp /tmp/x ../../settings.json', '/work/app/.claude/worktrees/a'), true);
   assert.equal(relevant('npm test', '/work/app/.claude/worktrees/a'), false);
+});
+
+test('stopped: a link or a copy that takes the place of the whole folder', async () => {
+  const [ask, allow] = ['ask', 'allow'];
+  // Without a folder there, with one, and with a link to one, as people have who keep their setup in a repository.
+  const commands = {
+    'ln -s ~/new/claude ~/.claude': [ask, allow, allow],
+    'ln -sfn ~/new/claude ~/.claude': [ask, allow, ask],
+    'ln --no-dereference -sf ~/new/claude ~/.claude': [ask, allow, ask],
+    'ln -sfn ~/new/empty ~/.claude': [allow, allow, ask],
+    'ln -sfT ~/new/claude ~/.claude': [ask, ask, ask],
+    'cp -rT ~/new/claude ~/.claude': [ask, ask, ask],
+    'cp -r --no-target-directory ~/new/claude ~/.claude': [ask, ask, ask],
+    'cp -rt ~/.claude ~/new/claude/settings.json': [ask, ask, ask],
+    'cp -r ~/new/empty ~/.claude': [allow, allow, allow],
+    'PS: New-Item -ItemType SymbolicLink -Path $HOME\\.claude -Target $HOME\\new\\claude -Force': [ask, ask, ask],
+    'cmd /c mklink /J %USERPROFILE%\\.claude %USERPROFILE%\\new\\claude': [ask, ask, ask],
+  };
+  const tree = { 'home/new/claude/settings.json': HOOKS_OFF, 'home/new/empty/x': '', 'home/old/settings.json': {} };
+  for (const [n, there] of ['nothing', 'a folder', 'a link'].entries()) {
+    await world({ ...tree, ...(n === 1 ? { 'home/.claude/settings.json': {} } : {}) }, async (w) => {
+      if (n === 2) await symlink(path.join(w.home, 'old'), path.join(w.home, '.claude'), 'junction');
+      const list = Object.entries(commands).map(([c, expected]) => [expected[n], 'proj', [c], expected[n] === ask ? SETTINGS : undefined]);
+      assert.deepEqual(await others(w, list), [], there);
+    });
+  }
 });
 
 // ---------- the question about the settings ----------

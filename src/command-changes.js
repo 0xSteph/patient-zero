@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { readFile, stat } from 'node:fs/promises';
+import { lstat, readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { stateDir } from './approvals.js';
 import { couldBe, reader, spellings, WILDCARD } from './command-paths.js';
@@ -234,12 +234,14 @@ export async function changesIn(command, { cwd, home }) {
     } else if (LOADED.test(place.full) || places.claude(above(place))) found.brought.add(source);
   };
 
-  const copied = async ({ from, to, contents, deep, link, move }, folders) => {
+  const copied = async ({ from, to, contents, deep, replaces, link, move }, folders) => {
     const named = !from || FROM_COMMAND.test(from) || FROM_PIPE.test(from) || ASSIGNED.test(from) ? [] : await places.of(from, folders);
     if (move) for (const s of named) await removed(s, from);
     if (link && named.some((s) => places.guard(s) === 'named')) return reachesGuard('changes');
     for (const place of await places.of(to, folders)) {
-      const isFolder = await stat(place.full).then((s) => s.isDirectory(), () => null);
+      const inPlace = replaces && !place.folder && (await lstat(place.full).then((s) => s.isSymbolicLink(), () => false));
+      if (inPlace) await removed(place, to);
+      const isFolder = inPlace ? false : await stat(place.full).then((s) => s.isDirectory(), () => null);
       const last = path.basename(place.full);
       for (const source of named.length > 0 ? named : [null]) {
         const name = source ? path.basename(source.full) : '$_';

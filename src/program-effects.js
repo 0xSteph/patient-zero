@@ -10,14 +10,15 @@ import { ABSOLUTE, asPath, clonedBy, handsOver, isGitCommand, isHarmless, NOWHER
  * One thing a command does. `how` says what:
  *   write, remove: the file or folder `to`
  *   tree: `to` gets the content it has somewhere else, with everything in it
- *   copy: `from` goes to `to`. `contents` leaves out the folder itself, and `deep` takes folders along
+ *   copy: `from` goes to `to`. `contents` puts it there and not in there, `deep` takes folders along, and
+ *     `replaces` takes the place of a link that is there
  *   unpack: files that nobody has seen go into the folder `to`
  *   given: `to` is an argument of a program that is not known
  *   found: files below `from`, with one of these `names` if there are any
  *   listed: whatever was printed before it
  *   code: a program in another language, as text
  *   runs: starts something that is not known, in the folder it is in
- * @typedef {{ how: string, to?: string, from?: string|null, contents?: boolean, deep?: boolean, link?: boolean, move?: boolean, names?: string[], removes?: boolean, text?: string }} Change
+ * @typedef {{ how: string, to?: string, from?: string|null, contents?: boolean, deep?: boolean, replaces?: boolean, link?: boolean, move?: boolean, names?: string[], removes?: boolean, text?: string }} Change
  */
 
 // ---------- what programs do ----------
@@ -56,14 +57,18 @@ const lastPart = (p) => p.replace(/[?#].*$/, '').replace(/[\\/]+$/, '').replace(
 const join = (dir, p) => (dir ? `${dir}/${p}` : p);
 const withoutCmdOptions = (words) => words.filter((w) => !CMD_OPTION.test(w.text));
 
+/** `-t` has a value and `-T` has not, but PowerShell takes both kinds of letters. */
+const COPY_VALUES = { test: (text) => PS.test(text) || /^(?:-[a-zA-Z]*t|--target-directory|--suffix)$/.test(text) };
 /** `cp`, `mv`, `ln` and the like: everything but the last goes to the last, or to where an option says. */
-function copies(words, { takes = ps('-[a-z]*t|--target-directory|--suffix'), into = /^-[a-z]*t$|^--target-directory$|^-dest/i, contents = () => false, ...kind } = {}) {
+function copies(words, { takes = COPY_VALUES, into = /^(?:-[a-zA-Z]*t|--target-directory|-[Dd][Ee][Ss][Tt]\w*)$/, contents = () => false, ...kind } = {}) {
   const { rest, value, has } = sorted(words, takes);
   const named = value(PS_PATH);
   const from = named ? [named, ...rest] : rest;
   const to = value(into) ?? (from.length > 1 ? from.pop() : '.');
   const deep = kind.deep || kind.move || kind.link || has(/^-[a-z]*[ra]|^--(?:recursive|archive)/i);
-  return [...from.map((f) => ({ how: 'copy', to, ...kind, deep, from: f, contents: contents(f) || /[\\/]\.$/.test(f) })), ...(from.length === 0 ? [{ how: 'copy', to, from: null, deep: true }] : [])];
+  const exact = has(/^(?:-[a-zA-Z]*T[a-zA-Z]*|--no-target-directory)$/);
+  const replaces = kind.link && has(/^(?:-[a-zA-Z]*[nh][a-zA-Z]*|--no-dereference)$/);
+  return [...from.map((f) => ({ how: 'copy', to, ...kind, deep, replaces, from: f, contents: exact || contents(f) || /[\\/]\.$/.test(f) })), ...(from.length === 0 ? [{ how: 'copy', to, from: null, deep: true }] : [])];
 }
 
 function rsync(words) {
@@ -183,7 +188,7 @@ function newItem(words) {
   const type = value(/^-(?:item\w*|type)$/i) ?? '';
   const to = [value(PS_PATH) ?? rest[0], value(/^-name$/i)].filter(Boolean).join('/');
   if (/^dir/i.test(type) || !to) return [];
-  return /link|junction/i.test(type) ? [{ how: 'copy', link: true, deep: true, from: value(/^-(?:target|val\w*)$/i) ?? null, to }] : write([to]);
+  return /link|junction/i.test(type) ? [{ how: 'copy', link: true, deep: true, contents: true, from: value(/^-(?:target|val\w*)$/i) ?? null, to }] : write([to]);
 }
 
 function rename(words) {
@@ -231,7 +236,7 @@ const PROGRAMS = {
   cp: CP, cpi: CP, copy: CP, 'copy-item': CP, gcp: CP,
   mv: MV, move: MV, mi: MV, 'move-item': MV, gmv: MV,
   ln: (words) => copies(words, { link: true }),
-  mklink: (words) => copies(withoutCmdOptions(words).reverse(), { link: true }),
+  mklink: (words) => copies(withoutCmdOptions(words).reverse(), { link: true, contents: () => true }),
   install: (words) => (words.some((w) => /^(?:-[a-zA-Z]*d|--directory)$/.test(w.text)) ? [] : copies(words, { takes: /^(?:-[a-zA-Z]*[mogtS]|--(?:mode|owner|group|target-directory|suffix))$/ })),
   rsync,
   scp: (words) => copies(words, { takes: /^-[cDFiJloPSX]$/, into: /^$/ }).filter((c) => !REMOTE.test(c.to)).map((c) => (REMOTE.test(c.from ?? '') ? { ...c, from: null } : c)),
