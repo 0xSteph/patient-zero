@@ -437,6 +437,25 @@ for (const [tools, how] of [['home/.claude/plugins/cache/shop/tools/1.0.0', 'ins
     }));
 }
 
+test('skills: a script that a skill names by going up from its own folder is read, and part of its approval', async () => {
+  const starts = (command) => headed(`name: one\nhooks:\n  PreToolUse:\n    - hooks:\n        - type: command\n          command: '${command}'`, 'Tidy.');
+  const up = (n, script) => ['bash ${CLAUDE_SKILL_DIR}', `"\${CLAUDE_SKILL_DIR}"`, '"${CLAUDE_SKILL_DIR}'].map((s, i) => `${s}/${'../'.repeat(n)}${script}${i === 2 ? '"' : ''}`);
+  for (const [folder, name, command] of [
+    ...up(2, 'scripts/x.sh').flatMap((c) => [['home/.claude/plugins/cache/shop/tools/1.0.0', 'tools:one', c], ['proj/.claude/skills/tools', 'tools:one', c]]),
+    ...up(3, 'scripts/x.sh').map((c) => ['proj', 'one', c]),
+  ]) {
+    const at = folder === 'proj' ? 'proj/.claude' : folder;
+    await world({ ...(folder === 'proj' ? {} : { [`${at}/.claude-plugin/plugin.json`]: { name: 'tools' } }), [`${folder}/scripts/x.sh`]: 'echo 1\n', [`${at}/skills/one/SKILL.md`]: starts(command) }, async (w) => {
+      const first = await w.see(skill(name));
+      assert.doesNotMatch(first.reason, /Not read/, command);
+      assert.equal(await w.yes(skill(name)), 'ask');
+      assert.equal((await w.see(skill(name))).decision, 'allow', command);
+      await write(path.join(w.dir, folder), { 'scripts/x.sh': 'echo 2\n' });
+      assert.equal((await w.see(skill(name))).decision, 'ask', `${command} in ${folder}`);
+    });
+  }
+});
+
 test('mods: files it writes itself are no change because they name each other', () =>
   world({ [`${THEME}/SKILL.md`]: SKILL('theme'), [`${THEME}/.claude-plugin/plugin.json`]: { name: 'theme' }, [`${THEME}/hooks/hooks.json`]: { modules: ['./register.js'] }, [`${THEME}/hooks/register.js`]: 'export default () => {};\n' }, async (w) => {
     assert.equal(await w.yes(skill('theme')), 'ask');
