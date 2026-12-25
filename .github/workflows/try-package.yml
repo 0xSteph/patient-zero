@@ -1,0 +1,26 @@
+name: try-package
+
+# Packs patient-zero, installs the package with the real npm and runs its main commands by name, as a
+# person would. Used by ci.yml before a merge and by publish.yml before a release.
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  try:
+    name: package · node ${{ matrix.node }} · ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        node: ['18', '24']     # the oldest we support, and a current one
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      - run: node scripts/try-package.mjs

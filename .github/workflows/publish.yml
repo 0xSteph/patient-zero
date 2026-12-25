@@ -8,12 +8,18 @@ on:
 
 permissions:
   contents: read
-  id-token: write      # npm trusted publishing: no token to store, leak or expire
 
 jobs:
+  package:
+    uses: ./.github/workflows/try-package.yml
+
   publish:
     name: publish to npm
+    needs: package
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write  # npm trusted publishing: no token to store, leak or expire
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-node@v6
@@ -22,11 +28,18 @@ jobs:
           registry-url: 'https://registry.npmjs.org'
           package-manager-cache: false
 
+      - name: The tag names the version that is published
+        if: github.ref_type == 'tag'
+        run: test "v$(node -p "require('./package.json').version")" = "$GITHUB_REF_NAME"
+
       - run: npm ci
       - run: npm test
       # Bundle a fresh IoC snapshot so --offline works at npm-install time
       - name: Refresh bundled IoCs
         run: node aggregator/build.js
+
+      - name: Try the package once more, with the fresh IoCs in it
+        run: node scripts/try-package.mjs
 
       # npm trusts this file in this repository (package settings > Trusted publisher) and adds provenance by itself
       - name: Publish
