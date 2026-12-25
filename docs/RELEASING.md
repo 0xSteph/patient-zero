@@ -15,7 +15,11 @@ A release that breaks a command is worse for a security tool than a late one. Ve
 
 ## The tag
 
-Merge first, then push the tag `vX.Y.Z` on `main`. `publish.yml` tries the package on all three systems again, and publishes only when that works.
+Merge first, then push the tag `vX.Y.Z` on `main`.
+
+If work on a later release has already started, choose "Create a merge commit" and not "Squash". After a squash, git cannot tell that the later branch already has these changes, and reports a conflict in every file that both touched.
+
+`publish.yml` tries the package on all three systems again, and publishes only when that works.
 
 ## After the tag
 
