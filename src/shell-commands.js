@@ -499,8 +499,13 @@ function xargsRunsNothing(args) {
 export const NOWHERE = /^(?:\/dev\/null|\$null|nul)$/i;
 
 /** Stricter than isReadOnly: nothing is written, copied or moved either. */
-export const onlyLooks = (command) =>
-  everyCommand(asScript(command), (name, args, c) => LOOKS.has(name) && !args.some((a) => STARTS_ANOTHER.test(a)) && c.output.every((w) => NOWHERE.test(w.text)));
+export function onlyLooks(command) {
+  const script = asScript(command);
+  return everyCommand(script, (name, args) => LOOKS.has(name) && !args.some((a) => STARTS_ANOTHER.test(a))) && writesNothing(script);
+}
+
+/** A `>` can also come after `done`, after a bracket or without any command. */
+const writesNothing = ({ commands }) => commands.every((c) => c.output.every((w) => NOWHERE.test(w.text)) && [...c.words, ...c.input, ...c.output].every((w) => w.inner.every(writesNothing)));
 
 /** Does this one command only read, so that running something later in the line is no use of what it read? */
 export function onlyReads(command) {

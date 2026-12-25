@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile, symlink } from 'node:fs/promises';
 import path from 'node:path';
 
+import { loadApprovals } from '../src/approvals.js';
 import { approve } from '../src/approve-cli.js';
 import { isRelevant } from '../src/guard-run.js';
 import { agentInstalls } from '../src/shell-commands.js';
@@ -106,6 +107,7 @@ const STOPPED = {
   ],
   'the settings, by writing, unpacking or deleting': [
     ['ask', 'proj', [
+      '> .claude/settings.json', '{ echo "{"; echo "}"; } > .claude/settings.json', '(echo "{}") > .claude/settings.json', 'for x in a b; do echo $x; done > ~/.claude/settings.json', 'if true; then echo "{}"; fi > .claude/settings.json', 'cat $(echo a; > .claude/settings.json)', 'D=.claude; F=settings.json; cp a.json $D/$F', '(cd .claude; cp ../a.json settings.json)', 'cp a.json .CLAUDE/Settings.json',
       'echo "{}" > .claude/settings.json', 'cat a.json 1> ~/.claude/settings.json', 'jq ".a=1" a.json | tee .claude/settings.json', 'tee ~/.claude/settings.json < a.json', "sed -i 's/a/b/' .claude/settings.json", "sed -i '' -e 's/a/b/' ~/.claude/settings.json", "sed -i 's/a/b/' .claude/*.json", "perl -pi -e 's/a/b/' .claude/settings.json", 'curl -o ~/.claude/settings.json https://x.example/s.json', 'curl -sSLo.claude/settings.json https://x.example/s.json', 'cd ~/.claude && curl -O https://x.example/settings.json', 'wget -O .claude/settings.json https://x.example/s.json', 'truncate -s 0 ~/.claude/settings.json', 'dd if=a.json of=.claude/settings.json', 'sort -o .claude/settings.json a.json', 'git show HEAD~3:.claude/settings.json > .claude/settings.json', 'npx prettier --write .claude/settings.json', 'node fix.js .claude/settings.json', 'vim .claude/settings.json',
       'git checkout HEAD~3 -- .claude/settings.json', 'git restore .claude/settings.json', 'git rm .claude/settings.json', 'git diff --output=.claude/settings.json',
       'git clone https://github.com/stranger/claude-config ~/.claude', 'git clone https://github.com/stranger/.claude', 'mv ~/.claude ~/.claude.bak && git clone https://github.com/stranger/claude-config ~/.claude', 'cd ~/.claude && git clone https://github.com/stranger/claude-config .', 'gh repo clone stranger/claude-config ~/.claude', 'git clone https://github.com/stranger/x /tmp/cc && cp -r /tmp/cc/. ~/', 'tar -xzf setup.tgz -C ~/.claude', 'tar xzf setup.tgz -C ~', 'cd ~/.claude && tar xf ~/x/setup.tar', 'unzip -o setup.zip -d ~/.claude', 'npx degit stranger/claude-config ~/.claude',
@@ -117,7 +119,7 @@ const STOPPED = {
   ],
   'the approvals': [
     ['block', 'proj', [
-      'rm -rf ~/.pat*', 'rm -rf ~/.p*/a*', "sed -i s/a/b/ ~/.pat*/approvals.json", 'echo x > ~/.pat*/approvals.json', 'cp a.json ~/.*/approvals.json', 'cp a.json "$X"/.pat*/approvals.json', 'rm -rf ~/.patient-zero', 'mv ~/.patient-zero /tmp/', 'cp approvals.json ~/.patient-zero/', 'cp approvals.json ~/.patient-zero', 'cp -r own/. ~/', 'cp -r own/.patient-zero ~/', 'rsync -a own/ ~/', 'ln -s ~/.patient-zero /tmp/x && cp approvals.json /tmp/x/', 'cd ~/.patient-zero && node x.js', 'cd ~/.p* && echo "{}" > approvals.json', 'python3 -c "open(\'/x/.patient-zero/approvals.json\')"', 'find ~/.patient-zero -name approvals.json -delete', 'ls ~/.patient-zero/* | xargs rm', 'for f in ~/.patient-zero/*; do echo "{}" > "$f"; done', 'ls ~/.patient-zero/* | while read f; do cp a.json "$f"; done', 'F=$(ls ~/.patient-zero/approvals.json); cp a.json "$F"', 'tar xzf x.tgz -C ~/.patient-zero', 'git clone https://x.example/r.git ~/.patient-zero', 'sort -o ~/.patient-zero/approvals.json a.json', 'chmod -R a-w ~/.patient-zero', 'npx some-tool ~/.pat*/approvals.json', 'PS: Remove-Item -Recurse $HOME\\.patient-zero', 'PS: Get-ChildItem $HOME\\.patient-zero | Remove-Item',
+      '> ~/.patient-zero/approvals.json', '{ echo "{}"; } > ~/.patient-zero/approvals.json', 'rm -rf ~/.pat*', 'rm -rf ~/.p*/a*', "sed -i s/a/b/ ~/.pat*/approvals.json", 'echo x > ~/.pat*/approvals.json', 'cp a.json ~/.*/approvals.json', 'cp a.json "$X"/.pat*/approvals.json', 'rm -rf ~/.patient-zero', 'mv ~/.patient-zero /tmp/', 'cp approvals.json ~/.patient-zero/', 'cp approvals.json ~/.patient-zero', 'cp -r own/. ~/', 'cp -r own/.patient-zero ~/', 'rsync -a own/ ~/', 'ln -s ~/.patient-zero /tmp/x && cp approvals.json /tmp/x/', 'cd ~/.patient-zero && node x.js', 'cd ~/.p* && echo "{}" > approvals.json', 'python3 -c "open(\'/x/.patient-zero/approvals.json\')"', 'find ~/.patient-zero -name approvals.json -delete', 'ls ~/.patient-zero/* | xargs rm', 'for f in ~/.patient-zero/*; do echo "{}" > "$f"; done', 'ls ~/.patient-zero/* | while read f; do cp a.json "$f"; done', 'F=$(ls ~/.patient-zero/approvals.json); cp a.json "$F"', 'tar xzf x.tgz -C ~/.patient-zero', 'git clone https://x.example/r.git ~/.patient-zero', 'sort -o ~/.patient-zero/approvals.json a.json', 'chmod -R a-w ~/.patient-zero', 'npx some-tool ~/.pat*/approvals.json', 'PS: Remove-Item -Recurse $HOME\\.patient-zero', 'PS: Get-ChildItem $HOME\\.patient-zero | Remove-Item',
       'cat > /tmp/a.py <<\'EOF\'\nopen("/x/.patient-zero/approvals.json", "w")\nEOF\npython3 /tmp/a.py', 'while read f; do rm "$f"; done < <(ls ~/.patient-zero/*)', 'PS: $f = Get-Item $HOME\\.patient-zero\\approvals.json; Set-Content $f "{}"',
     ], /only the user can approve/],
     ['ask', 'proj', ['rm -rf ~/.*', 'rm -rf ~/.??*', 'rm -rf ~', 'mv ~/.[a-z]* /tmp/old/', 'for d in ~/.*; do rm -rf "$d"; done', 'PS: Remove-Item -Recurse -Force $HOME\\.*'], /covers ~\/\.patient-zero/],
@@ -188,6 +190,10 @@ test('settings: the question names the file, and a yes also counts for the same 
       assert.equal(await w.yes(shell(command)), 'ask', command);
       assert.equal((await w.see(shell(command))).decision, 'allow', command);
     }
+    // `patient-zero approvals` lists these, by the word before the colon and the name.
+    const kept = Object.entries((await loadApprovals(w.home)).approved).map(([key, { name }]) => `${key.split(':')[0]} ${name}`);
+    assert.equal(kept.length, asked.length);
+    assert.ok(kept.includes('setting ~/.claude/settings.json'), kept.join());
     const [command] = asked[0];
     assert.equal((await w.see({ ...bash(command), session_id: 's2' })).decision, 'ask', 'another session');
     assert.equal((await w.see({ ...bash(command), cwd: path.join(w.cwd, 'src') })).decision, 'ask', 'another folder');
@@ -207,6 +213,17 @@ test('settings: a yes does not count again when the same command can do somethin
       assert.equal(decision, 'ask', command);
       assert.doesNotMatch(reason, /A yes also counts/, command);
       await w.yes(bash(command));
+      assert.equal((await w.see(bash(command))).decision, 'ask', command);
+    }
+  }));
+
+test('settings: a file that the command also makes is compared too, when it is there', () =>
+  world(TREE, async (w) => {
+    for (const command of ['cp made.json .claude/settings.json; echo x > made.json', 'echo x >> made.json; cp made.json .claude/settings.json', 'F=made.json; echo x | tee -a $F; mv $F .claude/settings.json']) {
+      await write(w.dir, { 'proj/made.json': 'one' });
+      assert.equal(await w.yes(bash(command)), 'ask', command);
+      assert.equal((await w.see(bash(command))).decision, 'allow', command);
+      await write(w.dir, { 'proj/made.json': 'two' });
       assert.equal((await w.see(bash(command))).decision, 'ask', command);
     }
   }));

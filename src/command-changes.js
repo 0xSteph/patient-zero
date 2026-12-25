@@ -359,8 +359,8 @@ export async function changesIn(command, { cwd, home }) {
 }
 
 /**
- * The text of a command and the content of every file it names, except the settings, which it changes itself, and
- * files that it makes. Null when there is more to it than that.
+ * The text of a command and the content of every file it names, except the settings, which it changes itself.
+ * Null when there is more to it than that.
  */
 async function printOf(places, sources, text) {
   const { disk, steps } = places;
@@ -381,11 +381,12 @@ async function printOf(places, sources, text) {
   }
   const hash = createHash('sha256').update(text);
   for (const file of files) {
-    if (makes.has(file)) continue;
     const info = await stat(file).catch(() => null);
-    // One that is not there yet could be anything by the time it is used.
-    if (sources.has(file) && !info?.isFile()) return null;
-    if (!info?.isFile()) continue;
+    if (!info?.isFile()) {
+      // One that is not there yet could be anything by the time it is used, unless it is made here.
+      if (sources.has(file) && !makes.has(file)) return null;
+      continue;
+    }
     if (info.size > MAX_COMPARED) return null;
     hash.update(`\0${file}\0`).update(await readFile(file));
   }

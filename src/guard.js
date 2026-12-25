@@ -365,9 +365,9 @@ async function shellCommand(event, ctx) {
 async function changedSettings({ settings, print }, { home, session }) {
   const reason = `patient-zero: this changes Claude Code's own settings (${names(settings)}), which can switch this guard off or let things run without asking. Allow it only if you asked for it.`;
   if (!print) return ask(reason);
-  const key = keyFor('mcp', `settings:${session}:${print}`);
+  const key = `setting:${session}:${print}`;
   if (stillCounts((await loadApprovals(home)).approved[key])) return ALLOW;
-  return ask(`${reason}\nA yes also counts for the same command later in this session.`, { key, records: { [key]: { name: 'settings', files: {}, at: now() } } });
+  return ask(`${reason}\nA yes also counts for the same command later in this session.`, { key, records: { [key]: { name: names(settings), files: {}, at: now() } } });
 }
 
 /** Does it run one of the patient-zero commands that are for the person alone? */
