@@ -152,8 +152,20 @@ export async function serverParts(s) {
   if (s.env) parts['its environment settings'] = hash(withoutCredentials(s.env));
   if (s.headers) parts['its request headers'] = hash(withoutCredentials(s.headers));
   for (const [name, sha] of await localCode(s)) parts[name] = sha;
+  const registries = await registriesOf(s);
+  if (registries.length > 0) parts['the registry its packages come from'] = hash(registries);
   parts[COVERS] = 'files by name';
   return parts;
+}
+
+/**
+ * Where its packages come from, when the folder it is set up in says so. A `.npmrc` that comes later can put another
+ * package under the same name. The folder of the session is left out: one server, used in many projects, would be
+ * asked about in each of them again.
+ */
+async function registriesOf(s) {
+  const packages = await withRegistry(packagesOfServer(s), { ...s, bases: (s.bases ?? []).slice(0, 1) }, commandsOf(s).join(' '));
+  return packages.filter((pkg) => pkg.server).map((pkg) => [pkg.name, pkg.server]);
 }
 
 const hash = (value) => createHash('sha256').update(JSON.stringify(value) ?? '').digest('hex');
@@ -170,7 +182,7 @@ export function changedParts(approved, now) {
   const isOlder = approved[COVERS] !== now[COVERS];
   const isDropped = (k) => isOlder && !(k in now) && k.startsWith('the file ');
   const changed = [...new Set([...Object.keys(approved), ...Object.keys(now)])].filter((k) => k !== COVERS && approved[k] !== now[k] && !isDropped(k));
-  const isMore = isOlder && changed.length > 0 && changed.every((k) => /^the (?:file|script) /.test(k) && !(k in approved));
+  const isMore = isOlder && changed.length > 0 && changed.every((k) => /^the (?:file|script|registry) /.test(k) && !(k in approved));
   return isMore ? null : changed;
 }
 
