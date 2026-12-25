@@ -1,8 +1,9 @@
 import { readdir, stat } from 'node:fs/promises';
 import path from 'node:path';
-import { allowPrints, approvedAtInstall, compareFiles, keyFor, loadApprovals, loadConfig, recordAnswer, rememberQuestion, rememberTyped, removedFiles, stateDir, stillCounts, typedAgain, updateApprovals } from './approvals.js';
+import { allowPrints, approvedAtInstall, compareFiles, keyFor, loadApprovals, loadConfig, recordAnswer, rememberQuestion, rememberTyped, removedFiles, stillCounts, typedAgain, updateApprovals } from './approvals.js';
 import { describe, DOWNLOAD_AND_RUN, emptyCapabilities, newAbilities } from './capabilities.js';
-import { patternReaches, skillsInCommand } from './command-paths.js';
+import { changesIn } from './command-changes.js';
+import { skillsInCommand } from './command-paths.js';
 import { collect } from './components.js';
 import { trackedFiles } from './git-index.js';
 import { checkServerPackage, describeServer, launchLine, serverKey, serverName, serversOnDisk, serverStatus } from './mcp-servers.js';
@@ -10,7 +11,7 @@ import { within } from './mods.js';
 import { installedPlugins } from './plugin-finder.js';
 import { addedByMarketplace, asLoaded, ENTRY, entriesIn, entrySource, MANIFEST, marketplaceSource, pin, pluginEntries } from './plugin-source.js';
 import { checkTree, filesUnder, fingerprint } from './repo-check.js';
-import { agentInstalls, guardCommands, isReadOnly, nestedCommands, onlyLooks, shellWords } from './shell-commands.js';
+import { agentInstalls, guardCommands, isReadOnly, nestedCommands, shellWords, typesIntoClaude } from './shell-commands.js';
 import { fromPowerShell, parse } from './shell-syntax.js';
 import { findSkill, isBuiltIn, marketplaceOwner, projectFolder, realPath as real } from './skill-finder.js';
 import { fetchSource, parseSource } from './skill-source.js';
@@ -310,11 +311,14 @@ async function shellCommand(event, ctx) {
   const raw = String(event.tool_input?.command ?? '');
   if (!raw.trim()) return ALLOW;
   const command = parse(event.tool_name === 'PowerShell' ? fromPowerShell(raw) : raw);
-  if (await touchesGuard(command, ctx)) return block('patient-zero: only the user can approve skills or change the guard. Tell them what you wanted to do and let them run it in their own terminal.');
+  const changes = await changesIn(command, ctx);
+  if (changes.guard === 'changes' || approvesItself(command)) return block('patient-zero: only the user can approve skills or change the guard. Tell them what you wanted to do and let them run it in their own terminal.');
 
   const installs = await each(agentInstalls(command, ctx.cwd), (i) => checkInstall(i, ctx));
-  if (changesSettings(command)) installs.push(ask("patient-zero: this changes Claude Code's own settings, which can switch this guard off or let things run without asking. Allow it only if you asked for it."));
-  if (nestedCommands(command).some(({ text }) => /\bclaude(?:\.exe|\.cmd)?["']?\s[^;&|]*?(?:-p|--print)\b[^;&|]*?["'\s]\/[\w-]/.test(text))) installs.push(ask('patient-zero: this starts another Claude and types a skill or command into it. Allow it only if you asked for it.'));
+  installs.push(...(await each(changes.brought, (b) => checkBrought(b, ctx))));
+  if (changes.guard === 'covers') installs.push(ask('patient-zero: this also covers ~/.patient-zero, where your approvals are kept. Without them you are asked about everything again. Allow it only if you want to change all of these files.'));
+  if (changes.settings.length > 0) installs.push(ask("patient-zero: this changes Claude Code's own settings, which can switch this guard off or let things run without asking. Allow it only if you asked for it."));
+  if (typesIntoClaude(command)) installs.push(ask('patient-zero: this starts another Claude and types a skill or command into it. Allow it only if you asked for it.'));
   const worst = combine(installs);
   if (worst.decision === 'block') return worst;
 
@@ -334,31 +338,23 @@ async function shellCommand(event, ctx) {
   ]);
 }
 
-async function touchesGuard(command, { cwd, home }) {
-  // Every part has to be harmless: a first line that reads says nothing about the second.
-  if (onlyLooks(command)) return false;
-  if (!isReadOnly(command)) {
-    const parts = nestedCommands(command);
-    if (parts.some(({ text }) => /(?:\bpatient-zero(?:@[\w.-]+)?|\bp0|patient-zero[\\/]bin[\\/]cli\.js["']?)\s+(?:approve|trust|install-guard)(?![\w.-])/.test(text))) return true;
-    if (parts.some((c) => guardCommands(c).some((name) => /^(?:approve|trust|install-guard)$/.test(name)))) return true;
-    // Python can pretend to be a terminal, which is what these commands ask for.
-    if ([/\bpty\b/, /\bpatient-zero\b/, /\b(?:approve|trust|install-guard)\b/].every((re) => re.test(command.text))) return true;
-  }
-  return /\.patient-zero\b/i.test(command.text) || within(await real(stateDir(home)), await real(cwd)) || patternReaches(command, { cwd, home }, stateDir(home));
+/** Does it run one of the patient-zero commands that are for the person alone? */
+function approvesItself(command) {
+  if (isReadOnly(command)) return false;
+  const parts = nestedCommands(command);
+  if (parts.some(({ text }) => /(?:\bpatient-zero(?:@[\w.-]+)?|\bp0|patient-zero[\\/]bin[\\/]cli\.js["']?)\s+(?:approve|trust|install-guard)(?![\w.-])/.test(text))) return true;
+  if (parts.some((c) => guardCommands(c).some((name) => /^(?:approve|trust|install-guard)$/.test(name)))) return true;
+  // Python can pretend to be a terminal, which is what these commands ask for.
+  return [/\bpty\b/, /\bpatient-zero\b/, /\b(?:approve|trust|install-guard)\b/].every((re) => re.test(command.text));
 }
 
-/** Commands that write to the files where hooks, permissions and MCP servers are set. */
-function changesSettings(command) {
-  return nestedCommands(command).some((c) => /\.claude[\\/]settings(?:\.local)?\.json|\.claude\.json|managed-settings|\bdisableAllHooks\b/.test(c.text) && !onlyLooks(c));
+/** Skills are checked when they are used. A mod starts with the next session, so a copy is the last moment to ask. */
+async function checkBrought({ dir, shown }, ctx) {
+  const { mods } = (await isFolder(dir)) ? await collect(dir) : { mods: [] };
+  return mods.length > 0 ? checkSource(() => ({ type: 'local', path: dir }), ctx, `folder "${clean(shown)}"`) : ALLOW;
 }
 
-async function checkInstall({ kind, value, command, ref, catalogue, marketplace }, ctx) {
-  if (kind === 'copy') {
-    // Skills are checked when they are used. A mod starts with the next session, so this is the last moment to ask.
-    const dir = path.resolve(ctx.cwd, expandHome(value, ctx));
-    const { mods } = (await isFolder(dir)) ? await collect(dir) : { mods: [] };
-    return mods.length > 0 ? checkSource(() => ({ type: 'local', path: dir }), ctx, `folder "${clean(value)}"`) : ALLOW;
-  }
+async function checkInstall({ kind, value, command, ref, catalogue, clone, marketplace }, ctx) {
   if (kind === 'opaque') return ask(`patient-zero: "${clean(value)}" cannot be checked before it is installed. It will be checked when it is first used.`);
   if (kind === 'mcp') {
     if (DOWNLOAD_AND_RUN.test(command)) return block(`patient-zero blocked this: the MCP server "${clean(value)}" would download code and run it: ${clean(command)}`);
@@ -369,9 +365,13 @@ async function checkInstall({ kind, value, command, ref, catalogue, marketplace 
     return ask([`patient-zero: this adds the MCP server "${clean(value)}", which runs on your machine whenever Claude Code is open.`, ...indent([...describeServer(server), ...(pkg ? [pkg.line] : [])])].join('\n'));
   }
   if (kind === 'plugin') return checkPlugin(value, ctx, { marketplace });
-  const source = () => (catalogue ? marketplaceSource(value) : pin(parseSource(value), ref ?? parseSource(value).ref));
-  return checkSource(source, ctx, `source "${clean(value)}"`);
+  const parsed = () => (clone && GIT_ADDRESS.test(value) && !githubRepo(value) ? { type: 'git', url: value } : parseSource(value));
+  const source = () => (catalogue ? marketplaceSource(value) : pin(parsed(), ref ?? parsed().ref));
+  return checkSource(source, ctx, `source "${clean(value)}"`, { any: clone });
 }
+
+/** What git can fetch. An address without .git at the end is a website for `skills add`, but not for `git clone`. */
+const GIT_ADDRESS = /^(?:(?:https?|ssh|git):\/\/|git@[\w.-]+:)[^\s\0]+$/;
 
 /**
  * @param {{ marketplace?: string, root?: string, neededBy?: string, seen?: Set<string> }} from
@@ -423,8 +423,11 @@ async function checkEntry(hit, ctx, label, { seen, fetched }) {
 
 const cannotCheck = (label, err) => block(`patient-zero could not check the ${label}: ${clean(err.message)}. The install was stopped because it could not be verified.`);
 
-/** @param {() => Object} source gives a source as fetchSource takes it, or throws when there is none */
-async function checkSource(source, { iocs, home, cwd, fetchOptions }, label, { hit, needs } = {}) {
+/**
+ * @param {() => Object} source gives a source as fetchSource takes it, or throws when there is none
+ * @param {{ hit?: Object, needs?: Object[], any?: boolean }} [more] `any` when it can be something without skills
+ */
+async function checkSource(source, { iocs, home, cwd, fetchOptions }, label, { hit, needs, any } = {}) {
   let parsed;
   let fetched;
   let loaded;
@@ -442,7 +445,7 @@ async function checkSource(source, { iocs, home, cwd, fetchOptions }, label, { h
     if (loaded.added) for (const { artifact } of result.findings) if (artifact.file === MANIFEST) artifact.file = `${MANIFEST}, or ${ENTRY}`;
     const bad = malicious(result, label);
     if (bad) return bad;
-    if (result.scanned.skills_found + result.scanned.agent_parts_found === 0) return block(`patient-zero found nothing it could check in the ${label}, so it was stopped. Tell the user.`);
+    if (result.scanned.skills_found + result.scanned.agent_parts_found === 0) return any ? ALLOW : block(`patient-zero found nothing it could check in the ${label}, so it was stopped. Tell the user.`);
 
     const prints = result.skillDirs.map((dir) => fingerprint(filesUnder(result.files, dir)));
     const { trusted } = await loadApprovals(home);
@@ -474,8 +477,6 @@ async function checkSource(source, { iocs, home, cwd, fetchOptions }, label, { h
     await loaded.cleanup();
   }
 }
-
-const expandHome = (p, { home }) => p.replace(/^~(?=[\\/]|$)/, () => home).replace(/^\$(?:HOME|\{HOME\})(?=[\\/]|$)/, () => home);
 
 // ---------- MCP servers ----------
 

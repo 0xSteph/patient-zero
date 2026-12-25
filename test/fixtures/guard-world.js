@@ -25,7 +25,8 @@ export async function write(dir, tree) {
 
 /** Runs events the way the hook does, with a person who says yes when `yes` is called. */
 export async function world(tree, fn) {
-  const dir = await mkdtemp(path.join(tmpdir(), 'p0-decide-'));
+  // Without "p0" in it, which would make every command one that the guard looks at.
+  const dir = await mkdtemp(path.join(tmpdir(), 'decide-'));
   const w = { dir, home: path.join(dir, 'home'), cwd: path.join(dir, 'proj'), n: 0 };
   w.see = async (event, options = {}) => {
     const full = { hook_event_name: 'PreToolUse', session_id: 's1', tool_use_id: `t${(w.n += 1)}`, cwd: w.cwd, ...event };
