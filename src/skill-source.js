@@ -51,7 +51,7 @@ export async function typedSource(source, { cwd = process.cwd() } = {}) {
 }
 
 /** The address of a source that is not on this machine, for a report: without a login that is written into it. */
-export const shownAddress = ({ url }) => url?.replace(/^(\w+:\/\/)[^/@]*@/, '$1').replace(/^(https:\/\/github\.com\/.+)\.git$/, '$1');
+export const shownAddress = ({ url }) => url?.replace(/^(\w+:\/\/)[^/]*@/, '$1').replace(/^(https:\/\/github\.com\/.+)\.git$/, '$1');
 
 /**
  * Download a skill source into a temporary folder without running anything from it.
