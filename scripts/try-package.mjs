@@ -14,7 +14,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir, userInfo } from 'node:os';
 import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const asked = process.argv[2];
@@ -26,8 +26,8 @@ const project = at('my project');
 // npm hands its own settings down to what it starts. The other variable is for the tool to set.
 const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^npm_|^NoDefaultCurrentDirectoryInExePath$|^CLAUDE/i.test(key)));
 // Approvals are kept where the system says the home folder is, whatever HOME says. So the system's answer is replaced too.
-const standIn = at('home-folder.mjs');
-Object.assign(env, { NODE_OPTIONS: `--import=${pathToFileURL(standIn)}`, HOME: home, USERPROFILE: home, NO_COLOR: '1', npm_config_audit: 'false', npm_config_fund: 'false', npm_config_update_notifier: 'false' });
+const standIn = at('home-folder.cjs');
+Object.assign(env, { NODE_OPTIONS: `--require "${standIn.replaceAll('\\', '/')}"`, HOME: home, USERPROFILE: home, NO_COLOR: '1', npm_config_audit: 'false', npm_config_fund: 'false', npm_config_update_notifier: 'false' });
 
 /** Every file in the guard's folder in the real home folder, with the time it was changed. */
 function realState() {
@@ -63,7 +63,7 @@ try {
   const skill = (name) => `---\nname: ${name}\ndescription: Demo\n---\n\nRun \`scripts/run.sh\`.\n`;
   const lock = (name, version) => ({ lockfileVersion: 3, packages: { '': {}, [`node_modules/${name}`]: { version } } });
   write({
-    'home-folder.mjs': `import { syncBuiltinESMExports } from 'node:module';\nimport os from 'node:os';\nconst real = os.userInfo;\nos.userInfo = (...a) => ({ ...real(...a), homedir: ${JSON.stringify(home)} });\nsyncBuiltinESMExports();\n`,
+    'home-folder.cjs': `const os = require('node:os');\nconst real = os.userInfo;\nos.userInfo = (...a) => ({ ...real(...a), homedir: ${JSON.stringify(home)} });\nrequire('node:module').syncBuiltinESMExports();\n`,
     'home/x': '',
     'my project/package.json': { name: 'project', version: '1.0.0' },
     'skills/good/SKILL.md': skill('good'),
