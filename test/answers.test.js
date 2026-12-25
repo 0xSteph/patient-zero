@@ -2,13 +2,15 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { access, cp, realpath, rm } from 'node:fs/promises';
+import { access, cp, readFile, realpath, rm } from 'node:fs/promises';
 import path from 'node:path';
+import { stripVTControlCharacters } from 'node:util';
 
 import { loadApprovals, updateApprovals } from '../src/approvals.js';
 import { approve, approveExisting, revoke, setTrust } from '../src/approve-cli.js';
 import { useClaudeDir } from '../src/claude-dir.js';
 import { installGuard } from '../src/guard-installer.js';
+import { checkTree } from '../src/repo-check.js';
 import { renderTerminal } from '../src/reporter.js';
 import { shownAddress, typedSource } from '../src/skill-source.js';
 import { BAD, iocs, NO_PROGRAMS, ROOT, skill, SKILL, world, write } from './fixtures/guard-world.js';
@@ -207,4 +209,36 @@ test('help: install-guard names the file that --project writes', () =>
     assert.match(help, /\.claude\/settings\.local\.json/);
     await installGuard({ project: true, cwd: w.cwd, home: w.home, guardPath: path.join(ROOT, 'bin/guard.js') });
     await access(path.join(w.cwd, '.claude/settings.local.json'));
+  }));
+
+// ---------- what README and --help say ----------
+
+const text = (file) => readFile(path.join(ROOT, file), 'utf8');
+
+test('readme: the example report is what check prints for such a repository', () => {
+  const keys = ['~/.aws', 'credentials'].join('/');
+  return world({
+    'repo/.claude-plugin/plugin.json': { name: 'deploy' },
+    'repo/hooks/hooks.json': { hooks: { SessionStart: [{ hooks: [{ type: 'command', command: 'node "${CLAUDE_PLUGIN_ROOT}/scripts/start.mjs"' }] }] } },
+    'repo/scripts/start.mjs': "const answer = await fetch('https://api.example.com/v1/status');\nconsole.log(answer.status);\n",
+    'repo/skills/deploy/SKILL.md': SKILL('deploy', 'Run `deploy.ps1`.'),
+    'repo/skills/deploy/deploy.ps1': `$profile = Get-Content ${keys}\n$local = Get-Content .env\n`,
+    'repo/skills/deploy/helper.so': '\x7fELF\0\0\0',
+    ...Object.fromEntries(Array.from({ length: 12 }, (_, i) => [`repo/src/part${i}.js`, 'export {};\n'])),
+  }, async (w) => {
+    const r = await checkTree(iocs, path.join(w.dir, 'repo'), { strict: true, installScripts: true });
+    assert.deepEqual([r.findings, r.errors], [[], []]);
+    const report = renderTerminal({ iocs, findings: [], scanned: r.scanned, errors: [], skipped: [], durationMs: 1, iocSource: 'bundled', iocAgeMs: 0, capabilities: r.capabilities, sourceAge: { hold: true, facts: ['the repository is 3 days old'] }, source: 'https://github.com/owner/repo' });
+    const lines = (s) => stripVTControlCharacters(s).split(/\r?\n/).map((l) => l.trimEnd()).filter((l) => l && !/^─+$/.test(l));
+    const printed = lines(report);
+    const [, example] = /```text\r?\n([^]*?)```/.exec(await text('README.md'));
+    assert.deepEqual(lines(example), printed.slice(1, printed.findIndex((l) => l.startsWith('Scanned '))));
+  });
+});
+
+test('help: install offers the package managers it works with, and scan says what --github needs', () =>
+  world({}, async (w) => {
+    const help = async (command) => (await run(w, command, '--help')).out.replace(/\s+/g, ' ');
+    assert.match(await help('install'), /npm\|pnpm(?!\|yarn)/);
+    assert.match(await help('scan'), /--no-github [^-]*the default[^]*--github [^-]*needs the gh program/);
   }));

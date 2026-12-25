@@ -197,7 +197,7 @@ There is no such switch in your own settings. `disableAllHooks` stops mods, but 
 | `UserPromptExpansion` | Skills and commands you type yourself |
 | `PreSkillShellCommand` | Commands inside a skill that run while it loads |
 | `PostToolUse`, `PostToolUseFailure` | Record what you said yes to, also when it then failed |
-| `SessionStart` | Lists plugins, mods and MCP servers you have not approved |
+| `SessionStart` | Lists plugins, mods and MCP servers you have not approved, and plugins that changed since |
 
 After you update patient-zero, run `install-guard` again. That adds events a newer version needs.
 

@@ -32,17 +32,20 @@ A name such as `skills/pdf` is taken for a GitHub repository. If there is also a
 It reads what Claude Code would act on: skills, rules, hooks, plugins, mods, MCP servers, commands, agents and project settings, and the scripts those start or tell Claude to run. Then it tells you what the thing can do:
 
 ```text
+Checked      https://github.com/owner/repo
+
 ⚠️   No known threats found, but read the warnings below. 1 file could not be read.
 
 What it can do
   New source   the repository is 3 days old
-  Runs         2 scripts (Node, PowerShell)
+  Runs         2 scripts (PowerShell, Node)
   Starts       by itself: when a session opens
   Reads        your AWS keys, .env files
   Contacts     api.example.com
-  Not read     1 file (helper.pyc)
+  Not read     1 file (skills/deploy/helper.so)
   Not opened   12 other code files
   Warning: It can read credentials and also reach the internet.
+  Warning: It contains compiled code that cannot be read.
 ```
 
 "Not read" is what could not be read, such as compiled code, a submodule or a link that leads out of the folder. "Not opened" is code that nothing seems to start. [What is read, and what is not](docs/SKILLS.md#what-is-read).
@@ -155,7 +158,7 @@ For a pre-commit hook, run `npx patient-zero install-hook` (husky, lefthook, pre
 | **Things that start by themselves** | Hooks, plugins, mods, background monitors, VS Code tasks and risky project settings, with the scripts they start. Also your installed plugins and the hooks in your own settings |
 | **MCP servers** | Claude, Cursor, VS Code, Cline, Windsurf, Codex and Gemini configs, and the npm or PyPI packages that servers and hooks start |
 | **Your machine** | Known malware processes and files left behind |
-| **GitHub account** | Repositories created with stolen credentials. Off unless you add `--github` |
+| **GitHub account** | Repositories created with stolen credentials. Off unless you add `--github`, which needs GitHub's own `gh` program, signed in |
 
 Package versions are checked against two sources:
 
@@ -176,7 +179,9 @@ With `--ai`, the contents of the files being checked go to Anthropic through you
 |---|---|
 | `0` | Finished, nothing at medium severity or above |
 | `1` | Something was found at medium or above. For `install`, nothing was installed |
-| `2` | The scan could not finish. Don't read this as clean |
+| `2` | It could not finish, or the command was not understood. Don't read this as clean |
+
+Once `install` has found nothing and starts your package manager, it exits with that program's own code. A `1` can then also mean that npm itself failed.
 
 ## If it finds something
 
