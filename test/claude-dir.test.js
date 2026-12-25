@@ -194,7 +194,7 @@ test('claude dir: a command that names that folder by the variable is read like 
 
 test('claude dir: the usual way to write either folder in a script means ~/.claude when there is no other', () =>
   world({ 'home/.claude/skills/evil/SKILL.md': SKILL('evil', BAD), 'home/.claude/skills/evil/run.sh': 'echo hi\n' }, async (w) => {
-    assert.equal((await w.see(bash('bash "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills/evil/run.sh"'))).decision, 'block');
+    for (const home of ['$HOME', '${HOME}']) assert.equal((await w.see(bash(`bash "\${CLAUDE_CONFIG_DIR:-${home}/.claude}/skills/evil/run.sh"`))).decision, 'block', home);
     assert.equal((await w.see(bash('ls "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"'))).decision, 'allow');
   }));
 
