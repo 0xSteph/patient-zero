@@ -2,12 +2,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { cp, realpath, rm } from 'node:fs/promises';
+import { access, cp, realpath, rm } from 'node:fs/promises';
 import path from 'node:path';
 
 import { loadApprovals, updateApprovals } from '../src/approvals.js';
-import { approve, approveExisting, revoke } from '../src/approve-cli.js';
+import { approve, approveExisting, revoke, setTrust } from '../src/approve-cli.js';
 import { useClaudeDir } from '../src/claude-dir.js';
+import { installGuard } from '../src/guard-installer.js';
 import { renderTerminal } from '../src/reporter.js';
 import { shownAddress, typedSource } from '../src/skill-source.js';
 import { BAD, iocs, NO_PROGRAMS, ROOT, skill, SKILL, world, write } from './fixtures/guard-world.js';
@@ -135,4 +136,75 @@ test('check: an address is shown as the source, and a source it does not know ge
       assert.equal(r.code, 2, name);
       assert.match(r.out, /unsupported skill source[\s\S]*owner\/repo[\s\S]*https:\/\/[\s\S]*\.\/folder/, name);
     }
+  }));
+
+// ---------- trust, approve and mistyped commands ----------
+
+test('trust: one repository, an address or an @name is answered with the account it belongs to', () =>
+  world({ 'proj/skills/mine/SKILL.md': SKILL('mine') }, async (w) => {
+    for (const on of [true, false]) {
+      for (const what of ['obra/superpowers', 'github:obra/superpowers', 'https://github.com/obra', 'https://github.com/obra/superpowers.git', 'github.com/obra', 'git@github.com:obra/superpowers.git', '@obra']) {
+        await assert.rejects(setTrust(what, on, w), new RegExp(`whole GitHub account[^]*patient-zero ${on ? 'trust' : 'untrust'} github:obra$`), what);
+      }
+    }
+    assert.equal((await setTrust('skills/mine', true, w)).kind, 'folder');
+    assert.deepEqual((await loadApprovals(w.home)).trusted.filter((t) => /obra/i.test(t)), []);
+  }));
+
+test('trust: the name of something installed here is not taken for a GitHub account', () =>
+  world({ 'home/.claude/skills/release/SKILL.md': SKILL('release'), 'proj/.claude/commands/ship.md': 'Ship it.\n', 'home/.claude/plugins/cache/shop/tools/1.0.0/.claude-plugin/plugin.json': { name: 'tools' }, 'proj/.mcp.json': { mcpServers: { db: { command: 'node', args: ['x.mjs'] } } } }, async (w) => {
+    for (const [name, kind] of [['release', 'skill'], ['ship', 'command'], ['tools', 'plugin'], ['db', 'MCP server']]) {
+      await assert.rejects(setTrust(name, true, w), new RegExp(`"${name}" is also a ${kind} on this machine[^]*patient-zero approve ${name}[^]*patient-zero trust github:${name}`), name);
+      assert.equal((await setTrust(`github:${name}`, true, w)).value, name);
+    }
+    assert.equal((await setTrust('someone', true, w)).kind, 'GitHub account');
+  }));
+
+test('untrust: says so when nothing was trusted, and does not mind capital letters', () =>
+  world({ 'proj/mine/x': '' }, async (w) => {
+    assert.equal((await setTrust('nobody', false, w)).changed, false);
+    assert.equal((await setTrust('./mine', false, w)).changed, false);
+    await setTrust('github:Obra', true, w);
+    assert.equal((await setTrust('obra', false, w)).changed, true);
+    assert.deepEqual((await loadApprovals(w.home)).trusted, ['anthropics', 'claude.ai']);
+  }));
+
+test('approve: a name that is not found is answered with how names are written and where it looked', () =>
+  world({}, async (w) => {
+    await assert.rejects(again('nosuch', w), (err) => {
+      for (const part of ['nothing called "nosuch"', 'plugin:skill', w.cwd, path.join(w.home, '.claude')]) assert.ok(err.message.includes(part), `${part}\n${err.message}`);
+      return true;
+    });
+  }));
+
+test('commands: one that does not exist is named, with the one that was probably meant', () =>
+  world({}, async (w) => {
+    for (const [args, answer] of [
+      [['chek', 'x'], /unknown command "chek"\. Did you mean "check"\?/],
+      [['scna'], /unknown command "scna"\. Did you mean "scan"\?/],
+      [['aprove', 'tidy'], /unknown command "aprove"\. Did you mean "approve"\?/],
+      [['some/repo'], /unknown command "some\/repo"\. To check a repository or a folder: patient-zero check some\/repo/],
+      [['zzzzzz'], /unknown command "zzzzzz"\. [^\n]*patient-zero --help/],
+      [['scan', 'src'], /patient-zero scan --dir src/],
+      [['--offline', 'check', 'x'], /Put the command first: patient-zero check/],
+    ]) {
+      const r = await run(w, ...args);
+      assert.equal(r.code, 2, `${args}\n${r.out}`);
+      assert.match(r.out, answer);
+      assert.doesNotMatch(r.out, /No known threats/);
+    }
+  }));
+
+test('commands: wrong usage exits with 2, because 1 means that something was found', () =>
+  world({}, async (w) => {
+    for (const args of [['check'], ['scan', '--no-such-option'], ['approve'], ['check', 'a/b', 'c/d'], ['install']]) assert.equal((await run(w, ...args)).code, 2, args.join(' '));
+    for (const args of [['--help'], ['check', '--help'], ['help', 'scan'], ['--version']]) assert.equal((await run(w, ...args)).code, 0, args.join(' '));
+  }));
+
+test('help: install-guard names the file that --project writes', () =>
+  world({}, async (w) => {
+    const help = (await run(w, 'install-guard', '--help')).out.replace(/\s+/g, ' ');
+    assert.match(help, /\.claude\/settings\.local\.json/);
+    await installGuard({ project: true, cwd: w.cwd, home: w.home, guardPath: path.join(ROOT, 'bin/guard.js') });
+    await access(path.join(w.cwd, '.claude/settings.local.json'));
   }));

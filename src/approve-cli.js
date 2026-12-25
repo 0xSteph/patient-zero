@@ -77,7 +77,7 @@ async function serverEntry(s, iocs, { online }) {
 /** Show what `name` is and record it as approved if the person at the terminal agrees. */
 export async function approve(name, iocs, { home, cwd, print, confirm = askInTerminal, review = async () => null, online = false }) {
   const entries = await lookUp(name, iocs, { home, cwd, online });
-  if (entries.length === 0) throw new Error(`nothing called "${name}" was found on this machine`);
+  if (entries.length === 0) throw new Error(`nothing called "${name}" was found. Write a skill, command, plugin or MCP server by its name, and one that belongs to a plugin as plugin:skill. Looked in ${claudeDir(home)}, in your plugins, and from ${cwd}. For something in another project, run this there`);
   let approved = 0;
   for (const entry of entries) {
     print(`\n${entry.label}\n${[...(entry.odd ?? []).map((o) => `Look at this: ${o}`), ...entry.lines].map((l) => `  ${l}`).join('\n')}\n`);
@@ -129,18 +129,45 @@ export async function revoke(name, { home }) {
   });
 }
 
+/** The ways to write a GitHub account, or one of its repositories. */
+const GITHUB = /^(@|github:|(?:https?:\/\/)?(?:www\.)?github\.com\/|git@github\.com:|)([\w-][\w.-]*)((?:\/[\w.-]*)*)$/i;
+
 /**
- * Trust a GitHub owner, or a folder such as one where you write your own skills. A bare name that is
- * also a folder here is refused, because trusting the wrong one trusts a stranger.
+ * Trust a GitHub owner, or a folder such as one where you write your own skills. A bare name that is also a
+ * folder or something installed here is refused, because trusting the wrong one trusts a stranger.
+ * @returns {Promise<{ value: string, kind: string, changed?: boolean }>} `changed` when trust is taken away: was there any
  */
 export async function setTrust(what, on, { home, cwd }) {
-  const owner = /^(?:github:)?([\w-][\w.-]*)$/.exec(what)?.[1];
-  const isFolder = (p) => stat(path.resolve(cwd, p)).then((s) => s.isDirectory(), () => false);
-  if (owner && !what.startsWith('github:') && (await isFolder(what))) throw new Error(`"${what}" is a folder here and could also be a GitHub account. Say which: ./${what} or github:${what}`);
-  if (!owner && on && !(await isFolder(what))) throw new Error(`${what} is not a folder`);
-  const value = owner ?? (await realpath(path.resolve(cwd, what)).catch(() => path.resolve(cwd, what)));
-  await updateApprovals(home, (doc) => void (doc.trusted = on ? [...new Set([...doc.trusted, value])] : doc.trusted.filter((t) => t !== value)));
-  return { value, kind: owner ? 'GitHub account' : 'folder' };
+  const [, prefix, name, rest] = GITHUB.exec(what) ?? [];
+  const owner = name && !rest && /^(?:github:)?$/i.test(prefix) ? name : null;
+  const at = path.resolve(cwd, what);
+  const folder = await realpath(at).catch(() => at);
+  // A folder can be gone by the time somebody takes the trust away.
+  const isFolder = (await stat(at).then((s) => s.isDirectory(), () => false)) || (!on && (await loadApprovals(home)).trusted.includes(folder));
+  if (owner && !prefix && isFolder) throw new Error(`"${what}" is a folder here and could also be a GitHub account. Say which: ./${what} or github:${what}`);
+  if (!owner && !isFolder && name) throw new Error(`"${what}" is not a folder here. Trust is for a folder or for a whole GitHub account. For the account: patient-zero ${on ? 'trust' : 'untrust'} github:${name}`);
+  if (!owner && !isFolder && on) throw new Error(`${what} is not a folder`);
+  const installed = owner && !prefix && on ? await installedAs(owner, { home, cwd }) : null;
+  if (installed) throw new Error(`"${what}" is also a ${installed} on this machine. To approve that: patient-zero approve ${what}. To trust everything from the GitHub account of that name: patient-zero trust github:${what}`);
+  const value = owner ?? folder;
+  const isIt = (t) => (owner ? t.toLowerCase() === owner.toLowerCase() : t === folder);
+  const changed = await updateApprovals(home, (doc) => {
+    const others = doc.trusted.filter((t) => !isIt(t));
+    const known = others.length < doc.trusted.length;
+    if (!on) doc.trusted = others;
+    else if (!known) doc.trusted.push(value);
+    return known !== on;
+  });
+  return { value, kind: owner ? 'GitHub account' : 'folder', ...(on ? {} : { changed }) };
+}
+
+/** What kind of thing on this machine has this name, or null. */
+async function installedAs(name, { home, cwd }) {
+  const [skill] = await findSkill(name, { home, cwd });
+  if (skill) return skill.kind;
+  const plugins = await installedPlugins(home, { cwd, sessionId: '*' });
+  if (plugins.some((p) => p.name === name)) return 'plugin';
+  return (await serversOnDisk({ home, cwd, plugins })).some((s) => s.name === name) ? 'MCP server' : null;
 }
 
 /** The place an approval is for, whether it was given as a skill or as a plugin. */

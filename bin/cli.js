@@ -54,7 +54,9 @@ const program = new Command();
 program
   .name('patient-zero')
   .description('Finds malicious packages, AI agent skills and MCP servers, and blocks them before they run.')
-  .version(VERSION, '-v, --version');
+  .version(VERSION, '-v, --version')
+  // Commander uses 1 for wrong usage, which would read as a finding. Set before the commands, which take it over.
+  .exitOverride((err) => process.exit(err.exitCode === 0 ? EXIT_CLEAN : EXIT_ERROR));
 
 // Default "scan" command — invoked when no subcommand specified.
 program
@@ -71,7 +73,6 @@ program
   .option('--report <file>', 'also write a markdown report to <file>')
   .option('--sarif <file>', 'also write a SARIF v2.1.0 file (for GitHub Security tab)')
   .option('--debug', 'verbose error output')
-  .allowExcessArguments(false) // `patient-zero some/repo` would scan this folder instead and look clean
   .action(runScan);
 
 // New v0.2 subcommand: install interceptor.
@@ -99,7 +100,7 @@ program
 program
   .command('install-guard')
   .description('Make Claude Code check skills, plugins and MCP servers before using them')
-  .option('--project', 'add to this project\'s .claude/settings.json instead of your user settings')
+  .option('--project', 'add to this project\'s .claude/settings.local.json, which is for you alone, instead of your user settings')
   .option('--managed', 'add to the machine-wide settings, which a project cannot switch off (needs administrator rights)')
   .option('--ai', 'also ask Claude Code for a second opinion on anything new or changed (sends the files to Anthropic and uses your plan)')
   .option('--ai-model <name>', 'which Claude model to ask (default: opus)')
@@ -151,14 +152,39 @@ function findClaudeDir(homes = [homedir(), realHome()]) {
 
 // ---------- scan (default) ----------
 
-async function runScan(opts) {
+async function runScan(opts, command) {
   try {
+    // `patient-zero some/repo` would otherwise scan this folder and look clean.
+    if (command.args.length > 0) throw new Error(notACommand(command.args));
     await runScanImpl(opts);
   } catch (err) {
     process.stderr.write(pc.red(`patient-zero: fatal: ${printable(err.message)}\n`));
     if (opts.debug) process.stderr.write(err.stack + '\n');
     process.exit(EXIT_ERROR);
   }
+}
+
+/** What to say about words after `scan`, or in the place of a command. */
+function notACommand([word]) {
+  if (process.argv[2] === 'scan') return `scan does not take "${word}". To scan another folder: patient-zero scan --dir ${word}`;
+  const names = program.commands.flatMap((c) => [c.name(), ...c.aliases()]).filter((n) => n !== 'guard');
+  if (names.includes(word)) return `Put the command first: patient-zero ${word}`;
+  const [closest] = names.map((n) => [n, typos(word, n)]).filter(([n, d]) => d <= 2 && d < n.length / 2).sort((a, b) => a[1] - b[1]);
+  const hint = closest ? `Did you mean "${closest[0]}"?` : /[\\/:.]/.test(word) ? `To check a repository or a folder: patient-zero check ${word}` : 'For all commands: patient-zero --help';
+  return `unknown command "${word}". ${hint}`;
+}
+
+/** How many letters are missing, wrong, too many or swapped in `a`, compared with `b`. */
+function typos(a, b) {
+  const d = [Array.from({ length: b.length + 1 }, (_, j) => j)];
+  for (let i = 1; i <= a.length; i++) {
+    d[i] = [i];
+    for (let j = 1; j <= b.length; j++) {
+      d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+      if (a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) d[i][j] = Math.min(d[i][j], d[i - 2][j - 2] + 1);
+    }
+  }
+  return d[a.length][b.length];
 }
 
 async function runScanImpl(opts) {
@@ -465,7 +491,8 @@ async function runApprovals() {
 function runTrust(on) {
   return async (what) => {
     if (on) needPerson('trusting someone');
-    const { value, kind } = await setTrust(what, on, { home: realHome(), cwd: process.cwd() });
+    const { value, kind, changed } = await setTrust(what, on, { home: realHome(), cwd: process.cwd() });
+    if (!on && !changed) return print(`The ${kind} ${clean(value)} was not trusted, so nothing changed. To see who is: patient-zero approvals\n`);
     print(pc.green(`✅  The ${kind} ${value} is ${on ? 'trusted: still checked for threats, but you will not be asked about it' : 'no longer trusted'}\n`));
   };
 }
