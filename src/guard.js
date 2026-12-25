@@ -258,7 +258,7 @@ async function checkInstalled(found, ctx) {
  * when they start. So this is when it can still say something about them.
  */
 async function threatAround({ kind, path: at }, ctx) {
-  const plugins = await installedPlugins(ctx.home, { cwd: ctx.cwd });
+  const plugins = await installedPlugins(ctx.home, { cwd: ctx.cwd, sessionId: ctx.session });
   for (const plugin of plugins) {
     if (!within(plugin.path, at)) continue;
     const threat = await runningThreat(plugin, ctx);

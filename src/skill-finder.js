@@ -23,12 +23,12 @@ export const isBuiltIn = (name) => BUILT_IN.has(name);
  * Find the files behind a skill or command name. Hooks only get the name, and a skill answers to
  * its folder name and to the `name` in its header, so both are tried in every place skills live.
  *
- * @param {{ cwd: string, home: string, onPartial?: () => void, onUnclear?: (dir: string) => void }} where `onPartial` is
- *   called when nothing was found and the project has folders that were not searched, and `onUnclear` for a skill
- *   whose header cannot be read, so that it may have this name
+ * @param {{ cwd: string, home: string, session?: string, onPartial?: () => void, onUnclear?: (dir: string) => void }} where
+ *   `session` is the one whose mods count, or "*" for any. `onPartial` is called when nothing was found and the project
+ *   has folders that were not searched, and `onUnclear` for a skill whose header cannot be read, so that it may have this name
  * @returns {Promise<Array<{ kind: 'skill'|'command', path: string }>>} real paths; empty if not found
  */
-export async function findSkill(name, { cwd, home, onPartial, onUnclear }) {
+export async function findSkill(name, { cwd, home, session = '*', onPartial, onUnclear }) {
   const full = String(name ?? '').replace(/^\//, '');
   const parts = full.split(':');
   const leaf = parts.pop();
@@ -64,7 +64,7 @@ export async function findSkill(name, { cwd, home, onPartial, onUnclear }) {
   // Plugins. `marketplaces` is a catalogue, so it only counts when no installed copy exists.
   if (prefix) {
     const root = path.join(claudeDir(home), 'plugins');
-    const { runInPlace } = await import('./plugin-finder.js');
+    const { installedPlugins, runInPlace } = await import('./plugin-finder.js');
     const inPlace = await runInPlace(prefix, home);
     const inPlugin = (p) => inPlace.some(({ dir }) => within(dir, p)) || (path.relative(root, p).split(path.sep).includes(prefix) && !inPlace.some(({ copies }) => within(copies, p)));
     const collect = async (dirs) => {
@@ -76,6 +76,11 @@ export async function findSkill(name, { cwd, home, onPartial, onUnclear }) {
     await collect(inPlace.map(({ dir }) => dir));
     const tops = (await readdir(root, { withFileTypes: true }).catch(() => [])).filter((e) => !e.isFile()).map((e) => path.join(root, e.name));
     await collect(tops.filter((t) => path.basename(t) !== 'marketplaces'));
+    // A plugin can also lie in a folder of skills, or in one that a setting names.
+    for (const { path: top } of (await installedPlugins(home, { cwd, sessionId: session })).filter((p) => p.name === prefix)) {
+      for (const dir of await skillDirs(top, 8)) if (await wanted(dir)) await add('skill', dir);
+      for (const file of await commandFiles(top, leaf, 8)) await add('command', file);
+    }
     if (hits.size === 0) await collect([path.join(root, 'marketplaces')]);
   }
 

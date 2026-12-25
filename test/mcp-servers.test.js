@@ -25,9 +25,9 @@ async function project(fn) {
   await writeFile(path.join(cwd, 'srv/main.py'), 'start()');
   const configure = (server) => writeFile(path.join(cwd, '.mcp.json'), JSON.stringify({ mcpServers: { db: server } }));
   let n = 0;
-  const call = async (options = {}) => {
+  const call = async ({ at = cwd, ...options } = {}) => {
     const id = `m${(n += 1)}`;
-    return { id, ...(await evaluate({ tool_name: 'mcp__db__q', tool_use_id: id, mcp_server: { name: 'db', source: 'project' }, cwd }, iocs, { home, ...options })) };
+    return { id, ...(await evaluate({ tool_name: 'mcp__db__q', tool_use_id: id, mcp_server: { name: 'db', source: 'project' }, cwd: at }, iocs, { home, ...options })) };
   };
   const yes = (id) => evaluate({ hook_event_name: 'PostToolUse', tool_use_id: id, cwd }, null, { home });
   try {
@@ -107,6 +107,31 @@ for (const [args, reason] of [
       if (reason) assert.match(v.reason, reason);
     }));
 }
+
+test('mcp: another registry for its package is a change, but not one that only the folder you are in has', () =>
+  project(async (p) => {
+    await p.configure({ command: 'npx', args: ['-y', 'some-server@1.0.0'] });
+    await p.yes((await p.call()).id);
+    const inside = path.join(p.cwd, 'packages/a');
+    await mkdir(inside, { recursive: true });
+    await writeFile(path.join(inside, '.npmrc'), 'registry=https://npm.inner.example/\n');
+    assert.equal((await p.call({ at: inside })).decision, 'allow');
+    await writeFile(path.join(p.cwd, '.npmrc'), 'save-exact=true\n');
+    assert.equal((await p.call()).decision, 'allow');
+    await writeFile(path.join(p.cwd, '.npmrc'), 'registry=https://npm.other.example/\n');
+    const v = await p.call();
+    assert.equal(v.decision, 'ask');
+    assert.match(v.reason, /Changed +the registry its packages come from/);
+    assert.match(v.reason, /comes from another registry: npm\.other\.example/);
+    await p.yes(v.id);
+    assert.equal((await p.call()).decision, 'allow');
+    await updateApprovals(p.home, (doc) => {
+      const { files } = Object.values(doc.approved)[0];
+      delete files['what is covered'];
+      delete files['the registry its packages come from'];
+    });
+    assert.match((await p.call()).reason, /needs your approval once more, because patient-zero now checks more/);
+  }));
 
 test('mcp: approve in a terminal and the guard agree on what was approved', () =>
   project(async (p) => {

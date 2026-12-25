@@ -1,7 +1,7 @@
 import { readdir, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
-import { otherClaudeDir } from './claude-dir.js';
+import { BY_VARIABLE, otherClaudeDir } from './claude-dir.js';
 import { realHome } from './guard-run.js';
 import { locate, relativeTo, within } from './paths.js';
 import { realPath } from './skill-finder.js';
@@ -9,6 +9,7 @@ import { realPath } from './skill-finder.js';
 /** Where a project or home folder keeps them. The disk decides whether another letter case is the same place. */
 const PLACES = { command: ['.claude/commands'], skill: ['.claude/skills', '.agents/skills'] };
 const MAX_LINKS = 500;
+const SETTINGS_FOLDER = new RegExp(`(["']?)${BY_VARIABLE}\\1(?=[\\\\/\\s;&|)]|$)`, 'gi');
 
 /**
  * Which project, home folder or plugin an installed skill or command belongs to. Its commands are started
@@ -39,10 +40,34 @@ export async function ownerOf(target, kind, { home = realHome(), cwd = process.c
   return pluginAround(target);
 }
 
+/**
+ * For something `personal`: its commands with `${CLAUDE_CONFIG_DIR}` written as a path from the home folder `root`, since
+ * that is where its scripts are looked for. A folder elsewhere cannot be written that way and stays as it is.
+ */
+export async function fromHome(commands, root, home = realHome()) {
+  if (!commands.some(({ command }) => /CLAUDE_CONFIG_DIR/i.test(command))) return commands;
+  const other = [home, homedir()].map(otherClaudeDir).find(Boolean);
+  const dir = other ? await realPath(other) : path.join(root, '.claude');
+  if (!within(root, dir)) return commands;
+  return commands.map((c) => ({ ...c, command: String(c.command ?? '').replace(SETTINGS_FOLDER, () => `~/${relativeTo(root, dir)}`) }));
+}
+
 /** The plugin a skill or command is in, or null. A folder of skills can hold a whole plugin, so there can be a project or home folder as well. */
 export async function pluginAround(target) {
   for (const dir of andAbove(path.dirname(target))) if (await isFile(path.join(dir, '.claude-plugin/plugin.json'))) return { root: dir, places: ['.'], plugin: true };
   return null;
+}
+
+/**
+ * For scripts named from more than one of `places`: is this one already known from the top of the project, with the same
+ * contents? A git worktree inside the project has a copy of all of them, and is no change.
+ */
+export function copiesIn(places) {
+  const seen = new Map();
+  return (rel, sha256) => {
+    seen.set(rel, sha256);
+    return places.some((p) => p !== '.' && rel.startsWith(`${p}/`) && seen.get(rel.slice(p.length + 1)) === sha256);
+  };
 }
 
 /** Would an agent that works in `dir` find `target` there? */

@@ -5,7 +5,7 @@ import { addCommand, addFile, DOWNLOAD_AND_RUN, emptyCapabilities } from './capa
 import { collect, holdsKeys } from './components.js';
 import { followImports, IN_PACKAGES, placesOf, pluginOf, startedFiles } from './follow.js';
 import { writtenByClaude } from './mods.js';
-import { ownerOf, pluginAround } from './owner.js';
+import { copiesIn, fromHome, ownerOf, pluginAround } from './owner.js';
 import { CODE_NAME, describeAll, relativeTo, submodulesOf, within } from './paths.js';
 import { checkContents, compile, scan, scanFiles } from './scanners/skills.js';
 import { clean, frontmatter, maskKeys } from './text.js';
@@ -16,8 +16,8 @@ const TASKS = /(?:^|\/)SKILL\.md$|(?:^|\/)(?:commands|agents)\/.+\.md$/i;
 /** Files an agent reads as instructions, which can tell it to run something. */
 const PROSE = /\.(?:mdx?|mdc|txt)$|(?:^|\/)\.(?:cursor|windsurf|cline)rules$/i;
 /** How a start command says that a file is its own. In a skill, whatever else it names is in the project. */
-const OWN_FOLDER = /["']?\$\{?CLAUDE_(?:SKILL_DIR|PLUGIN_ROOT)\}?["']?[\\/][^\s"'`;|&<>()]*/g;
-const OWN_SKILL = /["']?\$\{?CLAUDE_SKILL_DIR\}?["']?[\\/][^\s"'`;|&<>()]*/g;
+const OWN_PLUGIN = /["']?\$\{?CLAUDE_PLUGIN_ROOT\}?["']?[\\/][^\s"'`;|&<>()]*/g;
+const OWN_SKILL = /(["']?)\$\{?CLAUDE_SKILL_DIR\}?(["']?)[\\/]([^\s"'`;|&<>()]*)/g;
 
 /**
  * Check everything in a folder that a coding agent would read or run: skills, commands, agents, rules,
@@ -178,22 +178,40 @@ async function readOutside(iocs, root, { parts, texts, ...given }) {
   if (!owner) return null;
   const found = await readFrom(owner, iocs, root, { ...given, parts, texts, main });
   const plugin = await pluginAround(root);
-  const inPlugin = { autoruns: parts.autoruns.filter(namesPlugin), mcp: parts.mcp.filter(namesPlugin) };
-  if (!plugin || plugin.root === owner.root || inPlugin.autoruns.length + inPlugin.mcp.length === 0) return found;
-  const more = await readFrom(plugin, iocs, root, { ...given, parts: inPlugin, texts, main: [] });
+  if (!plugin || plugin.root === owner.root) return found;
+  // A plugin in a folder that CLAUDE_CONFIG_DIR names is not below the home folder.
+  const names = within(owner.root, plugin.root) ? /CLAUDE_PLUGIN_ROOT/ : /CLAUDE_PLUGIN_ROOT|CLAUDE_SKILL_DIR\}?["']?[\\/]\.\./;
+  const [autoruns, mcp] = [parts.autoruns, parts.mcp].map((list) => list.filter(({ command }) => names.test(command ?? '')));
+  if (autoruns.length + mcp.length === 0) return found;
+  const more = await readFrom(plugin, iocs, root, { ...given, parts: { autoruns, mcp }, texts, main: [] });
   const joined = Object.fromEntries(['findings', 'errors', 'unread', 'derived', 'launches'].map((key) => [key, [...found[key], ...more[key]]]));
   return { ...joined, met: new Set([...found.met, ...more.met]), personal: found.personal };
 }
 
-const namesPlugin = ({ command }) => /CLAUDE_PLUGIN_ROOT/.test(command ?? '');
-
 async function readFrom(owner, iocs, root, { parts, texts, files, capabilities, main }) {
   const label = owner.personal ? '~' : owner.plugin ? '(plugin)' : '(project)';
   const inner = (rel) => within(root, path.join(owner.root, rel));
-  const own = (command) => command.replace(owner.plugin ? OWN_SKILL : OWN_FOLDER, ' ');
-  const commands = { autoruns: parts.autoruns.map((a) => ({ ...a, command: own(a.command) })), mcp: parts.mcp.map((m) => ({ ...m, command: own(m.command) })) };
-  const started = await startedFiles(owner.root, commands, { personal: owner.personal, places: owner.places });
+  // `${CLAUDE_SKILL_DIR}/../../x.sh` is not in the skill, so say it from the folder of the owner.
+  const leaving = new Map();
+  const own = (command) => {
+    const text = command.replace(OWN_SKILL, (_, quote, closed, rest) => {
+      const full = path.join(root, rest.replace(/\\/g, '/'));
+      if (within(root, full) || !within(owner.root, full)) return ' ';
+      const rel = relativeTo(owner.root, full);
+      leaving.set(rest.replace(/\\/g, '/'), owner.personal ? `~/${rel}` : rel);
+      return `${closed ? '' : quote}${owner.personal ? '~' : '${CLAUDE_PROJECT_DIR}'}/${rel}`;
+    });
+    return owner.plugin ? text : text.replace(OWN_PLUGIN, ' ');
+  };
+  const [autoruns, mcp] = await Promise.all([parts.autoruns, parts.mcp].map((list) => {
+    const named = list.map((c) => ({ ...c, command: own(c.command) }));
+    return owner.personal ? fromHome(named, owner.root) : named;
+  }));
+  const started = await startedFiles(owner.root, { autoruns, mcp }, { personal: owner.personal, places: owner.places });
+  for (const [name, rel] of leaving) if (started.met.has(rel)) started.met.add(name);
+  const isCopy = copiesIn(owner.places);
   const visit = ({ rel, sha256, text, code, secret }) => {
+    if (isCopy(rel, sha256)) return;
     let full = path.join(root, label, rel);
     // A real file can have that name too, and both have to count.
     while (files.has(full)) full += "'";

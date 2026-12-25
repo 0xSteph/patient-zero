@@ -28,10 +28,10 @@ const CREDENTIAL = /KEY|TOKEN|SECRET|PASS(?:WORD|WD)?\b|CREDENTIAL|AUTH/i;
 /**
  * Every MCP server configured in files on this machine that applies to this folder. `source` is what
  * Claude Code calls the place it is configured in, and `place` the folder it belongs to.
- * @param {{ home: string, cwd: string, plugins?: Array<{ name: string, path: string }>, agents?: boolean }} where `plugins`
+ * @param {{ home: string, cwd: string, session?: string, plugins?: Array<{ name: string, path: string }>, agents?: boolean }} where `plugins`
  *   when they are known already. `agents` is false to leave out the agent files, which can be many
  */
-export async function serversOnDisk({ home, cwd, plugins, agents = true }) {
+export async function serversOnDisk({ home, cwd, session, plugins, agents = true }) {
   const { extractMcpServers } = await import('./scanners/mcp.js');
   const out = [];
   const read = (file) => readFile(file, 'utf8').then(parseJsonc).catch(() => null);
@@ -54,7 +54,7 @@ export async function serversOnDisk({ home, cwd, plugins, agents = true }) {
     add(await read(file), file, 'project', dir, dir);
     if (dir === path.dirname(dir)) break;
   }
-  for (const plugin of plugins ?? (await installedPlugins(home, { cwd }))) out.push(...(await pluginServers(plugin, home)));
+  for (const plugin of plugins ?? (await installedPlugins(home, { cwd, sessionId: session }))) out.push(...(await pluginServers(plugin, home)));
   if (agents) out.push(...(await agentServers({ home, cwd })));
   return out;
 }
@@ -110,8 +110,9 @@ export async function serverStatus(s, approved) {
     // Each version of a plugin has its own folder. A server that stayed the same is not a new one.
     const earlier = earlierKeys(s, approved).map((k) => approved[k]);
     before = earlier.find((v) => changedParts(v.files, parts)?.length === 0) ?? before ?? earlier.at(-1);
-  } else if (!before && s.source === 'project') {
-    // A worktree has a copy of the project's settings.
+  }
+  if (!before && ['project', 'plugin', 'agent'].includes(s.source)) {
+    // A worktree has a copy of the project's settings, agents and folder of skills.
     const place = await inMainCheckout(s.place);
     before = place ? await approvedAt({ ...s, place }, approved) : undefined;
   }
@@ -151,8 +152,20 @@ export async function serverParts(s) {
   if (s.env) parts['its environment settings'] = hash(withoutCredentials(s.env));
   if (s.headers) parts['its request headers'] = hash(withoutCredentials(s.headers));
   for (const [name, sha] of await localCode(s)) parts[name] = sha;
+  const registries = await registriesOf(s);
+  if (registries.length > 0) parts['the registry its packages come from'] = hash(registries);
   parts[COVERS] = 'files by name';
   return parts;
+}
+
+/**
+ * Where its packages come from, when the folder it is set up in says so. A `.npmrc` that comes later can put another
+ * package under the same name. The folder of the session is left out: one server, used in many projects, would be
+ * asked about in each of them again.
+ */
+async function registriesOf(s) {
+  const packages = await withRegistry(packagesOfServer(s), { ...s, bases: (s.bases ?? []).slice(0, 1) }, commandsOf(s).join(' '));
+  return packages.filter((pkg) => pkg.server).map((pkg) => [pkg.name, pkg.server]);
 }
 
 const hash = (value) => createHash('sha256').update(JSON.stringify(value) ?? '').digest('hex');
@@ -169,7 +182,7 @@ export function changedParts(approved, now) {
   const isOlder = approved[COVERS] !== now[COVERS];
   const isDropped = (k) => isOlder && !(k in now) && k.startsWith('the file ');
   const changed = [...new Set([...Object.keys(approved), ...Object.keys(now)])].filter((k) => k !== COVERS && approved[k] !== now[k] && !isDropped(k));
-  const isMore = isOlder && changed.length > 0 && changed.every((k) => /^the (?:file|script) /.test(k) && !(k in approved));
+  const isMore = isOlder && changed.length > 0 && changed.every((k) => /^the (?:file|script|registry) /.test(k) && !(k in approved));
   return isMore ? null : changed;
 }
 

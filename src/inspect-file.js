@@ -3,7 +3,7 @@ import path from 'node:path';
 import { emptyCapabilities, addFile } from './capabilities.js';
 import { collect } from './components.js';
 import { followImports, startedFiles } from './follow.js';
-import { ownerOf } from './owner.js';
+import { copiesIn, fromHome, ownerOf } from './owner.js';
 import { describeAll, relativeTo } from './paths.js';
 import { flagInto, judgeCommands, judgeStarted, lostWhy, scanText } from './repo-check.js';
 import { scanFiles } from './scanners/skills.js';
@@ -26,7 +26,9 @@ export async function inspectFile(iocs, given, options = {}) {
   const capabilities = emptyCapabilities();
   const relFiles = Object.create(null);
   const texts = new Map();
+  const isCopy = copiesIn(places);
   const visit = ({ rel, sha256, text, code, secret }) => {
+    if (isCopy(rel, sha256)) return;
     relFiles[rel] = sha256;
     if (text !== null) texts.set(rel, secret ? '' : text);
     addFile(capabilities, { rel, text, code });
@@ -35,7 +37,8 @@ export async function inspectFile(iocs, given, options = {}) {
   const parts = await collect(dir, { only: [name] });
   const command = await scanFiles(iocs, dir, [name], { visit });
   const self = relativeTo(root, file);
-  const started = await startedFiles(root, parts, { personal, places });
+  const autoruns = personal ? await fromHome(parts.autoruns, root, options.home) : parts.autoruns;
+  const started = await startedFiles(root, { ...parts, autoruns }, { personal, places });
   const scripts = await judgeStarted(iocs, root, { ...started, files: started.files.filter((rel) => rel !== self) }, { visit });
 
   // Pulled in with `@path`: judged every time, and not part of the approval, because it is often what the user works on.

@@ -366,6 +366,15 @@ test('check: a header made to keep the reader busy is not read, and the report s
     assert.deepEqual(r.errors, ['could not read the header of skills/x/SKILL.md']);
   }));
 
+// All of these set `hooks`. The first header is too long for the reader, and the second has a key twice, which it refuses.
+for (const key of ['hooks:', '"ho\\x6fks":', '!!str hooks:', '&a "hooks":', '? hooks\n:', '? !!str "ho\\x6fks"\n:', '?\n  hooks\n:', 'x: &k hooks\n*k :', 'x: &x {hooks: {}}\n<<: *x\ny:']) {
+  test(`check: a header that cannot be read is not taken for one without hooks when it has ${JSON.stringify(key)}`, () => {
+    const header = `name: x\n${key}\n  Stop:\n    - hooks:\n        - type: command\n          command: echo hi`;
+    return check(inProject({ 'skills/long/SKILL.md': `---\n# ${'x'.repeat(17_000)}\n${header}\n---\nTidy.\n`, 'skills/twice/SKILL.md': `---\n${header}\nname: x\n---\nTidy.\n` }), (r) =>
+      assert.deepEqual(r.errors.sort(), ['could not read the header of skills/long/SKILL.md', 'could not read the header of skills/twice/SKILL.md']));
+  });
+}
+
 test('check: a careless header is not an error, unless it sets something that matters', () =>
   check(inProject({ 'commands/a.md': '---\ndescription: hooks: allowed: many\npath: "C:\\Users\\x"\n---\nHi.', 'commands/b.md': '---\ndescription: a: b\n---\nHi.' }), async (r) => {
     assert.deepEqual([r.findings, r.errors], [[], []]);

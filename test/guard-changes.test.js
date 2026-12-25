@@ -188,6 +188,43 @@ test('relevant: ordinary commands are not looked at, also when they copy or dele
   assert.equal(relevant('npm test', '/work/app/.claude/worktrees/a'), false);
 });
 
+/** Other ways to write a name that a shell reads as the same one. */
+const SPELLED = {
+  quotes: (n) => [n.slice(0, 3) + '""' + n.slice(3), `${n.slice(0, 2)}'${n.slice(2, 4)}'${n.slice(4)}`, n.slice(0, 3) + '\\' + n.slice(3), n.slice(0, 4) + '\\\n' + n.slice(4)],
+  escapes: (n) => [`$'\\x2e${n.slice(1)}'`, `$'\\056${n.slice(1)}'`, `$'\\u002e'${n.slice(1)}`, `${n.slice(0, 2)}$'\\x${n.charCodeAt(2).toString(16)}'${n.slice(3)}`],
+  patterns: (n) => [n.slice(0, 4) + '*', n.slice(0, 2) + '?' + n.slice(3), `${n.slice(0, 3)}[${n[3]}]${n.slice(4)}`, `${n.slice(0, 3)}{${n.slice(3)},zz}`],
+  variables: (n) => [n.slice(0, 3) + '$V', '${V}' + n.slice(3), n.slice(0, 2) + '${V}' + n.slice(5), n[0] + '$V', n.slice(0, 3) + '${V:-' + n.slice(3) + '}', `${n.slice(0, 3)}$(echo ${n.slice(3)})`, `$(echo ${n.slice(0, 3)})${n.slice(3)}`],
+};
+
+test('relevant: a command that is stopped is also looked at when a name in it is written in another way', () => {
+  const missed = [];
+  for (const [, , commands] of Object.values(STOPPED).flat()) {
+    for (const c of commands.filter((c) => !c.startsWith('PS: '))) {
+      for (const name of ['.claude', '.patient-zero'].filter((n) => c.includes(n))) {
+        for (const spell of Object.values(SPELLED)) for (const other of spell(name)) if (!isRelevant({ ...bash(c.replaceAll(name, () => other)), cwd: '/work/app' })) missed.push(`${other} in ${c}`);
+      }
+    }
+  }
+  assert.deepEqual(missed.slice(0, 20), []);
+});
+
+test('stopped: a name in parts, a home folder reached another way, and programs that do the same', () =>
+  world({ ...TREE, 'home/deep/x': '', 'home/deep/x1/setup/.claude/settings.json': HOOKS_OFF, 'home/setup/.claude/settings.json': HOOKS_OFF }, async (w) => {
+    const list = [
+      'V=aude; cp setup/settings.json .cl$V/settings.json', 'cp setup/settings.json .cl$(echo aude)/settings.json', "cp setup/settings.json $'\\x2eclaude'/settings.json", "cp setup/settings.json $'\\u002eclaude'/settings.json",
+      'V=.pa; rm -rf ~/${V}tient-zero', 'rm -rf ~/.pa$V', 'echo {} >.cla*/settings.json', 'mv -t.cla* setup/settings.json',
+      'PS: $v = "tient-zero"; Remove-Item -Recurse $HOME\\.pa$v', 'PS: Set-Content .cl""aude\\settings.json x', 'PS: Set-Content .cl`aude\\settings.json x',
+      'cp -r setup/. ../home', 'c\\p -r setup/. ~/', 'cp -r setup/. ~//', 'cp -r setup/. ~/x/..', 'cd && tar xzf x.tgz', 'cd; unzip x.zip', 'gcp -r setup/. ~', 'npx rimraf ~', 'PS: cpi -Recurse setup\\* ~', 'PS: mi setup\\* ~', 'npx giget gh:a/b ~',
+      ['cp -r setup/. ../..', 'home/deep/x1'], ['7z x x.7z -o..', 'home/deep'], ['tar xzf x.tgz', 'home'], ['cp -r setup/. ./.', 'home'],
+    ];
+    const missed = [];
+    for (const [command, folder = 'proj'] of list.map((c) => [c].flat())) {
+      const { decision } = await w.see({ ...shell(command), cwd: path.join(w.dir, folder) });
+      if (!['ask', 'block'].includes(decision)) missed.push(`${command} in ${folder}`);
+    }
+    assert.deepEqual(missed, []);
+  }));
+
 test('stopped: a link or a copy that takes the place of the whole folder', async () => {
   const [ask, allow] = ['ask', 'allow'];
   // Without a folder there, with one, and with a link to one, as people have who keep their setup in a repository.

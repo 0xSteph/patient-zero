@@ -10,6 +10,7 @@ import { facts, inspect, isTrusted, malicious, modWarning, placeOf, record } fro
 import { judgePlugin } from './judge.js';
 import { checkServerPackage, describeServer, pluginServers, serverKey, serverName, serverParts, serversOnDisk } from './mcp-servers.js';
 import { within } from './mods.js';
+import { relativeTo } from './paths.js';
 import { installedPlugins } from './plugin-finder.js';
 import { ENTRY } from './plugin-source.js';
 import { filesUnder, STARTS, startsPrint } from './repo-check.js';
@@ -48,7 +49,9 @@ async function skillEntry(target, iocs, how, name) {
   return { key, records: { [key]: record(result, target) }, ...verdictOn(result, name) };
 }
 
-/** A plugin, together with the skills and MCP servers inside it. */
+const COMMAND = /(?:^|\/)commands\/.+\.md$/i;
+
+/** A plugin, together with the skills, commands and MCP servers inside it. */
 async function pluginEntry(plugin, iocs, how) {
   const result = await judgePlugin(iocs, plugin, how);
   const target = { kind: 'plugin', path: plugin.path };
@@ -62,6 +65,11 @@ async function pluginEntry(plugin, iocs, how) {
     // One that starts something is looked at the way the guard does it, because scripts elsewhere in the plugin then belong to it.
     const { relFiles } = starts.some((file) => within(dir, file)) ? await inspect({ kind: 'skill', path: dir }, iocs) : { relFiles: filesUnder(result.files, dir) };
     records[keyFor('skill', dir)] = record({ relFiles, capabilities: result.capabilities }, { path: dir });
+  }
+  for (const [file, sha] of result.files) {
+    if (!within(result.root, file) || !COMMAND.test(relativeTo(result.root, file))) continue;
+    const { relFiles } = starts.includes(file) ? await inspect({ kind: 'command', path: file }, iocs) : { relFiles: { [path.basename(file)]: sha } };
+    records[keyFor('command', file)] = record({ relFiles, capabilities: result.capabilities }, { path: file });
   }
   for (const s of await pluginServers(plugin, how.home)) Object.assign(records, await serverRecord(s));
   return { label: `plugin ${plugin.path}`, key, records, ...verdictOn(result, clean(plugin.name)) };

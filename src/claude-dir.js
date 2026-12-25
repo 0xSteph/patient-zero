@@ -21,6 +21,9 @@ export const claudeDir = (home) => otherClaudeDir(home) ?? path.join(home, '.cla
 /** The file with the user's own MCP servers. It is next to ~/.claude, but inside a folder of another name. */
 export const claudeJson = (home) => path.join(otherClaudeDir(home) ?? home, '.claude.json');
 
+/** The variable in a command, also as `${CLAUDE_CONFIG_DIR:-$HOME/.claude}`, which is how scripts find that folder. For a pattern. */
+export const BY_VARIABLE = String.raw`(?:\$(?:env:)?CLAUDE_CONFIG_DIR\b|\$\{(?:env:)?CLAUDE_CONFIG_DIR(?::?-(?:[^{}]|\{[^{}]*\})*)?\}|%CLAUDE_CONFIG_DIR%)`;
+
 /** Finds that folder in the text of a command, by its last name or by the variable, with `rest` behind it. */
 export const mentionOf = (dir, rest = '') => new RegExp(`(?:(?<![\\w.-])${path.basename(dir).replace(/\W/g, '\\$&')}(?![\\w.-])|CLAUDE_CONFIG_DIR\\}?["']?)${rest}`, 'i');
 
