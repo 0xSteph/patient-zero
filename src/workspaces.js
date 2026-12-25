@@ -26,6 +26,22 @@ export function workspaceManifests(files, patterns) {
   });
 }
 
+/**
+ * Which of these folders are a workspace, or on the way to one? For folders that nobody listed, because of a name
+ * such as "venv" or because they are very deep.
+ * @param {string[]} folders relative to the project
+ * @param {Array} patterns as they were written
+ */
+export function onTheWay(folders, patterns) {
+  const plain = patterns.filter((p) => typeof p === 'string');
+  if (plain.length * folders.length > MAX_WORK || plain.some((p) => p.length > MAX_PATTERN)) return folders;
+  const rules = plain.map(readRule).filter((r) => r && !r.out);
+  return folders.filter((dir) => {
+    const names = dir.toLowerCase().split('/');
+    return rules.some(({ parts }) => parts.some((_, i) => fits(parts.slice(0, i + 1), names)));
+  });
+}
+
 /** @returns {{ out: boolean, parts: string[] }|null} null for one that leaves something out in a way that is not understood */
 function readRule(pattern) {
   const bangs = /^!*(?!\()/.exec(pattern)?.[0].length ?? 0;

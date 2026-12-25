@@ -20,6 +20,7 @@ const MAX_LOOKS = 10_000;
 /** Instructions of a whole repository, where a name is nearly always found or ruled out without the disk. */
 const MAX_TOLD_WORDS = 400_000;
 const MAX_SCRIPTS = 100;
+const MAX_LAUNCHES = 1000;
 
 /** Text a script may hand to the agent. */
 const PROSE_NAME = /\.(?:mdx?|mdc|txt)$/i;
@@ -74,6 +75,8 @@ const FOLDER_CHANGE = /(?:\b(?:cd|pushd|Set-Location)|[ \t](?:--prefix|--cwd|--d
 /** `node -e "..."`: a program, in which nothing is the name of a file. */
 const CODE_ARGUMENT = /\b(?:node|nodejs|bun|deno|python[\d.]{0,5}|perl|ruby|php)[^"'\n]{0,80}?[ \t]-{1,2}(?:[ecpr]|eval|print)[ \t]+(["'])(?:(?!\1)[\s\S]){0,5000}\1/;
 const CODE_ARGUMENTS = new RegExp(CODE_ARGUMENT, 'g');
+/** A line of a shell script that may download a package and start it. src/launchers.js finds out. */
+const MAY_LAUNCH = /\b(?:p?npx|bunx|uvx|pipx|npm|pnpm|yarn|bun|deno|uv)\b/i;
 const COMMENT = /^[ \t]*(?:#(?!!)|\/\/|\/?\*|REM\b)[^\n]*/gim;
 
 /** Without the punctuation of the sentence it stood in. A loop, because a pattern would take minutes on a million dots. */
@@ -335,11 +338,12 @@ const FULL_PATH = /^(?:[A-Za-z]:)?\/[^"'`;|&<>$*?{}%]+$/;
  *   from the home folder counts, and not a file that happens to have that name. `places` are the folders commands
  *   are started from, when that is known; a file counts in each of them.
  * @returns {Promise<{ files: string[], run: Set<string>, lost: string[], met: Set<string>, packages: boolean,
- *   derived: Array<{ rel: string, when: string, command: string }>, cut: boolean, unread: Array }>}
+ *   derived: Array<{ rel: string, when: string, command: string }>, launches: Array<{ rel: string, when: string, command: string }>,
+ *   cut: boolean, unread: Array }>}
  *   `run` are the files that are run and not only opened. `lost` are names that a command starts and that are not
  *   here, and `met` those that are. `packages` means that something in node_modules is run, and what it loads was
- *   not followed. `derived` is what `npm run` and the like start in turn. `cut` means there were more files than
- *   are followed.
+ *   not followed. `derived` is what `npm run` and the like start in turn, and `launches` has the lines of shell scripts
+ *   that may download a package. `cut` means there were more files than are followed.
  */
 export async function startedFiles(root, parts, { shipped = false, texts = new Map(), judged = () => false, stopAt, personal = false, places: given } = {}) {
   const { autoruns, mcp, programs = [], plugins = [], listed = [] } = parts;
@@ -352,6 +356,7 @@ export async function startedFiles(root, parts, { shipped = false, texts = new M
     else byName.set(name, [rel]);
   }
   const derived = [];
+  const launches = [];
   const files = new Set();
   const run = new Set();
   const lost = new Set();
@@ -373,6 +378,14 @@ export async function startedFiles(root, parts, { shipped = false, texts = new M
     if (runs) run.add(rel);
     files.add(rel);
     queue.push([rel, plugin, when]);
+  };
+  const addLaunches = (script, rel, when) => {
+    // The mark at the end of a line that goes on is another one in PowerShell and in cmd. A "@" in front keeps a line quiet.
+    const lines = script.replace(/[\\`^]\r?\n/g, ' ').split('\n').filter((l) => MAY_LAUNCH.test(l)).map((l) => l.replace(/^[ \t]*@/, ''));
+    for (const command of new Set(lines)) {
+      if (launches.length >= MAX_LAUNCHES) return void (cut = true);
+      launches.push({ rel, when, command });
+    }
   };
   const join = (...at) => path.posix.normalize(path.posix.join(...at)).replace(/(?<=.)\/$/, '');
   const readPackage = async (pkg) => ((await disk.find(pkg)) ? await readFile(onDisk(root, pkg), 'utf8').then(parseJsonc).catch(() => null) : null);
@@ -490,6 +503,7 @@ export async function startedFiles(root, parts, { shipped = false, texts = new M
         for (const word of namesRun(plain, shell ? 'script' : null)) await openWord(word, near, { plugin, when, runs: true, loose: true });
         if (shell) await runScripts(plain, near, plugin, when, 1);
       }
+      if (shell && run.has(rel)) addLaunches(live, rel, when);
       for (const dir of dirs) {
         if (/\.py$/i.test(rel)) await openModules(text, dir, plugin, when);
         if (shipped) for (const [, , name, inner = ''] of text.matchAll(PACKAGE_IMPORT)) await openPackage(name, inner, dir, { plugin, when });
@@ -559,7 +573,7 @@ export async function startedFiles(root, parts, { shipped = false, texts = new M
   await drain();
   for (const [rel] of prose) if (files.size < mostFiles) files.add(rel);
 
-  return { files: [...files], run, lost: [...lost], met, packages, derived, cut: cut || disk.cut, unread: disk.unread };
+  return { files: [...files], run, lost: [...lost], met, packages, derived, launches, cut: cut || disk.cut, unread: disk.unread };
 }
 
 const strings = (value, depth = 0) => (typeof value === 'string' ? [value] : value && typeof value === 'object' && depth < 4 ? Object.values(value).slice(0, 20).flatMap((v) => strings(v, depth + 1)) : []);

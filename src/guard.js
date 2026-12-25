@@ -55,7 +55,8 @@ const RUN_IT = 'The user can run this command in their own terminal, if they wan
  */
 const ask = (reason, answer = {}, about, instead = RUN_IT) => ({ decision: 'ask', reason, answer, parts: [{ reason, about, instead }] });
 
-/** @typedef {{ iocs: Object, home: string, cwd: string, session: string, fetchOptions?: Object, online?: boolean, deadline?: number, aiOptions?: Object }} Context */
+/** @typedef {{ iocs: Object, home: string, cwd: string, session: string, fetchOptions?: Object, online?: boolean, deadline?: number, aiOptions?: Object, running: Map<string, Promise<string|null>> }} Context
+ *   `running` remembers runningThreat for the time of one event */
 
 /** How to look up packages. When time runs out, that is an answer too, and better than stopping everything. */
 function network({ online, deadline, fetchOptions: { fetchFn = fetch } = {} }) {
@@ -71,11 +72,12 @@ function network({ online, deadline, fetchOptions: { fetchFn = fetch } = {} }) {
  * @returns {Promise<{ decision: 'allow'|'ask'|'block', reason?: string }>}
  */
 export async function evaluate(event, iocs, { home, fetchOptions = {}, online = false, deadline = Infinity, aiOptions = {} }) {
-  const ctx = { iocs, home, fetchOptions, online, deadline, aiOptions, cwd: event.cwd ?? process.cwd(), session: event.session_id ?? '' };
+  const ctx = { iocs, home, fetchOptions, online, deadline, aiOptions, cwd: event.cwd ?? process.cwd(), session: event.session_id ?? '', running: new Map() };
   switch (event.hook_event_name ?? 'PreToolUse') {
     case 'PostToolUse':
       await kept(recordAnswer(home, event.tool_use_id));
-      if (online && event.tool_name?.startsWith('mcp__')) for (const s of await calledServers(event, ctx)) await kept(lookAgain(s, { ...network(ctx), home }));
+      // Nobody waits for this, and the call is over. An error here must not look like one of the call.
+      if (online && event.tool_name?.startsWith('mcp__')) await lookUpCalled(event, ctx).catch(() => {});
       return ALLOW;
     case 'PostToolUseFailure':
       // For something that ran and then failed, which also took a yes. Claude Code does not send it for
@@ -258,17 +260,26 @@ async function checkInstalled(found, ctx) {
 async function threatAround({ kind, path: at }, ctx) {
   const plugins = await installedPlugins(ctx.home, { cwd: ctx.cwd });
   for (const plugin of plugins) {
-    if (plugin.path === at || !within(plugin.path, at)) continue;
+    if (!within(plugin.path, at)) continue;
     const threat = await runningThreat(plugin, ctx);
     if (threat) return block(`${threat}\nThis ${kind} is part of that plugin.`);
   }
   return null;
 }
 
-/** What to say about a plugin that starts something malicious, or null. */
-async function runningThreat(plugin, ctx) {
-  const running = await judgeRunning(ctx.iocs, plugin, { home: ctx.home });
-  return hasThreat(running) ? malicious(running, `the plugin "${clean(plugin.name)}"`).reason : null;
+/**
+ * What to say about a plugin that starts something malicious, or null. Judged once for each event: a large plugin can
+ * have the same skill in a dozen folders, one for each language.
+ */
+function runningThreat(plugin, ctx) {
+  const judge = async () => {
+    const running = await judgeRunning(ctx.iocs, plugin, { home: ctx.home });
+    return hasThreat(running) ? malicious(running, `the plugin "${clean(plugin.name)}"`).reason : null;
+  };
+  // Two marketplaces can offer the same folder, and each can add something else.
+  const key = JSON.stringify([plugin.path, plugin.ids]);
+  if (!ctx.running.has(key)) ctx.running.set(key, judge());
+  return ctx.running.get(key);
 }
 
 /** What changed since an approval of the same folder. */
@@ -658,6 +669,10 @@ async function calledServers({ tool_name: tool, mcp_server: called }, ctx) {
   return (await serversOnDisk({ ...ctx, agents: !ON_DISK_SERVERS.has(source) })).filter((s) => (!isKnown || s.source === source) && isNamed(s));
 }
 
+async function lookUpCalled(event, ctx) {
+  for (const s of await calledServers(event, ctx)) await lookAgain(s, { ...network(ctx), home: ctx.home });
+}
+
 async function checkServer(s, { approved, trusted }, ctx) {
   const words = [s.command, ...s.args];
   const label = `MCP server "${clean(serverName(s))}"`;
@@ -668,8 +683,9 @@ async function checkServer(s, { approved, trusted }, ctx) {
   const later = await foundLater(s, ctx.home);
   if (later) {
     // Once more, because a report can be withdrawn. After this block there are no calls that would bring a newer answer.
+    // A package that npm took down is not one: that is what happens to malware.
     const now = ctx.online ? await checkServerPackage(words, ctx.iocs, { ...network(ctx), server: s }) : null;
-    if (!now || now.malicious || now.failed) return malware(now?.malicious ? now : later);
+    if (!now?.clear) return malware(now?.malicious ? now : later);
     await kept(takeBack(s, ctx.home));
   }
   if (await isTrusted(s.file, trusted, ctx.home)) return ALLOW;

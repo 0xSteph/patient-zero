@@ -425,8 +425,11 @@ test('guard: a skill that starts to allow itself more says so, and hostile rules
     assert.match((await w.see(skill('tidy'))).reason, /pre-approves any shell command, Bash\(node \*\)/);
     const started = Date.now();
     for (const piece of ['Bash(', 'a(b ', 'Bash(node ', '()', 'Bash(()', 'x ']) {
-      await allow(`"Bash(${piece.repeat(20_000)}"`);
-      assert.equal((await w.see(skill('tidy'))).decision, 'ask');
+      // The longest header that is read has 16 KB.
+      for (const [length, decision] of [[15_000, 'ask'], [100_000, 'block']]) {
+        await allow(`"Bash(${piece.repeat(length / piece.length)}"`);
+        assert.equal((await w.see(skill('tidy'))).decision, decision);
+      }
     }
     assert.ok(Date.now() - started < 10_000, `${Date.now() - started} ms`);
   }));

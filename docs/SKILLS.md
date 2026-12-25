@@ -73,7 +73,7 @@ The places come from the [Claude Code documentation](https://code.claude.com/doc
 |---|---|
 | **Instructions** | Skills, commands, agents, `.claude/rules`, output styles, `CLAUDE.md`, `AGENTS.md`, and files they pull in with `@path` |
 | **Settings** | Hooks, sign-in helpers, the status line, file suggestions, MCP and language servers, monitors, and VS Code tasks with the commands for each system. Hooks can also hold a prompt for a model or call a tool of an MCP server. The prompt is judged as an instruction, and both are listed. So are marketplaces that a project adds and plugins it turns on. That is no finding, because teams do it too. An agent in `.claude/agents` can bring MCP servers of its own in its header. In the agents of a plugin, Claude Code ignores those |
-| **Install scripts** | With `check`, and with `install` for a GitHub repository: those of the project and of the folders that `workspaces` or `pnpm-workspace.yaml` names |
+| **Install scripts** | With `check`, and with `install` for a GitHub repository: those of the project, of the folders that `workspaces` or `pnpm-workspace.yaml` names, and of packages that these take from a folder in the project, as in `file:./tools/x`. A packed one (`file:x.tgz`) is listed as "Not read" |
 | **Plugins** | Everything a `plugin.json` or `marketplace.json` names, wherever it is in the plugin |
 | **Scripts** | What those start or tell the agent to run, and what the scripts load in turn |
 
@@ -200,7 +200,7 @@ There is no such switch in your own settings. `disableAllHooks` stops mods, but 
 | `UserPromptExpansion` | Skills and commands you type yourself |
 | `PreSkillShellCommand` | Commands inside a skill that run while it loads |
 | `PostToolUse`, `PostToolUseFailure` | Record what you said yes to, also when it then failed. After a call to an MCP server, its package is looked up again, at most once a day. Nothing waits for that |
-| `SessionStart` | Lists plugins, mods and MCP servers you have not approved, plugins that changed since, and known malware that is set up to start, approved or not |
+| `SessionStart` | Lists plugins, mods and MCP servers you have not approved, plugins that changed since, and known malware that a hook or server starts, approved or not. What stands behind `npm run` or in a script is looked at when the plugin is used |
 
 After you update patient-zero, run `install-guard` again. That adds events a newer version needs.
 
@@ -313,6 +313,8 @@ What a scan of a lockfile cannot see:
 
 **For MCP servers and hooks**, the package is taken from `npx`, `npm exec`, `pnpm dlx`, `yarn dlx`, `bunx`, `deno run npm:...`, `uvx`, `uv run --with` and `pipx run`, also when options come first. Without an exact version, the registry is asked which one would run now. Offline, only exact versions and names that are always malware can be recognised. What a script or project lists for itself, such as the dependencies `uv run server.py` installs, is not looked at here.
 
+Shell scripts that a hook or server starts are searched for the same commands. Programs in other languages are not: a package that JavaScript starts with `spawn('npx', ...)` is not looked up.
+
 This goes for `check`, `scan`, `install`, `approve`, `install-guard` and the guard. When nobody answers, `install` stops, the guard says so in its question, and `install-guard` leaves it to you to approve.
 
 When such a package comes from another registry, the guard's question names that registry instead of saying that the package is not on the malware lists. It is no reason to block, because many companies have their own. Your own `~/.npmrc` is not mentioned. Neither is a registry in `bunfig.toml`, `.yarnrc.yml`, `pnpm-workspace.yaml` or the `env` of Claude Code's settings, because those are not read for this. A server you approved for all projects is not asked about again in a project that has a registry of its own.
@@ -331,7 +333,7 @@ It stops with a reason when that copy would not tell the truth:
 Limits:
 
 - **npm works out the packages a second time** when it installs. A version published in between is not checked.
-- **Code that is in the project itself**, such as a workspace's own install script, is not reviewed. Run `check` on a project you don't trust. It reads the install scripts of the project and its workspaces.
+- **Code that is in the project itself**, such as a workspace's own install script, is not reviewed. Run `check` on a project you don't trust. It reads the install scripts of the project, its workspaces and packages in its folders.
 - **`npx patient-zero` inside a project follows the project's `.npmrc`**, so its registry decides what runs under that name. Install patient-zero globally, or start it from another folder.
 - **Examples and templates in a workspace** may name packages that are not there. Only the folders npm installs for have to be complete.
 - **pnpm support is tested with a stand-in for pnpm**, not with pnpm itself. The rules for `yarn.lock`, `bun.lock` and `pnpm-lock.yaml` were tried on such files, not with yarn, bun and pnpm.

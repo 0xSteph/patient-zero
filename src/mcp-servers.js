@@ -208,16 +208,17 @@ const labelOf = (pkg) => `${pkg.ecosystem === 'npm' ? 'npm' : 'PyPI'} package ${
  * @param {Object} iocs
  * @param {{ online?: boolean, fetchFn?: typeof fetch, server?: Object }} [options] `server` is the one it is for, whose other
  *   settings can say where the package comes from
- * @returns {Promise<{ malicious: boolean, line: string, failed?: boolean } | null>} null when there is no package.
- *   `failed` means that somebody should have been asked about it and did not answer
+ * @returns {Promise<{ malicious: boolean, line: string, failed?: boolean, clear?: boolean } | null>} null when there is no package.
+ *   `failed` means that somebody should have been asked about it and did not answer, and `clear` that every package was
+ *   looked up in the version that would run, and is on no list
  */
 export async function checkServerPackage(words, iocs, { online = true, fetchFn = fetch, server } = {}) {
   const all = await withRegistry(packagesOfServer({ ...server, command: words[0], args: words.slice(1) }), server);
-  const { malicious, lines, errors } = await lookUpPackages(all.filter(isNamed), iocs, { online, fetchFn });
+  const { malicious, lines, errors, missing, open } = await lookUpPackages(all.filter(isNamed), iocs, { online, fetchFn });
   for (const pkg of all) if (pkg.unclear) lines.push(`Package      it downloads something, but the command does not say what: ${clean(pkg.name, 80)}`);
   for (const pkg of all) if (pkg.copy) lines.push(`Local copy   this project has ${clean(pkg.name, 80)} in its node_modules, which can run instead and was not looked up`);
   if (malicious.length > 0) return { malicious: true, line: `the ${malicious[0].label} is known malware` };
-  return lines.length > 0 ? { malicious: false, line: lines.join('\n  '), failed: errors.length > 0 } : null;
+  return lines.length > 0 ? { malicious: false, line: lines.join('\n  '), failed: errors.length > 0, clear: online && errors.length + missing.length + open.length === 0 } : null;
 }
 
 /**

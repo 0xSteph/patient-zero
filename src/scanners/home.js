@@ -162,6 +162,7 @@ async function ownCommands(iocs, root, settings, folders, personal) {
     mcp: found.mcp.filter(({ rel }) => markdown.files.includes(rel)),
     autoruns: found.autoruns,
     derived: started.derived,
+    launches: started.launches,
     parts: markdown.files.length + found.autoruns.length + found.mcp.length,
   };
 }
@@ -169,9 +170,10 @@ async function ownCommands(iocs, root, settings, folders, personal) {
 /** Judges what the user's own commands start in `root`, and what that loads. */
 async function ownScripts(iocs, root, parts, stopAt) {
   const started = await startedFiles(root, parts, { stopAt, personal: true });
+  const named = (list) => list.map((c) => ({ ...c, when: c.when ?? 'when a script of your own runs' }));
   const texts = new Map();
   const { findings, errors } = await judgeStarted(iocs, root, started, { visit: ({ rel, text }) => void texts.set(rel, text ?? '') });
-  return { root, started, errors, findings: findings.map((f) => asOwn(f, texts.get(f.artifact.file) ?? '')).filter(Boolean), derived: started.derived.map((d) => ({ ...d, when: d.when ?? 'when a script of your own runs' })) };
+  return { root, started, errors, findings: findings.map((f) => asOwn(f, texts.get(f.artifact.file) ?? '')).filter(Boolean), derived: named(started.derived), launches: named(started.launches) };
 }
 
 /** A finding in a script of the user's own, or null when it says nothing there. */
