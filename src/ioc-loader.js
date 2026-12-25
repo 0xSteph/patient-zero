@@ -1,4 +1,5 @@
-import { readFile, writeFile, mkdir, stat } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import { readFile, writeFile, mkdir, rename, rm, stat } from 'node:fs/promises';
 import { homedir, platform } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -6,6 +7,8 @@ import { fileURLToPath } from 'node:url';
 const FETCH_URL = 'https://raw.githubusercontent.com/0xSteph/patient-zero/main/data/iocs.json';
 const ONE_HOUR_MS = 60 * 60 * 1000;
 const FETCH_TIMEOUT_MS = 10_000;
+/** What somebody waits for a first list, when an action of theirs is held up by it. */
+const AT_ONCE_TIMEOUT_MS = 1_500;
 const SUPPORTED_SCHEMA_MAJOR = 1;
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -18,17 +21,17 @@ const BUNDLED_PATH = path.resolve(HERE, '../data/iocs.json');
  *   3. Otherwise fetch from raw.githubusercontent.com, cache, return.
  *   4. On fetch failure: fall back to stale cache, then to bundled snapshot.
  *
+ * With `atOnce`, for the guard, a cached copy of any age is used without asking the network, and refreshIocs gets a
+ * new one while nobody waits. Only when there is none yet, step 3 gets a moment, once an hour.
+ *
  * Downloaded data is only ever added to the bundled database. An emptied or tampered copy
  * online, or in the cache, cannot switch off a check this release shipped with.
  *
- * @param {{ offline?: boolean, ignoreEnv?: boolean, fetchUrl?: string, cacheDir?: string, fetchFn?: typeof fetch }} [options]
+ * @param {{ offline?: boolean, ignoreEnv?: boolean, atOnce?: boolean, fetchUrl?: string, cacheDir?: string, fetchFn?: typeof fetch }} [options]
  * @returns {Promise<{ iocs: Object, source: 'bundled'|'cache-fresh'|'cache-stale'|'fetched', ageMs: number }>}
  */
 export async function loadIocs(options = {}) {
-  const fetchUrl = options.fetchUrl ?? FETCH_URL;
   const cacheDir = options.cacheDir ?? defaultCacheDir();
-  const cachePath = path.join(cacheDir, 'iocs.json');
-  const fetchFn = options.fetchFn ?? fetch;
 
   // Test-only override. The guard ignores it: a project's settings can set environment variables.
   const envPath = options.ignoreEnv ? undefined : process.env.PATIENT_ZERO_IOCS_PATH;
@@ -44,52 +47,71 @@ export async function loadIocs(options = {}) {
     return { iocs, source: 'bundled', ageMs: 0 };
   }
 
-  // Try cache first
-  const cacheStat = await safeStat(cachePath);
-  if (cacheStat) {
-    const ageMs = Date.now() - cacheStat.mtimeMs;
-    if (ageMs < ONE_HOUR_MS) {
-      try {
-        const cached = JSON.parse(await readFile(cachePath, 'utf8'));
-        verifySchema(cached);
-        if (!(await olderThanBundled(cached))) return { iocs: await withBundled(cached), source: 'cache-fresh', ageMs };
-      } catch {
-        // cache corrupt — fall through to fetch
-      }
-    }
-  }
-
-  // Try network
-  try {
-    const resp = await fetchFn(fetchUrl, { signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
-    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-    const data = await resp.json();
-    verifySchema(data);
-    if (await olderThanBundled(data)) throw new Error('fetched database is older than the bundled one');
+  const cached = await readCache(cacheDir);
+  if (cached && (options.atOnce || cached.ageMs < ONE_HOUR_MS)) return cached;
+  if (!options.atOnce || (await isFirstTry(cacheDir, 'first-try'))) {
     try {
-      await mkdir(cacheDir, { recursive: true });
-      await writeFile(cachePath, JSON.stringify(data), 'utf8');
+      return { iocs: await withBundled(await download({ ...options, cacheDir, timeoutMs: options.atOnce ? AT_ONCE_TIMEOUT_MS : FETCH_TIMEOUT_MS })), source: 'fetched', ageMs: 0 };
     } catch {
-      // read-only home directory: carry on uncached
+      // no network, or nothing usable there
     }
-    return { iocs: await withBundled(data), source: 'fetched', ageMs: 0 };
-  } catch (fetchErr) {
-    // Stale cache fallback
-    if (cacheStat) {
-      try {
-        const cached = JSON.parse(await readFile(cachePath, 'utf8'));
-        verifySchema(cached);
-        if (!(await olderThanBundled(cached))) {
-          return { iocs: await withBundled(cached), source: 'cache-stale', ageMs: Date.now() - cacheStat.mtimeMs };
-        }
-      } catch {
-        // fall through
-      }
-    }
-    // Bundled fallback
-    const iocs = await loadBundled();
-    return { iocs, source: 'bundled', ageMs: 0 };
   }
+  return cached ?? { iocs: await loadBundled(), source: 'bundled', ageMs: 0 };
+}
+
+/**
+ * Get a new list for next time, when the cached one is over an hour old. Not more than one try an hour, because on
+ * a network that never answers each one lasts until its time is up.
+ */
+export async function refreshIocs({ cacheDir, ...options }) {
+  // This runs after every tool, so look at the date only.
+  const info = await safeStat(path.join(cacheDir, 'iocs.json'));
+  if ((info && Date.now() - info.mtimeMs < ONE_HOUR_MS) || !(await isFirstTry(cacheDir, 'last-try'))) return;
+  await download({ ...options, cacheDir, timeoutMs: FETCH_TIMEOUT_MS }).catch(() => {});
+}
+
+/** The first within an hour? Written down before the try, so that others do not start one as well. */
+async function isFirstTry(cacheDir, name) {
+  const marker = path.join(cacheDir, name);
+  const last = await safeStat(marker);
+  if (last && Math.abs(Date.now() - last.mtimeMs) < ONE_HOUR_MS) return false;
+  // Where nothing can be written, every try would be the first.
+  return mkdir(cacheDir, { recursive: true }).then(() => writeFile(marker, '')).then(() => true, () => false);
+}
+
+/** The copy from an earlier download, or null when there is none, it is damaged, or the release has a newer one. */
+async function readCache(cacheDir) {
+  const file = path.join(cacheDir, 'iocs.json');
+  const info = await safeStat(file);
+  if (!info) return null;
+  try {
+    const doc = JSON.parse(await readFile(file, 'utf8'));
+    verifySchema(doc);
+    if (await olderThanBundled(doc)) return null;
+    const ageMs = Date.now() - info.mtimeMs;
+    return { iocs: await withBundled(doc), source: ageMs < ONE_HOUR_MS ? 'cache-fresh' : 'cache-stale', ageMs };
+  } catch {
+    return null;
+  }
+}
+
+/** The list from the internet, which is also put in the cache. */
+async function download({ fetchUrl = FETCH_URL, fetchFn = fetch, cacheDir, timeoutMs }) {
+  const resp = await fetchFn(fetchUrl, { signal: AbortSignal.timeout(timeoutMs) });
+  if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+  const data = await resp.json();
+  verifySchema(data);
+  if (await olderThanBundled(data)) throw new Error('fetched database is older than the bundled one');
+  // In one step, because another guard can be reading it.
+  const tmp = path.join(cacheDir, `iocs.${randomUUID()}.tmp`);
+  try {
+    await mkdir(cacheDir, { recursive: true });
+    await writeFile(tmp, JSON.stringify(data), 'utf8');
+    await rename(tmp, path.join(cacheDir, 'iocs.json'));
+  } catch {
+    await rm(tmp, { force: true }).catch(() => {}); // read-only home directory: carry on uncached
+  }
+  return data;
 }
 
 /** Right after an upgrade the cache can still hold the previous release's database, missing newer checks. */

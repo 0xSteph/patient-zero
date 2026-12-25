@@ -72,8 +72,11 @@ export async function runGuard(args = []) {
     }
     const needsRules = !name.startsWith('PostToolUse');
     // The usual cache folder is named by an environment variable, which a project could point at its own files.
-    const { iocs } = needsRules ? await (await import('./ioc-loader.js')).loadIocs({ offline, ignoreEnv: true, cacheDir: path.join(home, '.patient-zero/cache') }) : { iocs: null };
+    const cacheDir = path.join(home, '.patient-zero/cache');
+    const { iocs } = needsRules ? await (await import('./ioc-loader.js')).loadIocs({ offline, ignoreEnv: true, atOnce: true, cacheDir }) : { iocs: null };
     const { decision, reason } = await guard.evaluate(event, iocs, { home, deadline, online: !offline });
+    // Claude Code does not wait for this event, so this is the time to use a slow network.
+    if (!needsRules && !offline) await (await import('./ioc-loader.js')).refreshIocs({ cacheDir });
     // A typed command is answered to the person, and this form shows them the reason without the hook's file path.
     if (decision === 'block' && name === 'UserPromptExpansion') return finish(0, process.stdout, JSON.stringify({ decision: 'block', reason }));
     if (decision === 'block') return finish(2, process.stderr, `${reason}\n`);

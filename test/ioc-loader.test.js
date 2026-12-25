@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, writeFile, mkdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { loadIocs } from '../src/ioc-loader.js';
+import { loadIocs, refreshIocs } from '../src/ioc-loader.js';
 
 const MIN_VALID = {
   schema_version: '1.0',
@@ -131,3 +131,85 @@ test('loadIocs: PATIENT_ZERO_IOCS_PATH env override loads the specified file', a
     else process.env.PATIENT_ZERO_IOCS_PATH = prev;
   }
 });
+
+// ---------- for the guard, which must not make anyone wait ----------
+
+const HOUR = 60 * 60 * 1000;
+/** A network that takes every connection and never answers, like a company firewall or a broken VPN. */
+function silence() {
+  const calls = [];
+  return {
+    calls,
+    fetchFn: (url, { signal }) =>
+      new Promise((_, reject) => {
+        calls.push(url);
+        // The timer behind the signal does not keep Node running.
+        const alive = setInterval(() => {}, 1000);
+        signal.addEventListener('abort', () => (clearInterval(alive), reject(signal.reason)));
+      }),
+  };
+}
+async function inCache(fn) {
+  const cacheDir = await mkdtemp(path.join(tmpdir(), 'p0-cache-'));
+  const { utimes } = await import('node:fs/promises');
+  try {
+    await fn({
+      cacheDir,
+      put: async (doc, ageMs) => {
+        const at = new Date(Date.now() - ageMs);
+        await writeFile(path.join(cacheDir, 'iocs.json'), typeof doc === 'string' ? doc : JSON.stringify(doc));
+        await utimes(path.join(cacheDir, 'iocs.json'), at, at);
+      },
+      age: async (name, ageMs) => utimes(path.join(cacheDir, name), new Date(Date.now() - ageMs), new Date(Date.now() - ageMs)),
+    });
+  } finally {
+    await rm(cacheDir, { recursive: true, force: true });
+  }
+}
+const timed = async (work) => {
+  const start = Date.now();
+  const result = await work();
+  return { ...result, ms: Date.now() - start };
+};
+
+test('loadIocs: the guard uses the list it has at once, however old', () =>
+  inCache(async ({ cacheDir, put }) => {
+    const net = silence();
+    await put(MIN_VALID, 30 * 24 * HOUR);
+    const r = await timed(() => loadIocs({ cacheDir, atOnce: true, ...net }));
+    assert.deepEqual([r.source, net.calls.length], ['cache-stale', 0]);
+    assert.ok(r.ageMs > 29 * 24 * HOUR);
+  }));
+
+test('loadIocs: without a list from the internet the guard waits a moment for one, and not again within the hour', () =>
+  inCache(async ({ cacheDir, put, age }) => {
+    const net = silence();
+    const first = await timed(() => loadIocs({ cacheDir, atOnce: true, ...net }));
+    assert.deepEqual([first.source, net.calls.length], ['bundled', 1]);
+    assert.ok(first.ms < 5_000, `${first.ms} ms`);
+    for (const broken of [null, '{ oops', { ...MIN_VALID, generated_at: '2020-01-01T00:00:00Z' }]) {
+      if (broken) await put(broken, 0);
+      assert.equal((await loadIocs({ cacheDir, atOnce: true, ...net })).source, 'bundled');
+    }
+    assert.equal(net.calls.length, 1);
+    await age('first-try', 2 * HOUR);
+    const good = await loadIocs({ cacheDir, atOnce: true, fetchFn: async () => ({ ok: true, json: async () => MIN_VALID }) });
+    assert.equal(good.source, 'fetched');
+  }));
+
+test('refreshIocs: gets a new list when nobody waits, at most once an hour, also when that fails', () =>
+  inCache(async ({ cacheDir, put, age }) => {
+    let calls = 0;
+    const answer = (doc) => async () => ((calls += 1), { ok: doc !== null, status: 500, json: async () => doc });
+    await put(MIN_VALID, 10_000);
+    await refreshIocs({ cacheDir, fetchFn: answer(MIN_VALID) });
+    assert.equal(calls, 0, 'the list is new enough');
+    await put(MIN_VALID, 2 * HOUR);
+    for (let i = 0; i < 3; i += 1) await refreshIocs({ cacheDir, fetchFn: answer(null) });
+    assert.equal(calls, 1, 'a failure is remembered');
+    await age('last-try', 2 * HOUR);
+    await refreshIocs({ cacheDir, fetchFn: answer({ ...MIN_VALID, coverage_window: { start: 'x' } }) });
+    assert.equal(calls, 2);
+    const r = await loadIocs({ cacheDir, atOnce: true, ...silence() });
+    assert.deepEqual([r.source, r.iocs.coverage_window], ['cache-fresh', { start: 'x' }]);
+  }));

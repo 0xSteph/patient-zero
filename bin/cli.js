@@ -493,7 +493,8 @@ async function runInstallGuard(opts) {
     if (version && semver.lt(version, MIN_CLAUDE_CODE)) {
       print(pc.yellow(`⚠️  You have Claude Code ${version}. Some checks need ${MIN_CLAUDE_CODE} or later. Run "claude update".\n`));
     }
-    const { iocs } = await loadIocs();
+    // Put where the guard looks, so that its first question does not have to wait for it.
+    const { iocs } = await loadIocs({ cacheDir: path.join(home, '.patient-zero/cache') });
     const { action, path: file } = await installGuard({ ...where, guardPath: path.join(HERE, 'guard.js') });
     print(pc.green(`✅  Guard ${action} in ${file}\n`));
     if (own) print(`CLAUDE_CONFIG_DIR is set, so this guard looks for your skills, plugins and MCP servers in ${own}. If you also use Claude Code with another folder, run this again in a terminal where that one is set.\n`);
