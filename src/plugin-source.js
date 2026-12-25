@@ -149,12 +149,16 @@ export async function asLoaded({ dir, revision, cleanup }, { entry, root }) {
  * @returns {Promise<{ hits: Array, print: string } | null>} `print` changes when any of it does
  */
 export async function addedByMarketplace(dir, home) {
-  const [kind, marketplace, plugin] = path.relative(await realPath(path.join(claudeDir(home), 'plugins')), await realPath(dir)).split(path.sep);
-  if (kind !== 'cache' || !plugin) return null;
-  const hits = (await pluginEntries(`${plugin}@${marketplace}`, home)).filter(({ entry }) => STARTS.some((key) => entry[key] !== undefined));
+  const hits = ((await installedEntries(dir, home)) ?? []).filter(({ entry }) => STARTS.some((key) => entry[key] !== undefined));
   if (hits.length === 0) return null;
   const added = hits.map(({ entry }) => STARTS.map((key) => entry[key] ?? null));
   return { hits, print: createHash('sha256').update(JSON.stringify(added)).digest('hex') };
+}
+
+/** The marketplace's entries for the installed plugin that a path is in, or null when it is not in one. */
+export async function installedEntries(dir, home) {
+  const [kind, marketplace, plugin] = path.relative(await realPath(path.join(claudeDir(home), 'plugins')), await realPath(dir)).split(path.sep);
+  return kind === 'cache' && plugin ? pluginEntries(`${plugin}@${marketplace}`, home) : null;
 }
 
 /** `"name"`, `"name@marketplace"` or `{ name, marketplace }`. */

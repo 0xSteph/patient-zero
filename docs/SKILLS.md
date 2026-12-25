@@ -207,6 +207,8 @@ Install commands it reads: `skills`, `openskills`, `add-skill`, `gh skill`, `cla
 
 **For a plugin, it checks what the marketplace names:** the branch, commit or folder, hooks and MCP servers that are written only in the marketplace, and the other plugins that come along. A plugin from an npm package, an archive or a command cannot be read before it is installed, and the question says so. Trusting a GitHub account does not cover an exact commit that somebody else's marketplace names, because GitHub also hands out commits of forks under that account's address.
 
+**Trust in a publisher does not cover everybody in its marketplace.** Many marketplaces, Anthropic's included, also list plugins that other people keep in their own repositories. An installed plugin counts as the publisher's when its files are in the marketplace itself or in a repository of a trusted account. You are asked about any other. There is one exception: a plugin that Anthropic's marketplace lists at an exact commit, which cannot change unnoticed.
+
 **Commands that use a skill's files are read the way a shell reads them.** The guard follows `cd`, `$HOME`, `$PWD` and `$env:USERPROFILE`, paths such as `/c/Users/...` in Git Bash, variables set in the same command, text handed to another shell (`bash -c`, `cmd /c`, `eval`, a pipe, `<<EOF`), and `find`, `xargs` and loops over skills. There are other ways to write a command, and some will be missed. What the command does decides what happens:
 
 | The command | What the guard does |

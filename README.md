@@ -83,7 +83,7 @@ patient-zero trust github:<owner>   # stop asking about a publisher
 patient-zero trust ./my-skills      # stop asking about a folder where you write skills
 ```
 
-Skills from your own claude.ai account and from Anthropic are trusted from the start. Trusted things are still checked for threats.
+Skills from your own claude.ai account and plugins from Anthropic's marketplace are trusted from the start, but not [every plugin of somebody else](docs/SKILLS.md#the-claude-code-guard) that is listed there. Trusted things are still checked for threats.
 
 **Mods get a warning of their own.** A plugin, or a skill folder that is also a plugin, can bring a [mod](docs/SKILLS.md#mods): code that runs inside Claude Code itself. A mod can approve actions for you and switch this guard off. So it is never approved automatically, not even from someone you trust, and any change to its files asks again.
 

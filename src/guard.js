@@ -9,7 +9,7 @@ import { trackedFiles } from './git-index.js';
 import { checkServerPackage, describeServer, launchLine, serverKey, serverName, serversOnDisk, serverStatus } from './mcp-servers.js';
 import { within } from './mods.js';
 import { installedPlugins } from './plugin-finder.js';
-import { addedByMarketplace, asLoaded, ENTRY, entriesIn, entrySource, MANIFEST, marketplaceSource, pin, pluginEntries } from './plugin-source.js';
+import { addedByMarketplace, asLoaded, ENTRY, entriesIn, entrySource, installedEntries, MANIFEST, marketplaceSource, pin, pluginEntries } from './plugin-source.js';
 import { checkTree, filesUnder, fingerprint } from './repo-check.js';
 import { agentInstalls, guardCommands, isReadOnly, nestedCommands, onlyLooks, shellWords } from './shell-commands.js';
 import { fromPowerShell, parse } from './shell-syntax.js';
@@ -297,8 +297,22 @@ export async function isTrusted(location, trusted, home) {
     }
   }
   if (await inTrustedFolder(dir, trusted)) return true;
+  const isPublisher = (name) => Boolean(name) && trusted.some((t) => t.toLowerCase() === name.toLowerCase());
   const owner = await marketplaceOwner(dir, home);
-  return owner !== null && trusted.some((t) => t.toLowerCase() === owner.toLowerCase());
+  if (!isPublisher(owner)) return false;
+  // A marketplace also lists what other people make. Trust in the publisher does not cover them.
+  const entries = await installedEntries(dir, home);
+  return entries === null || (entries.length > 0 && entries.every((e) => isPublishedBy(e, isPublisher, owner)));
+}
+
+/** Is an entry the publisher's own, or a version of somebody else's that Anthropic wrote down exactly? */
+function isPublishedBy(entry, isPublisher, owner) {
+  try {
+    const source = entrySource(entry);
+    return source.type === 'local' || isPublisher(githubRepo(source.url)?.owner) || Boolean(source.sha && owner.toLowerCase() === 'anthropics');
+  } catch {
+    return false;
+  }
 }
 
 /** Below a folder the person named themselves, which says more than trust in a publisher. */
