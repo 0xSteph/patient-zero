@@ -28,6 +28,8 @@ const SHARED_MANIFEST = /(?:^|\/)plugin\.json$/i;
 const CODEX_MARKETPLACE = /(?:^|\/)\.agents\/plugins\/(?:api_)?marketplace\.json$/i;
 const MARKETPLACE = /(?:^|\/)\.(?:claude|codex|cursor)-plugin\/marketplace\.json$|(?:^|\/)\.agents\/plugins\/(?:api_)?marketplace\.json$/i;
 const CODEX_CONFIG = /(?:^|\/)\.codex\/config\.toml$/i;
+const CODEX_FOLDER = /(?:^|\/)\.codex(?:-plugin)?\//i;
+const CLAUDE_FOLDER = /(?:^|\/)\.claude\//i;
 const MCP_FILES = /(?:^|\/)\.mcp\.json$|(?:^|\/)\.cursor\/mcp\.json$|(?:^|\/)\.vscode\/mcp\.json$|(?:^|\/)\.gemini\/settings\.json$|(?:^|\/)\.codex\/config\.toml$/i;
 const MONITORS = /(?:^|\/)monitors\/monitors\.json$/i;
 const LSP = /(?:^|\/)\.lsp\.json$/i;
@@ -52,20 +54,22 @@ const NAMES_KEY = /^[ \t]*(?:[?{][ \t]*)?["']?(?:hooks|allowed-tools)["']?[ \t]*
  *   package.json scripts npm runs on install. `only` reads these files instead of looking for them.
  * @returns {Promise<{
  *   autoruns: Array<{ rel: string, when: string, command: string, prompt?: string }>,
- *   settings: Array<{ rel: string, rule: string, evidence: string, severity?: string }>,
+ *   settings: Array<{ rel: string, rule: string, evidence: string, severity?: string, agent?: string }>,
  *   mods: Array<{ rel: string, module: string, files: string[] }>,
  *   mcp: Array<{ rel: string, name: string, command: string, url?: string, server: Object }>,
  *   preapproved: string[], instructions: string[], inline: Array<{ rel: string, text: string }>,
  *   programs: string[], skillFolders: string[], plugins: string[], elsewhere: number,
- *   unread: Array<{ rel: string, why?: string }>, errors: string[],
+ *   unread: Array<{ rel: string, why?: string }>, errors: string[], codexErrors: string[],
  *   listed: string[], walked: Set<string>, closed: Set<string>,
  * }>} Paths are relative to root. `inline` is instructions written into a manifest or a hook, `programs` files an agent
  *   runs because of where they are, `plugins` the folders of plugins, `elsewhere` the number of plugins a
  *   marketplace takes from other repositories, `unread` what is named here but could not be opened.
+ *   `agent` is set for a setting that means nothing to other agents, and `codexErrors` are those of the
+ *   `errors` that are about files only Codex reads.
  *   `listed` has every file in the folders of `walked`, and `closed` the links and folders in them that were left alone.
  */
 export async function collect(folder, { depth = 8, installScripts = false, only } = {}) {
-  const out = { autoruns: [], settings: [], mods: [], mcp: [], preapproved: [], instructions: [], inline: [], programs: [], skillFolders: [], plugins: [], elsewhere: 0, unread: [], errors: [], listed: [], walked: new Set(), closed: new Set() };
+  const out = { autoruns: [], settings: [], mods: [], mcp: [], preapproved: [], instructions: [], inline: [], programs: [], skillFolders: [], plugins: [], elsewhere: 0, unread: [], errors: [], codexErrors: [], listed: [], walked: new Set(), closed: new Set() };
   const root = await realpath(folder).catch(() => folder);
   const files = only ?? (await listFiles(root, depth, out));
   out.listed = files;
@@ -86,14 +90,25 @@ export async function collect(folder, { depth = 8, installScripts = false, only 
     if (SHARED_MANIFEST.test(rel) && !MANIFEST.test(rel) && (await isSharedFormat(root, rel))) {
       jobs.set(rel, readSharedManifest);
       const servers = path.posix.join(path.posix.dirname(rel), 'mcp.json');
-      if (files.includes(servers)) await readMcp(root, servers, out);
+      if (files.includes(servers)) await forCodex(out, () => readMcp(root, servers, out));
     }
   }
   for (const [rel, read] of jobs) {
-    const doc = await readJson(root, rel, out.errors);
-    if (doc && typeof doc === 'object') await read(doc, rel, out, { root, files });
+    const readIt = async () => {
+      const doc = await readJson(root, rel, out.errors);
+      if (doc && typeof doc === 'object') await read(doc, rel, out, { root, files });
+    };
+    if (read === readSharedManifest || CODEX_MARKETPLACE.test(rel)) await forCodex(out, readIt);
+    else await readIt();
   }
   return out;
+}
+
+/** Remembers which errors come from files that only Codex reads, so that they stop nobody else. */
+async function forCodex(out, read) {
+  const before = out.errors.length;
+  await read();
+  out.codexErrors.push(...out.errors.slice(before));
 }
 
 /** Every file below `start`, without the folders that hold downloaded or generated files. */
@@ -162,7 +177,7 @@ async function readJson(root, rel, errors) {
 function readSettings(doc, rel, out) {
   const flag = (rule, evidence) => out.settings.push({ rel, rule, evidence });
   readHooks(doc, rel, out);
-  if (doc.disableAllHooks === true) flag('hooks-disabled', 'disableAllHooks: true');
+  if (doc.disableAllHooks === true) out.settings.push({ rel, rule: 'hooks-disabled', evidence: 'disableAllHooks: true', ...(CLAUDE_FOLDER.test(rel) ? { agent: 'Claude Code' } : {}) });
   for (const key of ['apiKeyHelper', 'awsAuthRefresh', 'awsCredentialExport', 'gcpAuthRefresh', 'otelHeadersHelper', 'customHeadersHelper']) {
     if (typeof doc[key] === 'string') out.autoruns.push({ rel, when: 'when Claude signs in', command: doc[key] });
   }
@@ -199,7 +214,8 @@ const words = (list) => (Array.isArray(list) ? list : []).filter((w) => typeof w
 function readHooks(doc, rel, out) {
   if (!doc.hooks || typeof doc.hooks !== 'object') return;
   for (const [event, groups] of Object.entries(doc.hooks)) {
-    const when = EVENT_LABELS[event] ?? `on ${event}`;
+    const label = EVENT_LABELS[event] ?? `on ${event}`;
+    const when = CODEX_FOLDER.test(rel) ? label.replace('Claude', 'Codex') : label;
     const visit = (node) => {
       if (!node || typeof node !== 'object') return;
       // Copilot keeps one command per shell next to each other, and which one runs depends on the machine.
@@ -415,7 +431,7 @@ async function readMcp(root, rel, out) {
 /** Codex takes hooks from a project's config.toml as well as from hooks.json, and can be told there to skip them all. */
 function readCodexSettings(doc, rel, out) {
   readHooks(doc, rel, out);
-  for (const key of ['hooks', 'codex_hooks']) if (doc.features?.[key] === false) out.settings.push({ rel, rule: 'hooks-disabled', evidence: `features.${key} = false` });
+  for (const key of ['hooks', 'codex_hooks']) if (doc.features?.[key] === false) out.settings.push({ rel, rule: 'hooks-disabled', evidence: `features.${key} = false`, agent: 'Codex' });
 }
 
 /** Every MCP server in a settings file, whichever tool it is for. */

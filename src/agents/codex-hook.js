@@ -15,6 +15,8 @@ export function isRelevant({ hook_event_name: name, tool_name: tool = '', tool_i
   // A command in a shape this does not know has to be looked at, not waved through.
   const command = input?.command;
   if (typeof command !== 'string' || RELEVANT_COMMAND.test(`${command}\n${cwd ?? ''}`) || RELEVANT_HERE.test(command) || CODEX_FILES.test(command)) return true;
+  // A short name that Windows made up, such as `HOOKS~1.JSO`.
+  if (tool === 'apply_patch' && /~\d/.test(command)) return true;
   return Boolean(codexHome) && (command.includes(codexHome) || (Boolean(cwd) && path.resolve(cwd) === path.resolve(codexHome)));
 }
 

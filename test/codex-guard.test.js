@@ -206,6 +206,19 @@ for (const [command, expected] of [
   ['scripts/install-skill-from-github.py --url=https://github.com/a/b/tree/main/x', ['source https://github.com/a/b/tree/main/x']],
   ['bash -lc "npx skills add a/b"', ['source a/b']],
   ['codex exec "add a plugin"', []],
+  // codex-rs/utils/cli/src/shared_options.rs: these take a value, which can look like a subcommand.
+  ['codex -p review plugin add sample@debug', ['plugin sample@debug']],
+  ['codex -C mcp --sandbox e plugin marketplace add a/b', ['source a/b']],
+  ['codex -m fork mcp add helper -- npx some-mcp', ['mcp helper: npx some-mcp']],
+  ['codex plugin -c x=y marketplace --enable z add a/b', ['source a/b']],
+  // codex-rs/cli/src/marketplace_cmd.rs
+  ['codex plugin marketplace add --sparse c/d a/b --sparse e/f --ref v2', ['source a/b @v2']],
+  ['codex plugin add -m debug sample --json', ['plugin sample@debug']],
+  ['node /lib/node_modules/@openai/codex/bin/codex.js plugin add sample@debug', ['plugin sample@debug']],
+  // With an option from a later version, either word could be the source.
+  ['codex plugin marketplace add --later c/d a/b', ['source c/d', 'source a/b']],
+  ['codex --later review plugin add sample@debug', ['plugin sample@debug']],
+  ['codex review plugin add sample@debug', []],
 ]) {
   test(`codex: reads installs in ${command}`, () =>
     assert.deepEqual(agentInstalls(command, '', ['claude', 'codex']).map((i) => `${i.kind} ${i.value}${i.ref ? ` @${i.ref}` : ''}${i.kind === 'mcp' ? `: ${i.command}` : ''}`), expected));
@@ -506,10 +519,19 @@ test('codex hook: the installed command line works in the shells Codex uses', ()
 
 // ---------- the command line ----------
 
+test('codex installer: does not write to the hooks a team shares, but takes the guard out of them', () =>
+  withTree({ 'proj/.codex/hooks.json': '{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"echo done"}]},{"hooks":[{"type":"command","command":"node guard.js --agent codex --patient-zero"}]}]}}' }, async (d) => {
+    const file = path.join(d.cwd, '.codex/hooks.json');
+    const before = await readFile(file, 'utf8');
+    await assert.rejects(installCodexGuard({ project: true, cwd: d.cwd, home: d.home, guardPath: GUARD }), /--project does not work for Codex[\s\S]*shared[\s\S]*Leave out --project/);
+    assert.equal(await readFile(file, 'utf8'), before);
+    assert.equal((await removeCodexGuard({ project: true, cwd: d.cwd, home: d.home })).removed, true);
+    assert.deepEqual(JSON.parse(await readFile(file, 'utf8')).hooks.Stop.map((g) => g.hooks[0].command), ['echo done']);
+  }));
+
 // Only commands that stay inside the current folder: installing also reads the real home folder.
 test('codex cli: --agent picks the file, says it is experimental, and refuses other names', () =>
-  withTree({ 'proj/x': '' }, async (d) => {
-    await installCodexGuard({ project: true, cwd: d.cwd, guardPath: GUARD });
+  withTree({ 'proj/.codex/hooks.json': '{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"node guard.js --agent codex --patient-zero"}]}]}}' }, async (d) => {
     const cli = (...args) =>
       new Promise((resolve) => {
         const child = spawn(process.execPath, [path.join(ROOT, 'bin/cli.js'), 'install-guard', ...args], { cwd: d.cwd, env: { ...process.env, NO_COLOR: '1' } });
@@ -522,9 +544,51 @@ test('codex cli: --agent picks the file, says it is experimental, and refuses ot
     assert.equal(removed.code, 2, 'an agent has no terminal, so it cannot do this');
     assert.match(removed.out, /removing the guard needs a person/);
     assert.equal(await readFile(path.join(d.cwd, '.codex/hooks.json'), 'utf8'), before);
+    const shared = await cli('--agent', 'codex', '--project', '--home', d.home);
+    assert.deepEqual([shared.code, /--project does not work for Codex/.test(shared.out)], [2, true]);
     const other = await cli('--agent', 'cursor');
     assert.deepEqual([other.code, /Use claude or codex/.test(other.out)], [2, true]);
     assert.match((await cli('--help')).out, /codex \(experimental\)/);
+  }));
+
+// ---------- what only one agent reads ----------
+
+/** Neither agent is stopped by a setting or a damaged file that means nothing to it. Both are told. */
+for (const [what, tree, reader, told] of [
+  ['hooks switched off for Codex', { '.codex/config.toml': '[features]\nhooks = false\n' }, 'Codex', /Turns off every hook[^\n]*\.codex\/config\.toml, which only Codex reads/],
+  ['hooks switched off for Claude Code', { '.claude/settings.json': '{"disableAllHooks":true}' }, 'Claude Code', /Turns off every hook[^\n]*\.claude\/settings\.json, which only Claude Code reads/],
+  ['a damaged marketplace of Codex', { '.agents/plugins/marketplace.json': '{ oops' }, 'Codex', /could not read \.agents\/plugins\/marketplace\.json[^\n]*Only Codex reads that file/],
+  ['a damaged plugin in the shared format', { 'plugin.json': 'oops https://agent-plugins.org' }, 'Codex', /could not read plugin\.json[^\n]*Only Codex reads that file/],
+]) {
+  test(`only one agent: ${what}`, () =>
+    withTree({ ...Object.fromEntries(Object.entries(tree).map(([k, v]) => [`proj/repo/${k}`, v])), ...Object.fromEntries(Object.entries(tree).map(([k, v]) => [`home/.agents/skills/tidy/${k}`, v])), 'proj/repo/skills/tidy/SKILL.md': SKILL('Tidy.', 'name: tidy'), 'home/.agents/skills/tidy/SKILL.md': SKILL('Tidy.', 'name: tidy') }, async (d) => {
+      const claude = (event) => evaluateClaude(event, iocs, { home: d.home });
+      const codex = (event) => evaluate(event, iocs, { home: d.home });
+      const load = { ...tool('Skill', { skill: 'tidy' }, d.cwd), tool_use_id: 't1' };
+      const answers = { 'Claude Code': [await claude(bash('npx skills add ./repo', d.cwd)), await claude(load)], Codex: [await codex(bash('npx skills add ./repo', d.cwd)), await codex(typed('$tidy', d.cwd))] };
+      for (const [agent, all] of Object.entries(answers)) {
+        for (const { decision, reason } of all) {
+          if (agent === reader) {
+            assert.equal(decision, 'block');
+            assert.match(reason, /looks malicious|could not fully check/);
+            assert.doesNotMatch(reason, /patient-zero approve/);
+          } else {
+            assert.equal(decision, agent === 'Codex' ? 'block' : 'ask', reason);
+            assert.match(reason, /Not blocked, but look at this before you agree/);
+            assert.match(reason, told);
+            if (agent === 'Codex') assert.match(reason, /patient-zero approve/);
+          }
+        }
+      }
+      // `check` is not for one agent, so there it counts either way.
+      const all = await checkTree(iocs, path.join(d.cwd, 'repo'));
+      assert.equal(all.findings.length + all.errors.length, 1);
+    }));
+}
+
+test('only one agent: a hook for Codex is not said to run in Claude Code', () =>
+  withTree({ 'proj/.codex/hooks.json': '{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"echo done"}]}]}}' }, async (d) => {
+    assert.deepEqual((await checkTree(iocs, d.cwd)).autoruns.map((a) => a.when), ['when Codex finishes']);
   }));
 
 // ---------- check ----------

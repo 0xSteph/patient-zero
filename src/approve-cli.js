@@ -6,13 +6,13 @@ import { opinionLines } from './ai-lines.js';
 import { allowPrints, forgetRecent, keyFor, loadApprovals, stillCounts, stoppedEarlier, updateApprovals } from './approvals.js';
 import { DOWNLOAD_AND_RUN } from './capabilities.js';
 import { collect } from './components.js';
-import { facts, inspect, isTrusted, malicious, modWarning, record } from './guard.js';
+import { facts, inspect, isTrusted, malicious, modWarning, oddities, record } from './guard.js';
 import { checkServerPackage, describeServer, launchLine, pluginServers, serverKey, serverName, serverParts, serversOnDisk } from './mcp-servers.js';
 import { within } from './mods.js';
 import { installedPlugins } from './plugin-finder.js';
 import { addedByMarketplace, asLoaded, ENTRY } from './plugin-source.js';
 import { checkTree, filesUnder } from './repo-check.js';
-import { skillDirs, findSkill } from './skill-finder.js';
+import { elsewhere, findSkill, skillDirs } from './skill-finder.js';
 import { clean } from './text.js';
 
 /**
@@ -26,7 +26,7 @@ export async function lookUp(name, iocs, { home, cwd, codexHome, online = false 
   // Both agents read ~/.agents/skills. One folder is one entry.
   const join = (some, more) => [...some, ...more.filter((m) => !some.some((s) => s.path === m.path))];
   const plugins = join(ofClaude, await codex.plugins(inCodex));
-  const targets = join(await findSkill(name, { home, cwd }), await codex.findSkills(name, inCodex));
+  const targets = join(await findSkill(name, { home, cwd }), [...(await codex.findSkills(name, inCodex)), ...(await skillAt(name, { home, cwd }))]);
   // A skill folder can also be a plugin. Look at it once, as the plugin, which covers the skill too.
   const also = new Set(targets.map((t) => t.path));
   const isPlugin = new Set(plugins.map((p) => p.path));
@@ -42,8 +42,18 @@ export async function lookUp(name, iocs, { home, cwd, codexHome, online = false 
   return out;
 }
 
-/** A plugin, together with the skills and MCP servers inside it. */
-async function pluginEntry(plugin, iocs, home) {
+const IS_PATH = /^(?:\.{1,2}(?:[\\/]|$)|[\\/~]|[A-Za-z]:[\\/])/;
+
+/** The skill in a folder that is given by its path. That is how the guard for Codex names one no agent loads from there. */
+async function skillAt(name, { home, cwd }) {
+  if (!IS_PATH.test(name) || name.includes('\0')) return [];
+  const dir = path.resolve(cwd, name.replace(/^~(?=[\\/]|$)/, () => home));
+  if (elsewhere(dir, cwd) || !(await stat(path.join(dir, 'SKILL.md')).then((s) => s.isFile(), () => false))) return [];
+  return [{ kind: 'skill', path: await realpath(dir) }];
+}
+
+/** A plugin, together with the skills and MCP servers inside it. `agent` is the name of the one it is for, when that is known. */
+async function pluginEntry(plugin, iocs, home, agent) {
   const result = await checkTree(iocs, plugin.path);
   const added = await addedByMarketplace(plugin.path, home);
   const seen = added ? await withAdditions(plugin, added, iocs) : result;
@@ -53,7 +63,7 @@ async function pluginEntry(plugin, iocs, home) {
   if (added) records[key].files[ENTRY] = added.print;
   for (const dir of result.skillDirs) records[keyFor('skill', dir)] = record({ relFiles: filesUnder(result.files, dir), capabilities: result.capabilities }, { path: dir });
   for (const s of await pluginServers(plugin)) Object.assign(records, await serverRecord(s));
-  return { label: `plugin ${plugin.path}`, key, records, lines: facts(seen), blocked: malicious(seen, clean(plugin.name))?.reason ?? null, odd: oddities(seen), texts: seen.texts, mods: seen.mods };
+  return { label: `plugin ${plugin.path}`, key, records, lines: facts(seen), blocked: malicious(seen, clean(plugin.name), agent)?.reason ?? null, odd: oddities(seen, agent), texts: seen.texts, mods: seen.mods };
 }
 
 /** The plugin as Claude Code loads it, with the hooks and servers its marketplace adds. */
@@ -66,9 +76,6 @@ async function withAdditions(plugin, { hits }, iocs) {
     await loaded.cleanup();
   }
 }
-
-/** Things worth a look that are not enough to block. */
-const oddities = ({ findings }) => findings.filter((f) => f.indicator.severity === 'medium').map((f) => `${f.indicator.description} (${clean(f.artifact.file)})`);
 
 const serverRecord = async (s, name = serverName(s)) => ({ [serverKey(s)]: { name: clean(name), files: await serverParts(s), at: new Date().toISOString() } });
 
@@ -88,7 +95,13 @@ async function codexServerEntry(s, iocs, { online }) {
 /** Show what `name` is and record it as approved if the person at the terminal agrees. */
 export async function approve(name, iocs, { home, cwd, codexHome, fetchOptions, print, confirm = askInTerminal, review = async () => null, online = false }) {
   const entries = [...(await lookUp(name, iocs, { home, cwd, codexHome, online })), ...(await stoppedByName(name, home))];
-  if (entries.length === 0) entries.push(...(await notInstalled(name, iocs, { home, cwd, codexHome, fetchOptions, online })));
+  const source = () => notInstalled(name, iocs, { home, cwd, codexHome, fetchOptions, online });
+  if (entries.length === 0) entries.push(...(await source()));
+  else if (IS_PATH.test(name)) {
+    // The same folder can be what an install was stopped for. One yes is for both.
+    const [install] = await source().catch(() => []);
+    if (install?.prints) for (const entry of entries) if (!entry.blocked) Object.assign(entry, { prints: install.prints, lines: [...entry.lines, 'A yes also covers installing exactly these files, for one day.'] });
+  }
   if (entries.length === 0) throw new Error(`nothing called "${name}" was found on this machine`);
   let approved = 0;
   for (const entry of entries) {
@@ -177,6 +190,7 @@ export async function setTrust(what, on, { home, cwd }) {
 /** What each agent already has for this user, for the first run. */
 const EXISTING = {
   claude: {
+    name: 'Claude Code',
     plugins: ({ home, cwd }) => installedPlugins(home, { cwd }),
     async skills(places) {
       const out = [];
@@ -192,7 +206,7 @@ const EXISTING = {
     serverEntry,
     isTrusted: (location, trusted, { home }) => isTrusted(location, trusted, home),
   },
-  codex: { plugins: codex.plugins, skills: codex.personalSkills, servers: codex.servers, serverEntry: codexServerEntry, isTrusted: codex.isTrustedInCodex },
+  codex: { name: 'Codex', plugins: codex.plugins, skills: codex.personalSkills, servers: codex.servers, serverEntry: codexServerEntry, isTrusted: codex.isTrustedInCodex },
 };
 
 /**
@@ -217,7 +231,7 @@ export async function approveExisting(iocs, { home, codexHome = path.join(home, 
   const plugins = await existing.plugins(places);
   for (const plugin of plugins) {
     if ((await existing.isTrusted(plugin.path, trusted, places)) && (await collect(plugin.path)).mods.length === 0) continue;
-    add(await pluginEntry(plugin, iocs, home), plugin.name);
+    add(await pluginEntry(plugin, iocs, home, existing.name), plugin.name);
   }
   // A skill inside one of those was looked at with it. Approving it here would skip that answer.
   const inPlugin = (p) => plugins.some((x) => within(x.path, p));
@@ -229,7 +243,7 @@ export async function approveExisting(iocs, { home, codexHome = path.join(home, 
     const key = keyFor('skill', target.path);
     // Claude Code's plugins above include every skill that brings a mod. The plugins of Codex do not.
     const mods = agent === 'claude' ? [] : result.mods;
-    add({ key, records: { [key]: record(result, target) }, blocked: malicious(result, clean(target.name))?.reason ?? null, odd: oddities(result), mods }, target.name);
+    add({ key, records: { [key]: record(result, target) }, blocked: malicious(result, clean(target.name), existing.name)?.reason ?? null, odd: oddities(result, existing.name), mods }, target.name);
   }
   for (const s of await existing.servers({ ...places, plugins })) if (!s.plugin) add(await existing.serverEntry(s, iocs, { online }), `${s.name} (MCP server)`);
   await updateApprovals(home, (doc) => void Object.assign(doc.approved, ...passed.map((p) => p.records)));

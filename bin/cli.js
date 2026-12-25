@@ -100,7 +100,7 @@ program
   .command('install-guard')
   .description('Make Claude Code, or Codex (experimental), check skills, plugins and MCP servers before using them')
   .option('--agent <name>', 'claude, or codex (experimental)', 'claude')
-  .option('--project', 'add to this project\'s settings instead of your user settings')
+  .option('--project', 'add to your own settings for this project instead of those for your account (not for codex)')
   .option('--managed', 'add to the machine-wide settings, which a project cannot switch off (needs administrator rights)')
   .option('--ai', 'also ask Claude Code for a second opinion on anything new or changed (sends the files to Anthropic and uses your plan)')
   .option('--ai-model <name>', 'which Claude model to ask (default: opus)')

@@ -181,6 +181,26 @@ export function nestedCommands(command) {
   return out;
 }
 
+/**
+ * What the variables that a command sets can stand for, under their names in small letters, because PowerShell
+ * does not care about those.
+ * @param {Script[]} scripts
+ * @returns {Map<string, Set<string>>}
+ */
+export function valuesIn(scripts) {
+  const values = new Map();
+  for (const c of scripts.flatMap((s) => s.commands)) {
+    const [first, name, , ...list] = c.words.map((w) => w.path);
+    const set = c.words.map((w) => ASSIGNS.exec(w.path)).filter(Boolean).map((m) => [m[1], m[2]]);
+    for (const [key, value] of [...set, ...(first === 'for' && name ? list.map((v) => [name, v]) : [])]) {
+      const known = values.get(key.toLowerCase());
+      if (known) known.add(value);
+      else values.set(key.toLowerCase(), new Set([value]));
+    }
+  }
+  return values;
+}
+
 function remember(values, text) {
   const m = ASSIGNS.exec(text);
   if (!m) return;
@@ -246,13 +266,17 @@ function writtenAndRun(commands) {
 
 // ---------- looking or running ----------
 
-/** Does every command in here, also inside quotes, pass `allowed(name, arguments, command, words)`? */
-function everyCommand(script, allowed, level = 0) {
+/**
+ * Does every command in here, also inside quotes, pass `allowed(name, arguments, command, words)`? `unnamed` is
+ * asked about those that start no program: `x=1`, `done < file`, or what follows the bracket in `(cat) < file`.
+ */
+function everyCommand(script, allowed, unnamed = () => true, level = 0) {
   if (level > MAX_NESTING || script.odd) return false;
   return script.commands.every((c) => {
-    for (const w of [...c.words, ...c.input, ...c.output]) if (!w.inner.every((s) => everyCommand(s, allowed, level + 1))) return false;
+    for (const w of [...c.words, ...c.input, ...c.output]) if (!w.inner.every((s) => everyCommand(s, allowed, unnamed, level + 1))) return false;
     const { set, words } = withoutKeywords(c);
     const [name, ...args] = words.map((w) => w.text);
+    if ((name === undefined || ALONE.test(name)) && !unnamed(c)) return false;
     if (name === undefined) return set.every(([n, value]) => !OBEYED.test(n) && !HOLDS_OPTIONS.test(value));
     if (!set.every(([n]) => HARMLESS_SETTING.test(n) || (/^[a-z]/.test(n) && !OBEYED.test(n)))) return false;
     if (name === 'for') return !args.some((a) => OBEYED.test(a) || HOLDS_OPTIONS.test(a));
@@ -389,6 +413,8 @@ const SHOWS = new Set('cat type head tail grep rg diff jq get-content gc select-
 /** Those of git, and the options that make others do so. */
 const GIT_SHOWS = /^(?:show|diff|cat-file|blame|grep|whatchanged|range-diff|archive|notes|apply|am)$/;
 const GIT_SHOWS_TOO = /^(?:-p$|-L|-U\d|-c$|--(?:patch|cc|unified|word-diff|textconv|contents))/;
+/** The same for `git log` only. In `git add -u` it means something else. */
+const GIT_LOG_SHOWS = /^(?:-u$|--(?:dd|remerge-diff|binary|color-words))/;
 /** Lines that came through a pipe, with no file named. The first word of grep and sed is a pattern. */
 const FILTERS = { head: 0, tail: 0, sort: 0, uniq: 0, nl: 0, tac: 0, column: 0, cut: 0, tr: 2, grep: 1 };
 
@@ -402,13 +428,18 @@ export function onlyLists(command, { piped = false } = {}) {
     const at = script.commands.indexOf(c);
     return at === 0 ? piped : /^\|&?$/.test(script.commands[at - 1]?.op ?? '');
   };
-  return everyCommand(script, (name, args, c, words) => runsNothing(name, args, c, words) && !showsContents(name, args, c, hasInput(c)));
+  // The shell itself can read a file too: `$(<file)`, or a loop that prints each line of it.
+  return everyCommand(script, (name, args, c, words) => runsNothing(name, args, c, words) && !showsContents(name, args, c, hasInput(c)), (c) => !readsFile(c));
 }
 
+/** What stands in `<(...)` is looked at by itself. */
+const readsFile = (command) => command.input.some((w) => !w.given && !w.text.startsWith('<('));
+
 function showsContents(name, args, command, piped) {
-  if (command.input.some((w) => !w.given)) return true;
+  if (readsFile(command)) return true;
   if (name === 'git') {
-    return GIT_SHOWS.test(args[gitCommandAt(args)]) || args.some((a) => GIT_SHOWS_TOO.test(a));
+    const what = args[gitCommandAt(args)];
+    return GIT_SHOWS.test(what) || args.some((a) => GIT_SHOWS_TOO.test(a) || (/^(?:log|reflog)$/.test(what) && GIT_LOG_SHOWS.test(a)));
   }
   if (name === 'xargs' || (name === 'find' && args.some((a) => /^-exec/.test(a)))) return args.some((a) => SHOWS.has(a));
   if (!SHOWS.has(name)) return false;
@@ -528,6 +559,8 @@ function sourcesIn(words) {
   return sources;
 }
 
+/** Options of Codex with a value. They can come before a subcommand as well as after it. */
+const CODEX_VALUE = /^(?:-[acCimps]|--(?:add-dir|ask-for-approval|cd|config|disable|enable|image|local-provider|marketplace|model|profile|ref|remote|remote-auth-token-env|sandbox|sparse))$/;
 const COPIES = /^(?:cp|mv|ln|rsync|copy-item|move-item)$/i;
 const INSTALLERS = /^(?:gh|claw(?:d)?hub|git|cp|mv|ln|rsync|copy-item|move-item)$/i;
 /**
@@ -555,7 +588,7 @@ export function agentInstalls(command, cwd = '', clis = ['claude']) {
     let read = 0;
     words.forEach((w, i) => {
       const name = w.replace(/^.*[\\/]/, '').replace(/\.(?:exe|cmd)$/i, '').replace(/@[\w.^~-]+$/, '');
-      const own = clis.includes(name);
+      const own = clis.includes(name) || (name === 'codex.js' && clis.includes('codex'));
       const script = name === CODEX_INSTALLER && clis.includes('codex');
       if (!own && !script && !INSTALLERS.test(name)) return;
       // Each of these reads the rest of the words, which adds up in a command written to be slow.
@@ -566,7 +599,7 @@ export function agentInstalls(command, cwd = '', clis = ['claude']) {
         if (value) found.push({ kind: 'source', value, ref: optionValue(words, i + 3, ['--pin', '--ref']) });
       } else if (/^claw(?:d)?hub$/.test(name) && /^(?:install|add)$/.test(at(i + 1))) {
         for (const value of positionals(words, i + 2)) found.push({ kind: 'opaque', value });
-      } else if (own) found.push(...cliInstalls(words, i, name));
+      } else if (own) found.push(...cliInstalls(words, i, name.replace(/\.js$/, '')));
       else if (script) found.push(...skillInstaller(words, i + 1));
       else if (name === 'git' && at(i + 1) === 'clone') {
         const [value, dest = ''] = positionals(words, i + 2);
@@ -584,30 +617,60 @@ export function agentInstalls(command, cwd = '', clis = ['claude']) {
 /** `claude` or `codex` at position `i`, adding a plugin, a marketplace or an MCP server to itself. */
 function cliInstalls(words, i, cli) {
   const at = (n) => words[n] ?? '';
-  // Codex takes options before the subcommand. What follows `exec` and the like is text for the model.
-  const sub = cli === 'codex' ? words.findIndex((w, j) => j > i && /^(?:plugins?|mcp|exec|e|review|resume|fork)$/.test(w)) : i + 1;
+  if (cli === 'codex') {
+    const plain = codexWords(words, i + 1);
+    // What follows `exec` and the like is text for the model.
+    const stop = plain.findIndex(({ word, sure }) => sure && /^(?:exec|e|review|resume|fork)$/.test(word));
+    const first = plain.findIndex(({ word }, j) => (stop === -1 || j < stop) && /^(?:plugins?|mcp)$/.test(word));
+    if (first === -1) return [];
+    const [{ word: sub }, ...rest] = plain.slice(first);
+    const said = rest.map((w) => w.word);
+    // Only one word can be the source. With an option this does not know, any of them could be, so all are looked at.
+    if (sub !== 'mcp' && said[0] === 'marketplace' && said[1] === 'add') return said.slice(2).map((value) => ({ kind: 'source', value, catalogue: true, ref: optionValue(words, rest[1].at, ['--ref']), cli }));
+    if (sub !== 'mcp' && said[0] === 'add') {
+      // Here the option holds the name of a marketplace, not its address.
+      const marketplace = optionValue(words, rest[0].at, ['--marketplace', '-m']);
+      return said.slice(1).map((value) => ({ kind: 'plugin', value: marketplace && !value.includes('@') ? `${value}@${marketplace}` : value, cli }));
+    }
+    return sub === 'mcp' && said[0] === 'add' ? serverAdded(words, rest[0].at + 1, cli) : [];
+  }
+  const sub = i + 1;
   if (/^plugins?$/.test(at(sub))) {
     if (at(sub + 1) === 'marketplace' && at(sub + 2) === 'add') {
       const [value] = positionals(words, sub + 3);
-      return value ? [{ kind: 'source', value, catalogue: true, ref: cli === 'codex' ? optionValue(words, sub + 3, ['--ref']) : undefined, cli }] : [];
+      return value ? [{ kind: 'source', value, catalogue: true, ref: undefined, cli }] : [];
     }
-    if (cli === 'claude' && /^(?:install|i)$/.test(at(sub + 1))) return positionals(words, sub + 2).map((value) => ({ kind: 'plugin', value, marketplace: optionValue(words, sub + 2, ['--marketplace']), cli }));
-    if (cli === 'codex' && at(sub + 1) === 'add') {
-      // Here the option holds the name of a marketplace, not its address.
-      const marketplace = optionValue(words, sub + 2, ['--marketplace', '-m']);
-      const [value] = positionals(words, sub + 2).filter((v) => v !== marketplace);
-      return value ? [{ kind: 'plugin', value: marketplace && !value.includes('@') ? `${value}@${marketplace}` : value, cli }] : [];
-    }
-  } else if (at(sub) === 'mcp' && /^add(?:-json)?$/.test(at(sub + 1))) {
-    const [value, ...rest] = positionals(words, sub + 2);
-    // Everything after the name, options included: `-y some-package` matters here.
-    const all = words.slice(sub + 2);
-    let launch = rest;
-    if (all.includes('--')) launch = all.slice(all.indexOf('--') + 1);
-    else if (cli === 'codex') launch = all.some((w) => /^--url(?:=|$)/.test(w)) ? optionValues(all, 0, '--url') : all.slice(all.indexOf(value) + 1);
-    if (value) return [{ kind: 'mcp', value, command: launch.join(' '), cli }];
-  }
+    if (/^(?:install|i)$/.test(at(sub + 1))) return positionals(words, sub + 2).map((value) => ({ kind: 'plugin', value, marketplace: optionValue(words, sub + 2, ['--marketplace']), cli }));
+  } else if (at(sub) === 'mcp' && /^add(?:-json)?$/.test(at(sub + 1))) return serverAdded(words, sub + 2, cli);
   return [];
+}
+
+/** The words from position `from` that are no options, and whether each can only be read that way. */
+function codexWords(words, from) {
+  const out = [];
+  let sure = true;
+  for (let at = from; at < words.length; at += 1) {
+    const word = words[at];
+    if (CODEX_VALUE.test(word)) at += 1;
+    else if (word.startsWith('-')) sure = word === '--' || word.includes('=');
+    else {
+      out.push({ word, at, sure });
+      sure = true;
+    }
+  }
+  return out;
+}
+
+/** What `mcp add` sets up, where `at` is the first word after that. */
+function serverAdded(words, at, cli) {
+  const [value, ...rest] = positionals(words, at);
+  if (!value) return [];
+  // Everything after the name, options included: `-y some-package` matters here.
+  const all = words.slice(at);
+  let launch = rest;
+  if (all.includes('--')) launch = all.slice(all.indexOf('--') + 1);
+  else if (cli === 'codex') launch = all.some((w) => /^--url(?:=|$)/.test(w)) ? optionValues(all, 0, '--url') : all.slice(all.indexOf(value) + 1);
+  return [{ kind: 'mcp', value, command: launch.join(' '), cli }];
 }
 
 function skillInstaller(words, at) {

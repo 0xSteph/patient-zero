@@ -2,16 +2,16 @@ import { readdir, readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { keyFor, loadApprovals, rememberQuestion, stateDir } from '../approvals.js';
 import { DOWNLOAD_AND_RUN } from '../capabilities.js';
-import { reaches } from '../command-paths.js';
+import { plainPath, reaches } from '../command-paths.js';
 import { collect } from '../components.js';
 import { ALLOW, ask, ASKED_AGAIN, block, checkInstalled, checkServer, combine, each, FOR_AGENT, inTrustedFolder, isTrusted, notApproved, reviewSource as reviewFor, shellCommand, unseen, withOpinion } from '../guard.js';
 import { parseJsonc } from '../jsonc.js';
 import { launchLine, pluginServers, serverStatus } from '../mcp-servers.js';
 import { within } from '../mods.js';
 import { entriesIn } from '../plugin-source.js';
-import { changesNothing, fileName, nestedCommands, onlyLooks, withoutWrapper } from '../shell-commands.js';
+import { changesNothing, fileName, nestedCommands, onlyLooks, SHELL, withoutWrapper } from '../shell-commands.js';
 import { fromPowerShell, parse } from '../shell-syntax.js';
-import { elsewhere, realPath as real, skillDirs } from '../skill-finder.js';
+import { elsewhere, findSkill, realPath as real, skillDirs } from '../skill-finder.js';
 import { githubRepo } from '../source-age.js';
 import { clean } from '../text.js';
 
@@ -35,6 +35,14 @@ const SKILL_DEPTH = 6;
 /** Codex does look inside node_modules, so the usual list of folders to leave out would hide skills. */
 const SKIP = new Set(['.git']);
 const HANDS_OFF = 'patient-zero: only the user can change the guard or switch hooks off. Tell them what you wanted to do and let them do it themselves.';
+const NOT_THERE = 'patient-zero: only Codex itself puts skills in its folder skills/.system, and those are trusted without a question. Put a skill in the folder above it instead. The user is asked about it there.';
+/**
+ * The skills in codex-rs/skills/src/assets/samples from 0.173.0 on. Codex keeps whatever else is in their folder,
+ * so being in there says nothing.
+ */
+const SHIPPED = new Set(['create-statusline', 'imagegen', 'match-settings-to-the-task', 'openai-docs', 'review-agent', 'skill-creator', 'skill-installer']);
+/** Files with settings of Claude Code, in any folder. */
+const CLAUDE_SETTINGS = ['.claude/settings.json', '.claude/settings.local.json', '.claude.json', 'managed-settings.json'];
 
 const CODEX = {
   name: 'Codex',
@@ -46,7 +54,10 @@ const CODEX = {
   pluginEntries,
   isTrusted: isTrustedInCodex,
   serverName: (s) => s.name,
-  paths: ({ home, codexHome }) => ({ reading: true, places: (dir) => /[\\/]\.(?:claude|agents|codex)(?:[\\/]|$)/i.test(dir) || within(codexHome, dir), roots: [codexHome, path.join(home, '.agents')] }),
+  // Those of both agents are looked at before, in ownSettings.
+  changesSettings: () => false,
+  nameOf,
+  paths: ({ home, codexHome }) => ({ reading: true, fill: true, places: (dir) => /[\\/]\.(?:claude|agents|codex)(?:[\\/]|$)/i.test(dir) || within(codexHome, dir), roots: [codexHome, path.join(home, '.agents')] }),
   loadsByReading: isLoadable,
 };
 
@@ -79,7 +90,7 @@ export async function evaluate(event, iocs, { platform = process.platform, ...op
 
 /** A prompt is answered to the person who typed it, everything else to the agent. */
 function howToAllow(parts, ctx, typed) {
-  const commands = [...new Set(parts.flatMap((p) => p.names))].map((n) => `  patient-zero approve ${quoted(n)}`);
+  const commands = [...new Set(parts.flatMap((p) => p.names))].map((n) => `  patient-zero approve ${n.startsWith('-') ? '-- ' : ''}${quoted(n)}`);
   const where = `in a terminal, in ${clean(ctx.cwd, 300)}`;
   if (typed) return [`To allow it, run this ${where}, and send your message again:`, ...commands].join('\n');
   return [
@@ -90,9 +101,12 @@ function howToAllow(parts, ctx, typed) {
   ].join('\n');
 }
 
+/** Letters of any language stay, because a path without them leads nowhere. */
+const printable = (name) => String(name).replace(/[^\x20-\x7E\p{L}\p{M}\p{N}]+/gu, ' ').replace(/["`]/g, "'").slice(0, 300);
+
 /** The user copies this into a shell, and somebody else chose the name. */
 function quoted(name) {
-  const text = clean(name, 300);
+  const text = printable(name);
   if (/^[\w.@:/\\#~+-]+$/.test(text)) return text;
   if (/^[\w.@:/\\#~+ (),=-]+$/.test(text)) return `"${text}"`;
   return `'${text.replaceAll("'", process.platform === 'win32' ? "''" : "'\\''")}'`;
@@ -104,7 +118,7 @@ async function toolCall({ tool_name: tool = '', tool_input: input }, ctx, platfo
   if (tool.startsWith('mcp__')) return mcpTool(tool, ctx);
   // read_mcp_resource and its relatives reach a server without naming it in the tool.
   if (/_mcp_resource/.test(tool)) return input?.server ? mcpTool(`mcp__${input.server}__resource`, ctx) : ALLOW;
-  if (tool === 'apply_patch') return patch(String(input?.command ?? JSON.stringify(input ?? '')), ctx);
+  if (tool === 'apply_patch') return patch(Object.values(input ?? {}).filter((v) => typeof v === 'string').join('\n'), ctx);
   if (tool === 'Bash') return shell(input?.command, ctx, platform);
   if (isSkillReader(tool)) return skillReader(String(input?.package ?? ''), ctx);
   return ALLOW;
@@ -134,7 +148,7 @@ const HOOKS_OFF = /(?:\b|\\n)(?:codex_)?hooks["']?\s*=\s*["']?false\b/;
 
 /** The ways the codex command line has to run without hooks. */
 function switchesHooksOff({ words }) {
-  const at = words.findIndex((w) => /^codex(?:@[\w.^~-]+)?$/i.test(fileName(w.text)));
+  const at = words.findIndex((w) => /^codex(?:\.(?:cmd|ps1|js))?(?:@[\w.^~-]+)?$/i.test(fileName(w.text)));
   if (at === -1) return false;
   const args = words.slice(at + 1).map((w) => w.text);
   const features = args.indexOf('features');
@@ -146,8 +160,13 @@ const FILLS = /^(?:cp|copy|rsync|install|copy-item|cpi)$/i;
 /** Those of its options that say nothing about where the copy goes. */
 const FILLS_PLAIN = /^-(?:[abdfinpruvhxz]+|-(?:archive|delete|force|recursive|verbose)|recurse|force)$/i;
 const RUNS_CODE = /^(?:node|nodejs|deno|bun|python[\d.]*|py|ruby|perl|php|osascript|[gm]?awk)$/i;
+/** Can put something in a folder. */
+const WRITES = /^(?:cp|copy|copy-item|cpi|mv|move|move-item|mi|rsync|install|ln|mkdir|md|touch|tee|dd|truncate|tar|unzip|7z|git|gh|curl|wget|patch|sed|new-item|ni|set-content|sc|add-content|ac|out-file|expand-archive|invoke-webrequest|iwr)$/i;
+/** Options of any other program for where its result goes. */
+const DESTINATION = /^(?:-[Codo]|--(?:dest|dir|out|path|prefix|target)[\w-]*)(?:=(.*))?$/s;
+const MOVES_TO = /^(?:cd|chdir|pushd|sl|set-location|push-location)$/i;
 /** Without any of this, a command cannot name one of the files. */
-const MAY_NAME_SETTINGS = /codex|hooks|\.toml|[*?[{$]/i;
+const MAY_NAME_SETTINGS = /codex|hooks|\.toml|claude|managed-settings|~\d|[*?[{$]/i;
 
 /** `cp -r x/. y` and `rsync x/ y` copy whatever is in x, and only the disk knows what that is. */
 function copiesContents(command) {
@@ -156,27 +175,54 @@ function copiesContents(command) {
   return FILLS.test(name) && rest.some((w) => /[\\/]\.$/.test(w) || (/^rsync$/i.test(name) && /\/$|^--delete/.test(w)));
 }
 
-/** A copy leaves the files it is made from alone, so a backup of the settings is fine. */
+/** A copy leaves the files it is made from alone, so a backup of the settings is fine. So does `jq . file > other`. */
 function withoutSources(command) {
+  if (MOVES_TO.test(command.words[0]?.text)) return command;
   const [program, ...rest] = withoutWrapper(command).words;
+  if (program && changesNothing({ ...command, output: [] })) return { ...command, words: [program] };
   if (!FILLS.test(fileName(program?.text ?? ''))) return command;
   const files = rest.filter((w) => !w.text.startsWith('-'));
   return files.length > 1 && rest.every((w) => files.includes(w) || FILLS_PLAIN.test(w.text)) ? { ...command, words: [program, files.at(-1)] } : command;
 }
 
-/** Commands that change the files where the guard and Codex itself are set up. */
+/** What a command could put something in, without the script that it runs and the files that it reads. */
+function onlyPlaces(command) {
+  const [program, ...rest] = withoutWrapper(command).words;
+  const name = fileName(program?.text ?? '');
+  if (!program || WRITES.test(name) || MOVES_TO.test(name)) return command;
+  // The code itself, as in `python -c "..."`, says what it opens.
+  if ((RUNS_CODE.test(name) || SHELL.test(name)) && rest.some((w) => /^-\w*[ceEp]$|^-$/.test(w.text))) return command;
+  const places = rest.flatMap((w, i) => {
+    const value = DESTINATION.exec(w.path)?.[1];
+    if (value !== undefined) return [{ ...w, text: value, path: value }];
+    return DESTINATION.test(rest[i - 1]?.text) ? [w] : [];
+  });
+  return { ...command, words: [{ text: ':', path: ':', inner: [] }, ...places], input: [] };
+}
+
+/** Codex runs `apply_patch` out of a shell command itself, so what such a patch names is written to as well. */
+function patchedIn(command) {
+  if (!/apply_?patch/i.test(command.text)) return [];
+  const texts = nestedCommands(command).flatMap((s) => s.commands).flatMap((c) => [...c.words, ...c.input].map((w) => w.text)).filter((t) => t.includes('***'));
+  const files = new Set(texts.flatMap((t) => [...patched(t), ...patched(t.replace(/\\n|`n/g, '\n'))]));
+  return files.size === 0 ? [] : [{ words: [], input: [], output: [...files].map((text) => ({ text, path: text, inner: [] })), op: '' }];
+}
+
+/** Commands that change the files where the guard, Codex itself or Claude Code are set up. */
 async function ownSettings(command, ctx) {
   const all = nestedCommands(command).flatMap((p) => p.commands);
   if (all.some(switchesHooksOff)) return block(HANDS_OFF);
   if (onlyLooks(command)) return ALLOW;
   const folder = path.resolve(ctx.codexHome);
-  if (!MAY_NAME_SETTINGS.test(command.text) && path.resolve(ctx.cwd) !== folder && !command.text.includes(ctx.codexHome)) return ALLOW;
+  if (!MAY_NAME_SETTINGS.test(command.text) && !within(folder, path.resolve(ctx.cwd)) && !command.text.includes(ctx.codexHome)) return ALLOW;
 
   const changing = all.filter((c) => !changesNothing(c));
   if (changing.length === 0) return ALLOW;
   const programs = changing.map((c) => fileName(withoutWrapper(c).words[0]?.text ?? ''));
   // Where a path leads can depend on a `cd`, which changes nothing by itself. xargs gets its files from another command.
-  const rest = changing.some((c) => c.words.some((w) => fileName(w.text) === 'xargs')) ? command : { text: command.text, commands: all.filter((c) => changing.includes(c) || /^(?:cd|chdir|pushd|sl|set-location|push-location)$/i.test(c.words[0]?.text)).map(withoutSources), odd: false };
+  const byXargs = changing.some((c) => c.words.some((w) => fileName(w.text) === 'xargs'));
+  const commands = [...all.filter((c) => changing.includes(c) || MOVES_TO.test(c.words[0]?.text)).map(withoutSources), ...patchedIn(command)];
+  const rest = byXargs ? command : { text: command.text, commands, odd: false };
   const guard = await guardFiles(ctx);
   if (await reaches(rest, ctx, guard)) return block(HANDS_OFF);
   // In a piece of code, a path can be put together from parts.
@@ -185,10 +231,16 @@ async function ownSettings(command, ctx) {
   const wide = programs.some((p) => REMOVES.test(p)) || (/hooks|\*/i.test(command.text) && programs.some((p) => FILLS.test(p) || /^(?:find|xargs)$/i.test(p))) || changing.some(copiesContents);
   if (wide && (await reaches(rest, ctx, guard.map((f) => path.dirname(f)).flatMap((dir) => [dir, path.join(dir, '*')]), { itself: true }))) return block(HANDS_OFF);
 
+  const system = await real(path.join(folder, 'skills')).then((dir) => [path.join(folder, 'skills/.system'), path.join(dir, '.system')]);
+  if (await reaches(byXargs ? command : { ...rest, commands: commands.map(onlyPlaces) }, ctx, system)) return block(NOT_THERE);
+
   // A profile can be a new file.
   const profiles = new Set(command.text.match(/[\w.-]{1,80}\.config\.toml/gi));
   if (profiles.size > MAX_PROFILES) throw new Error('it names too many places');
-  if (!(await reaches(rest, ctx, [...(await settingsFiles(ctx)), ...[...profiles].map((name) => path.join(folder, name))]))) return ALLOW;
+  if (!(await reaches(rest, ctx, [...(await settingsFiles(ctx)), ...[...profiles].map((name) => path.join(folder, name))]))) {
+    if (!(await reaches(rest, ctx, CLAUDE_SETTINGS))) return ALLOW;
+    return ask("patient-zero: this changes Claude Code's settings, which can switch off its guard or let things run there without asking.");
+  }
   if (HOOKS_OFF.test(command.text)) return block(HANDS_OFF);
   return ask("patient-zero: this changes Codex's own settings, which can switch this guard off or let things run without asking.");
 }
@@ -211,18 +263,36 @@ const ownConfigs = async ({ codexHome }) => (await readdir(codexHome).catch(() =
 /** A folder can be a link, and a command can use either name. */
 const withReal = async (files) => [...new Set([...files, ...(await each(files, async (f) => path.join(await real(path.dirname(f)), path.basename(f))))])];
 
+/**
+ * The files a patch names. Codex allows blanks around such a line (codex-rs/apply-patch/src/streaming_parser.rs).
+ * This also takes one that Codex would refuse, or would read as text, since a file missed here is a way past the guard.
+ */
+function patched(text) {
+  const out = [];
+  for (const line of text.replaceAll('\u0085', ' ').split('\n')) {
+    const [, file] = /^\*{3}\s*(?:(?:add|update|delete)\s+file|move\s+to)\b\s*:?(.*)$/is.exec(line.trim()) ?? [];
+    if (file?.trim()) out.push(file.trim());
+  }
+  return out;
+}
+
+/** The names a file goes by: as given, and with links followed on the way to it and at the end. */
+const namesFor = async (file) => [...new Set([...(await withReal([file])), await real(file)])];
+
 /** Only the files a patch names matter here. Skills written this way are checked when they are used. */
 async function patch(text, ctx) {
-  const files = [...text.matchAll(/^\*\*\* (?:(?:Add|Update|Delete) File|Move to): (.+?)\s*$/gm)].map((m) => path.resolve(ctx.cwd, m[1])).filter((f) => !elsewhere(f, ctx.cwd));
+  const files = patched(text).filter((f) => !f.includes('\0')).map((f) => path.resolve(ctx.cwd, plainPath(f))).filter((f) => !elsewhere(f, ctx.cwd));
   if (files.length === 0) return ALLOW;
   // Windows and macOS do not care about letter case.
   const lower = (list) => list.map((f) => f.toLowerCase());
   const approvals = lower([await real(stateDir(ctx.home))])[0];
   const guard = lower(await guardFiles(ctx));
   const settings = lower(await settingsFiles(ctx));
+  const system = lower([path.join(await real(path.join(ctx.codexHome, 'skills')), '.system')])[0];
   const switchesOff = text.split('\n').some((l) => l.startsWith('+') && HOOKS_OFF.test(l));
-  for (const target of lower(await withReal(files))) {
+  for (const target of lower((await each(files, namesFor)).flat())) {
     if (within(approvals, target) || guard.includes(target) || (switchesOff && settings.includes(target))) return block(HANDS_OFF);
+    if (within(system, target)) return block(NOT_THERE);
   }
   return ALLOW;
 }
@@ -250,7 +320,14 @@ const COMMON_VARIABLES = new Set(['PATH', 'HOME', 'USER', 'SHELL', 'PWD', 'TMPDI
 export function mentions(text) {
   const names = [...text.matchAll(/\$([\w:-]+)/g)].map((m) => m[1]).filter((n) => !COMMON_VARIABLES.has(n.toUpperCase()));
   // "$tidy: do this" is read as "tidy:" by Codex today. Checking both costs nothing.
-  return [...new Set(names.flatMap((n) => [n, n.replace(/:+$/, '')]))];
+  return [...new Set(names.flatMap((n) => [n, withoutColons(n)]))];
+}
+
+/** Not with a pattern, which would try every colon of a long row in turn. */
+function withoutColons(name) {
+  let end = name.length;
+  while (name[end - 1] === ':') end -= 1;
+  return name.slice(0, end);
 }
 
 async function skillReader(wanted, ctx) {
@@ -344,6 +421,26 @@ async function namesOf(dir) {
   }
 }
 
+/**
+ * What `patient-zero approve` finds this skill by. The folder of a link counts, not the one it leads to. A skill
+ * outside the folders that agents load from has only its path.
+ */
+async function nameOf(target, ctx, answer) {
+  const found = await each(await skillFolders(ctx), async ({ dir }) => ((await real(dir)) === target.path ? path.basename(dir) : null));
+  for (const name of new Set([...found.filter(Boolean), path.basename(target.path, '.md')])) {
+    if (name.startsWith('-') || printable(name) !== name) continue;
+    const hits = [...(await findSkills(name, ctx)), ...(await findSkill(name, ctx))];
+    if (hits.some((h) => h.path === target.path)) return name;
+  }
+  const inside = within(await real(ctx.cwd), target.path) ? path.relative(await real(ctx.cwd), target.path).split(path.sep).join('/') : null;
+  const at = inside === null ? target.path : inside === '' ? '.' : `./${inside}`;
+  if (printable(at) === at && target.kind === 'skill') return at;
+  // Nobody can type this one, so keep the question under a name that can be.
+  const name = clean(path.basename(target.path, '.md'));
+  await rememberQuestion(ctx.home, `name:${name}`, answer);
+  return name;
+}
+
 /** Would Codex load this skill from here? One that somebody is still writing in another folder may be read. */
 async function isLoadable(dir, ctx) {
   // The same for every skill in one command.
@@ -357,7 +454,7 @@ export async function isTrustedInCodex(location, trusted, { home, codexHome }) {
   if (await inTrustedFolder(dir, trusted)) return true;
   // Below the real folder only: a skill named ".system", or a link with that name, is somebody else's.
   const system = path.join(await real(path.join(codexHome, 'skills')), '.system');
-  if (dir !== system && within(system, dir)) return true;
+  if (within(system, dir)) return SHIPPED.has(path.relative(system, dir).split(path.sep)[0]);
   const own = await real(codexHome);
   if (!within(own, dir)) return isTrusted(dir, trusted, home);
   // Marketplaces have the same folder layout for both agents, but each has its own list of names.
@@ -459,9 +556,11 @@ export async function servers(options) {
   }
   const out = [];
   for (const { name, raw, at } of tables) {
-    // Codex adds the places together, so one can switch off what another sets up.
-    const said = tables.filter((t) => t.name === name).map((t) => t.raw.enabled);
-    if (said.includes(false) && !said.includes(true)) continue;
+    // Codex puts the places on top of each other, so a project can switch off a server of the user. A profile
+    // only counts while it is selected, and nobody can tell from here whether it is.
+    const others = tables.filter((t) => t.name === name && t.raw !== raw);
+    const above = others.filter((t) => t.at.source === 'codex-project' || (at.source === 'codex-system' && t.at.source === 'codex' && t.at.place === ''));
+    if ([raw, ...above.map((t) => t.raw)].some((r) => r.enabled === false) && !others.some((t) => t.raw.enabled === true)) continue;
     // Only settings such as which tools to show. They change nothing about what runs.
     if (!['command', 'args', 'url', 'env', 'env_vars', 'cwd', 'http_headers', 'env_http_headers', 'http_headers_helper', 'bearer_token_env_var'].some((k) => raw[k] !== undefined)) continue;
     for (const s of extractMcpServers({ mcp_servers: { [name]: raw } })) out.push({ ...s, name, ...at });

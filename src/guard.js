@@ -62,8 +62,12 @@ const CLAUDE_CODE = {
   pluginEntries: (value, { home }) => pluginEntries(value, home),
   isTrusted: (location, trusted, { home }) => isTrusted(location, trusted, home),
   serverName,
+  /** Does a command write to its settings? */
+  changesSettings,
   /** Options for skillsInCommand. */
   paths: () => ({}),
+  /** What `patient-zero approve` takes for a skill on this machine, when that is not the name of its folder. */
+  nameOf: async (target) => clean(path.basename(target.path, '.md')),
   /** Does reading the files of this skill load it? */
   loadsByReading: async () => false,
 };
@@ -184,11 +188,11 @@ export async function checkInstalled(found, ctx) {
   const { approved, trusted } = await loadApprovals(ctx.home);
   const own = await inTrustedFolder(target.path, trusted);
   const result = (own && (await inspectOwn(target, trusted, ctx.iocs))) || (await inspect(target, ctx.iocs));
-  const bad = malicious(result, label);
-  if (bad && hasThreat(result)) return bad;
+  const bad = malicious(result, label, ctx.agent.name);
+  if (bad && hasThreat(result, ctx.agent.name)) return bad;
   // Someone who works on a skill here and said so is not stopped because part of it could not be read.
   if (bad && !own) return block([bad.reason, ...(await ownSkillHint(target, ctx))].join('\n'));
-  const verdict = suspicions(result);
+  const verdict = suspicions(result, ctx.agent.name);
   // An empty list would match itself for ever, whatever changes later.
   if (Object.keys(result.relFiles).length === 0) return block(`patient-zero could not read the files of the ${label}, so it was stopped. Tell the user.`);
 
@@ -201,13 +205,16 @@ export async function checkInstalled(found, ctx) {
   const print = fingerprint(result.relFiles);
   const answer = { key, prints: [print], records: { [key]: record(result, target) } };
   const hint = await ownSkillHint(target, ctx);
-  const question = (lines) => ({ ...ask(lines.join('\n'), answer, { texts: result.texts, print }), own: hint.length > 0 });
+  const question = async (lines) => {
+    const name = await ctx.agent.nameOf(target, ctx, { records: answer.records, reason: lines.join('\n') });
+    return { ...ask(lines.join('\n'), answer, { texts: result.texts, print }, [name]), own: hint.length > 0 };
+  };
   if (!before) {
     if (await approvedAtInstall(ctx.home, print)) {
       await updateApprovals(ctx.home, (doc) => void Object.assign(doc.approved, answer.records));
       return ALLOW;
     }
-    return question([`patient-zero: the ${label} is new and you have not approved it yet.`, ...mod, ...verdict, ...indent(facts(result))]);
+    return question([`patient-zero: the ${label} is new and you have not approved it yet.`, ...mod, ...verdict, ...indent(facts(result)), ...(ctx.agent.asks ? [] : hint)]);
   }
   const { added, changed } = compareFiles(before.files, result.relFiles);
   const removed = removedFiles(before.files, result.relFiles);
@@ -242,7 +249,7 @@ async function lookedAt({ dir, files }, ctx, brief) {
   const label = `skill "${clean(path.basename(dir))}"`;
   const judge = async (target) => {
     const result = await inspect(target, ctx.iocs);
-    return hasThreat(result) ? malicious(result, label) : null;
+    return hasThreat(result, ctx.agent.name) ? malicious(result, label, ctx.agent.name) : null;
   };
   // A whole repository can be a skill, with everything it installed.
   if (!brief && !(await isLarge(dir))) return (await judge({ kind: 'skill', path: dir })) ?? ALLOW;
@@ -343,7 +350,7 @@ export async function shellCommand(event, ctx) {
   if (await touchesGuard(command, ctx)) return block('patient-zero: only the user can approve skills or change the guard. Tell them what you wanted to do and let them run it in their own terminal.');
 
   const installs = await each(agentInstalls(command, ctx.cwd, ctx.agent.clis), (i) => checkInstall(i, ctx));
-  if (changesSettings(command)) installs.push(ask("patient-zero: this changes Claude Code's own settings, which can switch this guard off or let things run without asking. Allow it only if you asked for it."));
+  if (ctx.agent.changesSettings(command)) installs.push(ask("patient-zero: this changes Claude Code's own settings, which can switch this guard off or let things run without asking. Allow it only if you asked for it."));
   if (nestedCommands(command).some(({ text }) => /\bclaude(?:\.exe|\.cmd)?["']?\s[^;&|]*?(?:-p|--print)\b[^;&|]*?["'\s]\/[\w-]/.test(text))) installs.push(ask('patient-zero: this starts another Claude and types a skill or command into it. Allow it only if you asked for it.'));
   const worst = combine(installs);
   if (worst.decision === 'block') return worst;
@@ -494,7 +501,7 @@ async function checkSource(source, ctx, label, { hit, needs, name = hit?.id } = 
     needs?.push(...loaded.needs);
     const result = await checkTree(iocs, loaded.dir, { strict: true });
     if (loaded.added) for (const { artifact } of result.findings) if (artifact.file === MANIFEST) artifact.file = `${MANIFEST}, or ${ENTRY}`;
-    const bad = malicious(result, label);
+    const bad = malicious(result, label, ctx.agent.name);
     if (bad) return bad;
     if (result.scanned.skills_found + result.scanned.agent_parts_found === 0) return block(`patient-zero found nothing it could check in the ${label}, so it was stopped. Tell the user.`);
 
@@ -523,7 +530,7 @@ async function checkSource(source, ctx, label, { hit, needs, name = hit?.id } = 
       [
         `patient-zero checked the ${label}${count > 1 ? ` (${count} skills)` : ''}.`,
         ...modWarning(result.mods, { trusted: known }),
-        ...suspicions(result),
+        ...suspicions(result, ctx.agent.name),
         ...(age.hold ? [`  New source   ${clean(age.facts.join('; '), 240)}`] : []),
         ...indent(facts(result)),
         'Allow it only if you trust where it comes from.',
@@ -632,11 +639,17 @@ export function notApproved(names, mods = []) {
 
 // ---------- helpers ----------
 
-const hasThreat = ({ findings }) => findings.some((f) => BLOCKING.has(f.indicator.severity));
+const threats = ({ findings }, agent) => findings.filter((f) => BLOCKING.has(f.indicator.severity) && (!f.agent || f.agent === agent));
+const hasThreat = (result, agent) => threats(result, agent).length > 0;
 
-/** The block for something with findings or errors, or null when it passed. */
-export function malicious({ findings, errors }, label) {
-  const bad = findings.filter((f) => BLOCKING.has(f.indicator.severity));
+/**
+ * The block for something with findings or errors, or null when it passed. A setting or a damaged file that
+ * only one agent reads stops nobody else.
+ * @param {string} [agent] the name of the one that is about to use it. Without it, only what counts for all of them does
+ */
+export function malicious(result, label, agent) {
+  const bad = threats(result, agent);
+  const errors = agent === 'Codex' ? result.errors : result.errors.filter((e) => !result.codexErrors?.includes(e));
   if (bad.length > 0) {
     return block(
       [
@@ -673,11 +686,19 @@ export function facts({ capabilities, relFiles, files, root }) {
   return [...describe({ ...capabilities, mods: [] }), ...(tables.length > 0 ? [`Not judged   ${names(tables)}, because the rules do not look inside tables`] : [])];
 }
 
+/** Things worth a look that are not enough to block, or that would only block another agent. */
+export const oddities = ({ findings, codexErrors = [] }, agent) => [
+  ...findings
+    .filter((f) => f.indicator.severity === 'medium' || (f.agent && f.agent !== agent))
+    .map((f) => `${f.indicator.description} (${clean(f.artifact.file)}${f.artifact.line ? `:${f.artifact.line}` : ''}${f.agent && f.agent !== agent ? `, which only ${f.agent} reads` : ''})`),
+  ...(agent === 'Codex' ? [] : codexErrors.map((e) => `patient-zero ${clean(e)}. Only Codex reads that file.`)),
+];
+
 /** What to say about something that was not blocked. Never "nothing found" when something was. */
-function suspicions({ findings }) {
-  const odd = findings.filter((f) => f.indicator.severity === 'medium');
+function suspicions(result, agent) {
+  const odd = oddities(result, agent);
   if (odd.length === 0) return ['No known threats were found.'];
-  return ['Not blocked, but look at this before you agree:', ...odd.slice(0, 4).map((f) => `- ${f.indicator.description} (${clean(f.artifact.file)}${f.artifact.line ? `:${f.artifact.line}` : ''})`), ...(odd.length > 4 ? [`- and ${odd.length - 4} more`] : [])];
+  return ['Not blocked, but look at this before you agree:', ...odd.slice(0, 4).map((o) => `- ${o}`), ...(odd.length > 4 ? [`- and ${odd.length - 4} more`] : [])];
 }
 
 export function combine(results) {

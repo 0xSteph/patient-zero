@@ -34,7 +34,8 @@ const OWN_SKILL = /["']?\$\{?CLAUDE_SKILL_DIR\}?["']?[\\/][^\s"'`;|&<>()]*/g;
  *   `files` maps each file's full path to its SHA-256, `texts` its relative path to its contents. All paths are real ones, below the returned `root`.
  *   For a link, that is the path of the link. When `folder` is an installed skill, scripts elsewhere in its project
  *   that it starts are in `files` as well, below a folder "(project)" that does not exist. `mods` lists the modules that would run inside Claude Code, relative to `root`.
- *   `unread` has links that were not followed and files that are named but could not be opened.
+ *   `unread` has links that were not followed and files that are named but could not be opened. A finding with an `agent`
+ *   means nothing to other agents, and `codexErrors` are those of the `errors` that only matter to Codex.
  */
 export async function checkTree(iocs, folder, { depth = 12, strict = false, installScripts = false, own } = {}) {
   // The scanner reports real paths. Compare against anything else and every file seems to be outside.
@@ -93,7 +94,7 @@ export async function checkTree(iocs, folder, { depth = 12, strict = false, inst
     findings.push(...scanText(iocs, { root, rel, text, strict }).filter((f) => !known.has(`${f.indicator.id} ${f.artifact.path}`)));
     addFile(capabilities, { rel, text, code: false });
   }
-  for (const { rel, rule, evidence, severity } of parts.settings) flag(rule, rel, evidence, severity);
+  for (const { rel, rule, evidence, severity, agent } of parts.settings) flag(rule, rel, evidence, severity, agent);
   const mods = [...new Set(parts.mods.map((m) => m.module))];
   capabilities.mods.push(...mods);
   judgeCommands({ ...parts, autoruns: [...parts.autoruns, ...started.derived, ...(outside?.derived ?? [])] }, capabilities, flag);
@@ -109,6 +110,7 @@ export async function checkTree(iocs, folder, { depth = 12, strict = false, inst
   return {
     findings,
     errors: [...skills.errors, ...parts.errors, ...others.flatMap((o) => o.errors)],
+    codexErrors: parts.codexErrors,
     scanned: {
       ...skills.scanned,
       skill_files_checked: files.size - linked,
@@ -190,9 +192,9 @@ export const lostWhy = (personal) => (personal ? 'started from the project you a
 /** Adds findings for rules about settings and commands, which look at more than the text of one file. */
 export function flagInto(findings, iocs, root) {
   const rules = new Map((iocs?.indicators?.skill ?? []).filter((i) => i.rule).map((i) => [i.rule, i]));
-  return (rule, rel, evidence, severity) => {
+  return (rule, rel, evidence, severity, agent) => {
     const indicator = rules.get(rule) && { ...rules.get(rule), ...(severity ? { severity } : {}) };
-    if (indicator) findings.push({ indicator, artifact: { part: rel, path: path.join(root, rel), file: rel, line: null, evidence: clean(evidence, 120) } });
+    if (indicator) findings.push({ indicator, artifact: { part: rel, path: path.join(root, rel), file: rel, line: null, evidence: clean(evidence, 120) }, ...(agent ? { agent } : {}) });
   };
 }
 

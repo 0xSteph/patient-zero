@@ -27,11 +27,13 @@ function hooksFor(command) {
 }
 
 /**
- * `managed` writes the machine-wide file. Codex trusts that one without a review.
+ * `managed` writes the machine-wide file. Codex trusts that one without a review. `project` only works for removing.
  * @returns {Promise<{ path: string, action: 'created'|'updated', notes: string[] }>}
  */
 export async function installCodexGuard(options) {
   const { guardPath, nodePath = process.execPath, platform = process.platform, codexHome } = options;
+  // Claude Code has a settings file for one project that is not shared. Codex only has the one that is.
+  if (options.project) throw new Error("--project does not work for Codex. Its only hooks file for a project, .codex/hooks.json, is shared with everybody who works on it, and the guard would write paths of this machine into it: on another one the hook fails, and then everything is blocked. Leave out --project to add the guard for your account. That covers this project too.");
   assertPermanent(guardPath, 'patient-zero install-guard --agent codex');
   const file = hooksFile(options);
   const doc = await load(file);
