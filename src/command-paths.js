@@ -1,7 +1,7 @@
 import { readdir, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { otherClaudeDir } from './claude-dir.js';
+import { claudeDir } from './claude-dir.js';
 import { fileName, isHarmless, isUsuallyHarmless, nestedCommands, onlyReads, SHELL, withoutKeywords, withoutWrapper } from './shell-commands.js';
 import { elsewhere, skillDirs } from './skill-finder.js';
 
@@ -327,8 +327,7 @@ function spellings(word, home) {
   }
   const unknown = /^(?:[$`]|%\w+%)[^\\/]*(?=[\\/])/.exec(p);
   const out = unknown ? [[p, false], [`.${p.slice(unknown[0].length)}`, true]] : [[p, false]];
-  const moved = otherClaudeDir(home);
-  if (moved && CLAUDE_DIR.test(word)) out.push([word.replace(CLAUDE_DIR, () => moved), false]);
+  if (CLAUDE_DIR.test(word)) out.push([word.replace(CLAUDE_DIR, () => claudeDir(home)), false]);
   return out;
 }
 
