@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { copyFile, lstat, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { claudeDir } from './claude-dir.js';
 import { parseJsonc } from './jsonc.js';
 import { follow, forgetClone, isLink, lookInside, onDisk, relativeTo, rememberClone, submodulesOf, within } from './paths.js';
 import { realPath } from './skill-finder.js';
@@ -44,7 +45,7 @@ export const pin = (parsed, ref) => ({ ...parsed, ...(COMMIT.test(ref ?? '') ? {
  */
 export async function pluginEntries(value, home) {
   const [plugin, marketplace] = value.split('@');
-  const plugins = path.join(home, '.claude/plugins');
+  const plugins = path.join(claudeDir(home), 'plugins');
   const known = (await readJson(path.join(plugins, 'known_marketplaces.json'))) ?? {};
   const names = marketplace ? [marketplace] : [...new Set([...Object.keys(known), ...(await readdir(path.join(plugins, 'marketplaces')).catch(() => []))])];
   const out = [];
@@ -148,7 +149,7 @@ export async function asLoaded({ dir, revision, cleanup }, { entry, root }) {
  * @returns {Promise<{ hits: Array, print: string } | null>} `print` changes when any of it does
  */
 export async function addedByMarketplace(dir, home) {
-  const [kind, marketplace, plugin] = path.relative(await realPath(path.join(home, '.claude/plugins')), await realPath(dir)).split(path.sep);
+  const [kind, marketplace, plugin] = path.relative(await realPath(path.join(claudeDir(home), 'plugins')), await realPath(dir)).split(path.sep);
   if (kind !== 'cache' || !plugin) return null;
   const hits = (await pluginEntries(`${plugin}@${marketplace}`, home)).filter(({ entry }) => STARTS.some((key) => entry[key] !== undefined));
   if (hits.length === 0) return null;

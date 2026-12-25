@@ -3,6 +3,7 @@ import path from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { opinionLines } from './ai-lines.js';
 import { forgetRecent, keyFor, loadApprovals, updateApprovals } from './approvals.js';
+import { claudeDir } from './claude-dir.js';
 import { collect } from './components.js';
 import { facts, inspect, isTrusted, malicious, modWarning, record } from './guard.js';
 import { checkServerPackage, describeServer, pluginServers, serverKey, serverName, serverParts, serversOnDisk } from './mcp-servers.js';
@@ -159,8 +160,8 @@ export async function approveExisting(iocs, { home, cwd, online = false }) {
   // A skill inside one of those was looked at with it. Approving it here would skip that answer.
   const inPlugin = (p) => plugins.some((x) => within(x.path, p));
   const seen = new Set();
-  for (const root of ['.claude/skills', '.agents/skills']) {
-    for (const dir of await skillDirs(path.join(home, root), 3)) {
+  for (const root of [path.join(claudeDir(home), 'skills'), path.join(home, '.agents/skills')]) {
+    for (const dir of await skillDirs(root, 3)) {
       const [target] = (await findSkill(path.basename(dir), { home, cwd: home })).filter((t) => t.kind === 'skill');
       if (!target || seen.has(target.path) || inPlugin(target.path) || (await isTrusted(target.path, trusted, home))) continue;
       seen.add(target.path);

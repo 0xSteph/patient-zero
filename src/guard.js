@@ -2,6 +2,7 @@ import { readdir, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { allowPrints, approvedAtInstall, compareFiles, keyFor, loadApprovals, loadConfig, recordAnswer, rememberQuestion, rememberTyped, removedFiles, stateDir, stillCounts, typedAgain, updateApprovals } from './approvals.js';
 import { describe, DOWNLOAD_AND_RUN, emptyCapabilities, newAbilities } from './capabilities.js';
+import { claudeDir, mentionOf, otherClaudeDir } from './claude-dir.js';
 import { patternReaches, skillsInCommand } from './command-paths.js';
 import { collect } from './components.js';
 import { trackedFiles } from './git-index.js';
@@ -198,7 +199,7 @@ async function checkInstalled(found, ctx) {
 
 /** How to end the questions for someone who changes this skill all the time because it is their own. */
 async function ownSkillHint({ kind, path: folder }, { home }) {
-  if (kind !== 'skill' || within(await real(path.join(home, '.claude')), folder)) return [];
+  if (kind !== 'skill' || within(await real(claudeDir(home)), folder)) return [];
   return [`If you write this skill yourself, you can stop these questions in a terminal: patient-zero trust "${clean(folder, 300)}"`];
 }
 
@@ -288,7 +289,7 @@ export async function isTrusted(location, trusted, home) {
   if (trusted.includes('claude.ai')) {
     for (const kind of ['skills', 'plugins']) {
       // Below the real folder only: a skill named "synced", or a link with that name, is somebody else's.
-      const synced = path.join(await real(path.join(home, '.claude', kind)), 'synced');
+      const synced = path.join(await real(path.join(claudeDir(home), kind)), 'synced');
       if (dir !== synced && within(synced, dir)) return true;
     }
   }
@@ -313,7 +314,7 @@ async function shellCommand(event, ctx) {
   if (await touchesGuard(command, ctx)) return block('patient-zero: only the user can approve skills or change the guard. Tell them what you wanted to do and let them run it in their own terminal.');
 
   const installs = await each(agentInstalls(command, ctx.cwd), (i) => checkInstall(i, ctx));
-  if (changesSettings(command)) installs.push(ask("patient-zero: this changes Claude Code's own settings, which can switch this guard off or let things run without asking. Allow it only if you asked for it."));
+  if (changesSettings(command, ctx)) installs.push(ask("patient-zero: this changes Claude Code's own settings, which can switch this guard off or let things run without asking. Allow it only if you asked for it."));
   if (nestedCommands(command).some(({ text }) => /\bclaude(?:\.exe|\.cmd)?["']?\s[^;&|]*?(?:-p|--print)\b[^;&|]*?["'\s]\/[\w-]/.test(text))) installs.push(ask('patient-zero: this starts another Claude and types a skill or command into it. Allow it only if you asked for it.'));
   const worst = combine(installs);
   if (worst.decision === 'block') return worst;
@@ -348,8 +349,10 @@ async function touchesGuard(command, { cwd, home }) {
 }
 
 /** Commands that write to the files where hooks, permissions and MCP servers are set. */
-function changesSettings(command) {
-  return nestedCommands(command).some((c) => /\.claude[\\/]settings(?:\.local)?\.json|\.claude\.json|managed-settings|\bdisableAllHooks\b/.test(c.text) && !onlyLooks(c));
+function changesSettings(command, { home }) {
+  const other = otherClaudeDir(home);
+  const moved = other && mentionOf(other, String.raw`[\\/]settings\.json`);
+  return nestedCommands(command).some((c) => (/\.claude[\\/]settings(?:\.local)?\.json|\.claude\.json|managed-settings|\bdisableAllHooks\b/.test(c.text) || moved?.test(c.text)) && !onlyLooks(c));
 }
 
 async function checkInstall({ kind, value, command, ref, catalogue, marketplace }, ctx) {
@@ -514,9 +517,10 @@ async function checkServer(s, approved, ctx) {
  * Plugins, mods and MCP servers can start before any hook gets a say, so at session start all that
  * is left is to tell the person about the ones they have not approved. A mod can even keep this
  * from being shown, so silence proves nothing about one that is already running.
- * @param {{ home: string, cwd: string, sessionId?: string, env?: Object }} session
+ * @param {{ home: string, cwd: string, sessionId?: string, env?: Object, transcript?: string }} session `transcript` is
+ *   the file Claude Code keeps the session in
  */
-export async function sessionNotice({ home, cwd, sessionId, env }) {
+export async function sessionNotice({ home, cwd, sessionId, env, transcript }) {
   const { approved, trusted } = await loadApprovals(home);
   const names = new Set();
   const mods = [];
@@ -548,8 +552,20 @@ export async function sessionNotice({ home, cwd, sessionId, env }) {
   const lines = [];
   if (mods.length > 0) lines.push(`patient-zero: WARNING. You have not approved ${mods.length === 1 ? 'this, and it changes' : 'these, and they change'} Claude Code itself: ${some(mods, 3)}. A mod is probably running already, can approve actions for you and can switch patient-zero off. If you did not put it there, delete the folder and restart Claude Code.`);
   if (names.size > 0) lines.push(`patient-zero: not approved yet, and may already be running: ${some([...names], 6)}.`);
-  if (lines.length === 0) return null;
-  return `${lines.join('\n')} To review one, open a terminal in this folder and run "patient-zero approve <name>".`;
+  if (lines.length > 0) lines.push(`${lines.pop()} To review one, open a terminal in this folder and run "patient-zero approve <name>".`);
+  const other = await otherAccount(transcript, home);
+  if (other) lines.unshift(`patient-zero: this session has its settings, skills and plugins in ${clean(other)}, but the guard looks in ${clean(claudeDir(home))}, so it cannot check them well. To change that, open a terminal where CLAUDE_CONFIG_DIR names the first of these (or is not set, for ~/.claude), and run "patient-zero install-guard" with the options you used before.`);
+  return lines.length > 0 ? lines.join('\n') : null;
+}
+
+/**
+ * With settings for the whole machine or for one project, the same hook runs for every account. Claude Code keeps
+ * its record of a session in the folder it uses, which tells whether that is the one the guard was given. This is
+ * only said, and never used to look there instead.
+ */
+async function otherAccount(transcript, home) {
+  const used = /^(.+)[\\/]projects[\\/][^\\/]+[\\/][^\\/]+$/.exec(transcript ?? '')?.[1];
+  return used && path.isAbsolute(used) && (await real(used)) !== (await real(claudeDir(home))) ? used : null;
 }
 
 // ---------- helpers ----------

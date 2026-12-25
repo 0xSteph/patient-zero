@@ -1,5 +1,6 @@
 import { homedir, userInfo } from 'node:os';
 import path from 'node:path';
+import { mentionOf, useClaudeDir } from './claude-dir.js';
 
 /**
  * Entry point for the Claude Code hooks. Everything heavy is loaded only when an event needs it,
@@ -14,8 +15,8 @@ const RELEVANT_COMMAND = /skill|plugin|dev-mods|\bmcp\b|claw(?:d)?hub|patient-ze
  */
 const RELEVANT_HERE = /\.(?:claude|agents)(?![\w-])|approvals\.json|(?:^|[\s\\/"'=:])\.p?a?t?i?e?n?t?-?z?e?r?[*?[{]/i;
 
-/** Cheap test run on every event, so ordinary commands pay almost nothing. */
-export function isRelevant(event) {
+/** Cheap test run on every event, so ordinary commands pay almost nothing. `moved` is Claude Code's folder when that is not ~/.claude. */
+export function isRelevant(event, moved) {
   switch (event?.hook_event_name ?? 'PreToolUse') {
     case 'UserPromptExpansion':
     case 'PreSkillShellCommand':
@@ -25,7 +26,7 @@ export function isRelevant(event) {
       return true;
     case 'PreToolUse':
       if (event?.tool_name === 'Skill' || event?.tool_name?.startsWith('mcp__')) return true;
-      return ['Bash', 'PowerShell', 'Monitor'].includes(event?.tool_name) && (RELEVANT_COMMAND.test(`${event.tool_input?.command ?? ''}\n${event.cwd ?? ''}`) || RELEVANT_HERE.test(event.tool_input?.command ?? ''));
+      return ['Bash', 'PowerShell', 'Monitor'].includes(event?.tool_name) && (RELEVANT_COMMAND.test(`${event.tool_input?.command ?? ''}\n${event.cwd ?? ''}`) || RELEVANT_HERE.test(event.tool_input?.command ?? '') || Boolean(moved && mentionOf(moved).test(event.tool_input?.command ?? '')));
     default:
       return false;
   }
@@ -50,21 +51,23 @@ export async function runGuard(args = []) {
   } catch {
     process.exit(0); // not a hook call
   }
-  if (!isRelevant(event)) process.exit(0);
+  // These come from the hook's own command line in the user's settings. The first two are for tests.
+  const home = args.includes('--home') ? args[args.indexOf('--home') + 1] : realHome();
+  const offline = args.includes('--offline');
+  const moved = args.includes('--claude-dir') ? args[args.indexOf('--claude-dir') + 1] : null;
+  if (!isRelevant(event, moved)) process.exit(0);
+  useClaudeDir(home, moved);
 
   const finish = (code, stream, text) => (text ? stream.write(text, () => process.exit(code)) : process.exit(code));
   // Decide before Claude Code gives up waiting: older versions let the call through on a timeout.
   const deadline = Date.now() + DEADLINE_MS;
   setTimeout(() => finish(2, process.stderr, 'patient-zero ran out of time checking this, so it was stopped. Tell the user.\n'), DEADLINE_MS);
 
-  // These come from the hook's own command line in the user's settings, for tests.
-  const home = args.includes('--home') ? args[args.indexOf('--home') + 1] : realHome();
-  const offline = args.includes('--offline');
   const name = event.hook_event_name ?? 'PreToolUse';
   try {
     const guard = await import('./guard.js');
     if (name === 'SessionStart') {
-      const notice = await guard.sessionNotice({ home, cwd: event.cwd ?? process.cwd(), sessionId: event.session_id, env: process.env }).catch(() => null);
+      const notice = await guard.sessionNotice({ home, cwd: event.cwd ?? process.cwd(), sessionId: event.session_id, env: process.env, transcript: event.transcript_path }).catch(() => null);
       return finish(0, process.stdout, notice && JSON.stringify({ systemMessage: notice }));
     }
     const needsRules = !name.startsWith('PostToolUse');

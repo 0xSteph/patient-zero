@@ -1,6 +1,7 @@
 import { mkdir, readFile, realpath, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
+import { claudeDir, otherClaudeDir } from './claude-dir.js';
 
 // Also matches the hook written by 0.3.0, so an upgrade replaces it.
 const TAG = '--patient-zero';
@@ -62,7 +63,8 @@ export async function installGuard({ guardPath, project = false, managed = false
   const { file, settings } = await load({ project, managed, cwd, home, managedDir });
   const existed = strip(settings);
   settings.hooks ??= {};
-  for (const [event, group] of Object.entries(hooksFor(cleanStart([await lastingNode(nodePath), guardPath, TAG])))) {
+  const other = otherClaudeDir(home);
+  for (const [event, group] of Object.entries(hooksFor(cleanStart([await lastingNode(nodePath), guardPath, ...(other ? ['--claude-dir', other] : []), TAG])))) {
     settings.hooks[event] ??= [];
     settings.hooks[event].push(group);
   }
@@ -83,7 +85,7 @@ export async function removeGuard({ project = false, managed = false, cwd = proc
 
 async function load({ project, managed, cwd, home, managedDir }) {
   if (managed && !managedDir) throw new Error(`machine-wide settings are not supported on ${process.platform}`);
-  const file = managed ? path.join(managedDir, 'managed-settings.json') : path.join(project ? cwd : home, project ? '.claude/settings.local.json' : '.claude/settings.json');
+  const file = managed ? path.join(managedDir, 'managed-settings.json') : project ? path.join(cwd, '.claude/settings.local.json') : path.join(claudeDir(home), 'settings.json');
   let raw;
   try {
     raw = await readFile(file, 'utf8');

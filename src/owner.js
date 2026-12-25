@@ -1,6 +1,7 @@
 import { readdir, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
+import { otherClaudeDir } from './claude-dir.js';
 import { realHome } from './guard-run.js';
 import { locate, relativeTo, within } from './paths.js';
 import { realPath } from './skill-finder.js';
@@ -24,6 +25,8 @@ const MAX_LINKS = 500;
 export async function ownerOf(target, kind, { home = realHome(), cwd = process.cwd() } = {}) {
   const homes = await Promise.all([home, homedir()].map(realPath));
   const session = await realPath(cwd);
+  const own = [home, homedir()].map(otherClaudeDir).find(Boolean);
+  if (own && (await leadsTo(await realPath(path.join(own, `${kind}s`)), target, kind))) return { root: homes[0], places: [], personal: true };
   for (const start of [path.dirname(target), session]) {
     const found = [];
     for (const dir of andAbove(start)) if (await holds(dir, target, kind)) found.push(dir);
@@ -41,13 +44,17 @@ export async function ownerOf(target, kind, { home = realHome(), cwd = process.c
 async function holds(dir, target, kind) {
   for (const place of PLACES[kind]) {
     const at = await locate(dir, place);
-    if (!at) continue;
-    if (within(at, target)) return true;
-    if (kind !== 'skill') continue;
-    // Installers link each skill to where it really is.
-    const links = (await readdir(at, { withFileTypes: true }).catch(() => [])).filter((e) => e.isSymbolicLink());
-    for (const e of links.slice(0, MAX_LINKS)) if ((await locate(at, e.name)) === target) return true;
+    if (at && (await leadsTo(at, target, kind))) return true;
   }
+  return false;
+}
+
+async function leadsTo(at, target, kind) {
+  if (within(at, target)) return true;
+  if (kind !== 'skill') return false;
+  // Installers link each skill to where it really is.
+  const links = (await readdir(at, { withFileTypes: true }).catch(() => [])).filter((e) => e.isSymbolicLink());
+  for (const e of links.slice(0, MAX_LINKS)) if ((await locate(at, e.name)) === target) return true;
   return false;
 }
 

@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
+import { otherClaudeDir } from '../claude-dir.js';
 import { parseJsonc } from '../jsonc.js';
 
 /** MCP config locations: per-user for each tool, then per-project under `root`. */
@@ -20,6 +21,7 @@ export function defaultConfigPaths({ home = homedir(), root, env = process.env }
     path.join(home, '.claude.json'),
     path.join(home, '.claude/mcp.json'),
     path.join(home, '.claude/settings.json'),
+    ...(otherClaudeDir(home) ? ['.claude.json', 'mcp.json', 'settings.json'].map((p) => path.join(otherClaudeDir(home), p)) : []),
     path.join(home, '.cursor/mcp.json'),
     path.join(home, '.codeium/windsurf/mcp_config.json'),
     path.join(home, '.codex/config.toml'),

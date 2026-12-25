@@ -102,7 +102,7 @@ Before you are asked about something new or changed, Claude Code reads its files
 - **Once a malicious mod is running, the guard cannot be relied on.** It can overrule the guard and hide its warnings. With `--managed` it can do neither, but it still runs with your rights and can change any of your files, its own approval included. So check first. [Details](docs/SKILLS.md#mods).
 - **Without anyone to ask**, such as in `claude -p` scripts, anything you have not approved is refused.
 
-Needs Claude Code 2.1.332 or later. Before you uninstall patient-zero, run `patient-zero install-guard --remove`, or Claude Code will block actions because the check is missing.
+Needs Claude Code 2.1.332 or later. If you move its settings with `CLAUDE_CONFIG_DIR`, add and remove the guard [in a terminal where that is set](docs/SKILLS.md#the-claude-code-guard). Before you uninstall patient-zero, run `patient-zero install-guard --remove`, or Claude Code will block actions because the check is missing.
 
 How detection works, and what it can miss: [docs/SKILLS.md](docs/SKILLS.md).
 

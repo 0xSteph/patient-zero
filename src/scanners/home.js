@@ -2,9 +2,11 @@ import { readFile, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { emptyCapabilities } from '../capabilities.js';
+import { claudeDir, otherClaudeDir } from '../claude-dir.js';
 import { addServers, collect, markdownBelow } from '../components.js';
 import { followImports, startedFiles } from '../follow.js';
 import { parseJsonc } from '../jsonc.js';
+import { relativeTo, within } from '../paths.js';
 import { KEY_FILES } from '../patterns.js';
 import { installedPlugins } from '../plugin-finder.js';
 import { checkTree, flagInto, judgeCommands, judgeStarted, scanText } from '../repo-check.js';
@@ -20,7 +22,11 @@ const FOLDERS = ['.claude/commands', '.claude/agents', '.claude/rules', '.claude
  * The user's own settings and instructions, when the home folder itself is scanned like a project. Somebody
  * may well tell their own agent not to ask, or send it through their company's server.
  */
-export const OWN = /^\.(?:claude|codex|cursor|gemini)\/(?!skills\/|plugins\/)/i;
+const OWN = /^\.(?:claude|codex|cursor|gemini)\/(?!skills\/|plugins\/)/i;
+export function ownFiles(home) {
+  const moved = relativeTo(home, claudeDir(home));
+  return { test: (rel) => OWN.test(rel) || (rel.startsWith(`${moved}/`) && !/^(?:skills|plugins)\//i.test(rel.slice(moved.length + 1))) };
+}
 /**
  * This program's own hook. Its code is full of the patterns it looks for, so only the file the hook starts is
  * judged. A name proves nothing: malware can use it too, and then what it loads goes unseen.
@@ -47,27 +53,23 @@ const OWN_KEYS = 'A script that your own settings start opens saved logins or pr
  */
 export async function scan(iocs, { home = homedir() } = {}) {
   const root = await realPath(home);
-  const there = async (rels) => {
-    const out = [];
-    for (const rel of rels) if (await stat(path.join(root, rel)).then((s) => s.isFile(), () => false)) out.push(rel);
-    return out;
-  };
-  const present = await there(INSTRUCTIONS);
-  const texts = new Map();
-  const visit = ({ rel, text }) => void (text !== null && texts.set(rel, text));
-  const results = [await scanFiles(iocs, root, present, { visit })];
-  const imported = await followImports(root, new Map(texts), async (rel) => {
-    results.push(await scanFiles(iocs, root, [rel], { visit, text: true }));
-    return texts.get(rel) ?? null;
-  });
-
-  const own = await ownCommands(iocs, root, await there(SETTINGS));
-  results.push(own);
-  const unread = [...imported, ...own.unread];
-  let parts = present.length + own.parts;
+  const places = [await scanPlace(iocs, root, { instructions: INSTRUCTIONS, settings: SETTINGS, folders: FOLDERS, servers: '.claude.json' })];
+  const moved = otherClaudeDir(home) && (await realPath(otherClaudeDir(home)));
+  if (moved && moved !== (await realPath(path.join(root, '.claude')))) {
+    // The scripts its settings name are found from the home folder, when it is in there.
+    const base = within(root, moved) ? root : moved;
+    const at = (name) => path.posix.join(relativeTo(base, moved), name);
+    places.push(await scanPlace(iocs, base, { instructions: [at('CLAUDE.md')], settings: ['settings.json', 'settings.local.json'].map(at), folders: ['commands', 'agents', 'rules', 'output-styles'].map(at), servers: at('.claude.json') }));
+  }
+  const results = places.flatMap((p) => p.results);
+  const unread = places.flatMap((p) => p.unread);
+  let parts = places.reduce((sum, p) => sum + p.parts, 0);
+  const hooks = places.reduce((sum, p) => sum + p.own.hooks, 0);
   const mods = [];
-  const trees = [own];
-  const plugins = await installedPlugins(root, { sessionId: '*', env: process.env });
+  const trees = places.map((p) => p.own);
+  // Both accounts, when there are two.
+  const found = await Promise.all([...new Set([path.join(home, '.claude'), claudeDir(home)])].map((claude) => installedPlugins(root, { sessionId: '*', env: process.env, claude })));
+  const plugins = [...new Map(found.flat().map((p) => [p.path, p])).values()];
   for (const plugin of plugins) {
     const result = await checkTree(iocs, plugin.path);
     results.push(result);
@@ -76,17 +78,37 @@ export async function scan(iocs, { home = homedir() } = {}) {
     trees.push(result);
     mods.push(...result.mods.map((m) => ({ name: plugin.name, path: path.join(result.root, m) })));
   }
-  return { findings: results.flatMap((r) => r.findings), errors: results.flatMap((r) => r.errors), scanned: { installed_plugins: plugins.length, own_hooks: own.hooks }, parts, mods, unread, trees };
+  return { findings: results.flatMap((r) => r.findings), errors: results.flatMap((r) => r.errors), scanned: { installed_plugins: plugins.length, own_hooks: hooks }, parts, mods, unread, trees };
+}
+
+/** The user's files in one folder: instructions, and what their settings start. */
+async function scanPlace(iocs, root, { instructions, settings, folders, servers }) {
+  const there = async (rels) => {
+    const out = [];
+    for (const rel of rels) if (await stat(path.join(root, rel)).then((s) => s.isFile(), () => false)) out.push(rel);
+    return out;
+  };
+  const present = await there(instructions);
+  const texts = new Map();
+  const visit = ({ rel, text }) => void (text !== null && texts.set(rel, text));
+  const results = [await scanFiles(iocs, root, present, { visit })];
+  const imported = await followImports(root, new Map(texts), async (rel) => {
+    results.push(await scanFiles(iocs, root, [rel], { visit, text: true }));
+    return texts.get(rel) ?? null;
+  });
+  const own = await ownCommands(iocs, root, await there(settings), folders, servers);
+  results.push(own);
+  return { results, own, unread: [...imported, ...own.unread], parts: present.length + own.parts };
 }
 
 /** Commands that the user's settings, commands and agents start by themselves, and the scripts behind them. */
-async function ownCommands(iocs, root, settings) {
-  const markdown = await markdownBelow(root, FOLDERS);
-  const found = await collect(root, { only: [...settings, ...markdown.files] });
+async function ownCommands(iocs, root, settings, folders, personal) {
+  const markdown = await markdownBelow(root, folders);
+  const found = await collect(root, { only: [...settings, ...markdown.files], settings });
   // The scanner for MCP servers reports what is wrong with this file itself.
-  const servers = await readFile(path.join(root, '.claude.json'), 'utf8').then(parseJsonc).catch(() => null);
+  const servers = await readFile(path.join(root, personal), 'utf8').then(parseJsonc).catch(() => null);
   const hooks = found.autoruns.filter((a) => settings.includes(a.rel)).length;
-  if (servers && typeof servers === 'object') await addServers(servers, '.claude.json', found);
+  if (servers && typeof servers === 'object') await addServers(servers, personal, found);
 
   const started = await startedFiles(root, found, { stopAt: GUARD, personal: true });
   const texts = new Map();

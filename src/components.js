@@ -43,8 +43,9 @@ const NAMES_KEY = /^[ \t]*(?:[?{][ \t]*)?["']?(?:hooks|allowed-tools)["']?[ \t]*
 
 /**
  * @param {string} folder
- * @param {{ depth?: number, installScripts?: boolean, only?: string[] }} [options] `installScripts` includes the
- *   package.json scripts npm runs on install. `only` reads these files instead of looking for them.
+ * @param {{ depth?: number, installScripts?: boolean, only?: string[], settings?: string[] }} [options] `installScripts`
+ *   includes the package.json scripts npm runs on install. `only` reads these files instead of looking for them.
+ *   `settings` are files with settings of Claude Code in a folder that is not called ".claude".
  * @returns {Promise<{
  *   autoruns: Array<{ rel: string, when: string, command: string, prompt?: string }>,
  *   settings: Array<{ rel: string, rule: string, evidence: string, severity?: string }>,
@@ -59,14 +60,14 @@ const NAMES_KEY = /^[ \t]*(?:[?{][ \t]*)?["']?(?:hooks|allowed-tools)["']?[ \t]*
  *   marketplace takes from other repositories, `unread` what is named here but could not be opened.
  *   `listed` has every file in the folders of `walked`, and `closed` the links and folders in them that were left alone.
  */
-export async function collect(folder, { depth = 8, installScripts = false, only } = {}) {
+export async function collect(folder, { depth = 8, installScripts = false, only, settings = [] } = {}) {
   const out = { autoruns: [], settings: [], mods: [], mcp: [], preapproved: [], instructions: [], inline: [], programs: [], skillFolders: [], plugins: [], elsewhere: 0, unread: [], errors: [], listed: [], walked: new Set(), closed: new Set() };
   const root = await realpath(folder).catch(() => folder);
   const files = only ?? (await listFiles(root, depth, out));
   out.listed = files;
   const jobs = new Map();
   for (const rel of files) {
-    if (SETTINGS.test(rel)) jobs.set(rel, readSettings);
+    if (SETTINGS.test(rel) || settings.includes(rel)) jobs.set(rel, readSettings);
     else if (HOOK_FILES.test(rel)) jobs.set(rel, readHooksFile);
     else if (MANIFEST.test(rel)) jobs.set(rel, readManifest);
     else if (MARKETPLACE.test(rel)) jobs.set(rel, readMarketplace);

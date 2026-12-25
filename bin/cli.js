@@ -18,15 +18,17 @@ import { scan as scanMcp, serverMatcher } from '../src/scanners/mcp.js';
 import { scan as scanLocalFiles } from '../src/scanners/local-files.js';
 import { scan as scanProcesses } from '../src/scanners/processes.js';
 import { scan as scanGithub } from '../src/scanners/github.js';
-import { OWN, scan as scanHome } from '../src/scanners/home.js';
+import { ownFiles, scan as scanHome } from '../src/scanners/home.js';
 import { scan as scanSkills } from '../src/scanners/skills.js';
 import { aiReview, isModelName } from '../src/ai-review.js';
 import { loadApprovals, setAi, stillCounts } from '../src/approvals.js';
 import { approve, approveExisting, needPerson, revoke, setTrust } from '../src/approve-cli.js';
 import { describe } from '../src/capabilities.js';
+import { claudeDirFrom, useClaudeDir } from '../src/claude-dir.js';
 import { installGuard, MIN_CLAUDE_CODE, removeGuard } from '../src/guard-installer.js';
 import { realHome, runGuard } from '../src/guard-run.js';
 import { checkLaunches } from '../src/mcp-servers.js';
+import { within } from '../src/paths.js';
 import { execProgram } from '../src/programs.js';
 import { checkTree } from '../src/repo-check.js';
 import { fetchSource, parseSource } from '../src/skill-source.js';
@@ -137,6 +139,16 @@ program.parseAsync(process.argv).catch((err) => {
   process.exit(EXIT_ERROR);
 });
 
+/**
+ * Use the folder that CLAUDE_CONFIG_DIR names in this terminal. Only for commands a person types: the guard is
+ * told the folder on its own command line.
+ */
+function findClaudeDir(homes = [homedir(), realHome()]) {
+  const dir = claudeDirFrom();
+  for (const home of homes) useClaudeDir(home, dir);
+  return dir;
+}
+
 // ---------- scan (default) ----------
 
 async function runScan(opts) {
@@ -180,8 +192,14 @@ async function runScanImpl(opts) {
   if (!Number.isInteger(depth) || depth < 0) throw new Error(`--depth must be a whole number, got "${opts.depth}"`);
   if (!(await stat(root).catch(() => null))?.isDirectory()) throw new Error(`${root} is not a folder`);
   const nothing = { findings: [], scanned: {}, errors: [], mods: [], parts: 0, trees: [], unread: [] };
+  const unclear = [];
+  try {
+    if (opts.user) findClaudeDir();
+  } catch (err) {
+    unclear.push(`your skills, plugins and settings, if they are not in ~/.claude: ${err.message}`);
+  }
   // Started in the home folder, the user's own settings are not those of a project from somebody else.
-  const own = opts.user && root === (await realPath(homedir())) ? OWN : undefined;
+  const own = opts.user && root === (await realPath(homedir())) ? ownFiles(homedir()) : undefined;
   const results = await Promise.all([
     scanLockfiles(iocs, { root, depth, ecosystem: opts.ecosystem, osv: !opts.offline }),
     opts.user ? scanSkills(iocs, { depth }) : { ...nothing, dirs: [] },
@@ -213,7 +231,7 @@ async function runScanImpl(opts) {
   if (links > 0) skipped.push(`${links} link${links === 1 ? '' : 's'} or path${links === 1 ? '' : 's'} that could not be followed`);
 
   const durationMs = Number(process.hrtime.bigint() - start) / 1_000_000;
-  const notChecked = results.flatMap((r) => r.notChecked ?? []);
+  const notChecked = [...unclear, ...results.flatMap((r) => r.notChecked ?? [])];
   const reportArgs = { iocs, findings: allFindings, notChecked, mods: [...mods.values()], scanned, errors: allErrors, skipped, durationMs, iocSource, iocAgeMs };
 
   if (opts.json) process.stdout.write(renderJson(reportArgs) + '\n');
@@ -418,6 +436,7 @@ function print(text) {
 function approvalCommand(fn) {
   return async (...args) => {
     try {
+      findClaudeDir();
       await fn(...args);
     } catch (err) {
       process.stderr.write(pc.red(`patient-zero: ${printable(err.message)}\n`));
@@ -457,6 +476,10 @@ async function runInstallGuard(opts) {
   const where = { project: opts.project, managed: opts.managed, ...(opts.home ? { home: opts.home } : {}) };
   const home = opts.home ?? realHome();
   try {
+    let own = claudeDirFrom();
+    // A home folder made up for a test must not lead to somebody's real settings.
+    if (opts.home && own && !within(path.resolve(opts.home), own)) own = null;
+    useClaudeDir(home, own);
     if (opts.remove) {
       needPerson('removing the guard');
       const { removed, path: file } = await removeGuard(where);
@@ -473,6 +496,7 @@ async function runInstallGuard(opts) {
     const { iocs } = await loadIocs();
     const { action, path: file } = await installGuard({ ...where, guardPath: path.join(HERE, 'guard.js') });
     print(pc.green(`✅  Guard ${action} in ${file}\n`));
+    if (own) print(`CLAUDE_CONFIG_DIR is set, so this guard looks for your skills, plugins and MCP servers in ${own}. If you also use Claude Code with another folder, run this again in a terminal where that one is set.\n`);
     const config = await setAi(home, wantsAi(opts) ? { command: opts.aiCommand, model: opts.aiCommand ? undefined : opts.aiModel } : null);
 
     const { passed, review, failed } = await approveExisting(iocs, { home, cwd: process.cwd(), online: true });

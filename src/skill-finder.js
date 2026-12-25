@@ -1,6 +1,7 @@
 import { open, readdir, readFile, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { listedFolders } from './approvals.js';
+import { claudeDir, otherClaudeDir } from './claude-dir.js';
 import { trackedFiles } from './git-index.js';
 import { MANAGED } from './guard-installer.js';
 import { parseJsonc } from './jsonc.js';
@@ -39,23 +40,25 @@ export async function findSkill(name, { cwd, home, onPartial }) {
     path.basename(dir) === leaf || path.basename(dir) === full || [leaf, full].includes(await declaredName(path.join(dir, 'SKILL.md')));
 
   // Personal and project skills. A prefix can be a subfolder of the project ("apps/web:deploy").
-  const bases = [home];
+  const own = otherClaudeDir(home);
+  const bases = own ? [] : [home];
   for (let dir = cwd; dir; dir = path.dirname(dir) === dir ? null : path.dirname(dir)) {
     bases.push(dir);
     if (prefix && !/\.\./.test(prefix)) bases.push(path.join(dir, prefix));
   }
-  const lookIn = async (base, called = full) => {
-    for (const agent of ['.claude', '.agents']) {
-      for (const dir of await skillDirs(path.join(base, agent, 'skills'), 3)) if (await wanted(dir)) await add('skill', dir);
+  const lookIn = async (base, called = full, claude = path.join(base, '.claude')) => {
+    for (const agent of [claude, path.join(base, '.agents')]) {
+      for (const dir of await skillDirs(path.join(agent, 'skills'), 3)) if (await wanted(dir)) await add('skill', dir);
     }
-    const command = path.join(base, '.claude/commands', ...called.split(':')) + '.md';
+    const command = path.join(claude, 'commands', ...called.split(':')) + '.md';
     if (await isFile(command)) await add('command', command);
   };
+  if (own) await lookIn(home, full, own);
   for (const base of new Set(bases)) await lookIn(base);
 
   // Plugins. `marketplaces` is a catalogue, so it only counts when no installed copy exists.
   if (prefix) {
-    const root = path.join(home, '.claude/plugins');
+    const root = path.join(claudeDir(home), 'plugins');
     const inPlugin = (p) => path.relative(root, p).split(path.sep).includes(prefix);
     const collect = async (dirs) => {
       for (const top of dirs) {
@@ -92,7 +95,7 @@ async function otherFolders({ cwd, home }) {
   for (let dir = cwd, last; dir !== last; last = dir, dir = path.dirname(dir)) {
     for (const file of ['settings.json', 'settings.local.json']) out.push(...(await addedFolders(path.join(dir, '.claude', file), dir, home)));
   }
-  out.push(...(await addedFolders(path.join(home, '.claude/settings.json'), cwd, home)), ...(await listedFolders(home)));
+  out.push(...(await addedFolders(path.join(claudeDir(home), 'settings.json'), cwd, home)), ...(await listedFolders(home)));
 
   // Skills in a subfolder load once Claude works on files there. Not below the home folder, which is no project.
   const nested = within(await realPath(project), await realPath(home)) ? { folders: [], all: true } : await nestedFolders(project);
@@ -203,7 +206,7 @@ async function declaredName(file) {
 /** The GitHub owner of the marketplace an installed plugin came from, or null. */
 export async function marketplaceOwner(dir, home) {
   // Only the user's own plugins folder counts. A project can contain a folder that looks like it.
-  const root = await realPath(path.join(home, '.claude/plugins'));
+  const root = await realPath(path.join(claudeDir(home), 'plugins'));
   const [kind, name, ...rest] = path.relative(root, await realPath(dir)).split(path.sep);
   if (!/^(?:cache|marketplaces)$/.test(kind) || !name || rest.length === 0) return null;
   try {

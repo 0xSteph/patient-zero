@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { keyFor } from './approvals.js';
+import { claudeJson, otherClaudeDir } from './claude-dir.js';
 import { collect } from './components.js';
 import { parseJsonc } from './jsonc.js';
 import { launchedPackages, packagesOf } from './launchers.js';
@@ -34,9 +35,10 @@ export async function serversOnDisk({ home, cwd, plugins }) {
   const add = (doc, file, source, place, start) => {
     for (const s of extractMcpServers(doc)) out.push({ ...s, name: String(s.name), file, source, place, bases: [start, cwd] });
   };
-  const personal = path.join(home, '.claude.json');
+  const personal = claudeJson(home);
   const { mcpServers, projects } = (await read(personal)) ?? {};
-  add({ mcpServers }, personal, 'user', '', home);
+  // Two accounts can each have a server with this name.
+  add({ mcpServers }, personal, 'user', otherClaudeDir(home) ?? '', home);
   // Claude may have moved into a subfolder since the session started.
   const here = await realPath(cwd);
   for (const [dir, project] of Object.entries(projects ?? {})) {
