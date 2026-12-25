@@ -223,7 +223,7 @@ export function scriptsOf(plain) {
 }
 
 /** Modules of a Python file, as paths from its folder. */
-function pythonImports(text) {
+export function pythonImports(text) {
   const out = new Set();
   for (const [, from, what, plain] of text.matchAll(PYTHON_IMPORT)) {
     if (plain) for (const name of plain.split(',')) out.add(name.trim().split(/\s/)[0].replaceAll('.', '/'));

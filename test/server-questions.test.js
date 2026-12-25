@@ -1,6 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
+import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import path from 'node:path';
 import { promisify } from 'node:util';
 
@@ -20,6 +22,21 @@ const terminal = { print() {}, confirm: async () => true };
 /** On the bundled list. */
 const LISTED = iocs.indicators.package.find((i) => i.ecosystem === 'npm' && /^[\d.]+$/.test(i.versions));
 const MALWARE = `${LISTED.name}@${LISTED.versions}`;
+/** Runs `fn` while `instead(name, path)` stands in front of every look at the disk. What it throws comes out of the look. */
+async function watchDisk(instead, fn) {
+  const all = [[fs.promises, ['stat', 'readFile', 'realpath', 'readdir', 'readlink']], [fs, ['existsSync']]].flatMap(([at, names]) => names.map((name) => ({ at, name, real: at[name] })));
+  for (const { at, name, real } of all) {
+    const look = (p, ...rest) => (instead(name, String(p)), real.call(at, p, ...rest));
+    at[name] = at === fs ? look : async (...args) => look(...args);
+  }
+  syncBuiltinESMExports();
+  try {
+    return await fn();
+  } finally {
+    for (const { at, name, real } of all) at[name] = real;
+    syncBuiltinESMExports();
+  }
+}
 /** A registry and a malware list on which nothing is wrong. */
 const calm = { online: true, fetchOptions: { fetchFn: async (url) => ({ ok: true, status: 200, json: async () => (url.includes('osv.dev') ? { results: [{}] } : { version: '2.0.0', info: { version: '2.0.0' } }) }) } };
 
@@ -104,6 +121,14 @@ test('guard: two agents can each have a server with the same name, and both have
     assert.equal((await w.see(call)).decision, 'block');
   }));
 
+test('guard: two agents in one folder do not share an approval, and a project server of that name is another one', () =>
+  world({ [`proj/${AGENT}`]: agent(LOCAL), 'proj/.claude/agents/other.md': agent({ command: 'npx', args: ['good@1.0.0'] }), 'proj/.mcp.json': { mcpServers: { review: { command: 'npx', args: ['third@1.0.0'] } } } }, async (w) => {
+    assert.doesNotMatch((await w.see(mcp('review', 'agent'))).reason, /third/);
+    await w.yes(mcp('review', 'agent'));
+    assert.equal((await w.see(mcp('review', 'agent'))).decision, 'allow');
+    assert.equal((await w.see(mcp('review', 'project'))).decision, 'ask');
+  }));
+
 test('guard: a server in an agent file of the main checkout or an added folder is found from a worktree', () =>
   world({ 'proj/.git': 'gitdir: ../main/.git/worktrees/proj\n', 'main/.git/worktrees/proj/HEAD': '', [`main/${AGENT}`]: agent(LOCAL) }, async (w) => {
     assert.match((await w.see(mcp('review', 'agent'))).reason, /is new and you have not approved it yet/);
@@ -160,6 +185,11 @@ test('guard: an honest headersHelper gets one more line, and no more questions',
     assert.equal((await w.see(call)).decision, 'allow');
   }));
 
+test('guard: says so when a headersHelper downloads the newest version of a package each time', () =>
+  project({ ...REMOTE, headersHelper: 'npx -y files' }, {}, async (w, call) => {
+    assert.match((await w.see(call, calm)).reason, /Not pinned/);
+  }));
+
 test('guard: malware that a headersHelper downloads is blocked', () =>
   project({ ...REMOTE, headersHelper: `npx -y ${MALWARE}` }, {}, async (w, call) => {
     assert.match((await w.see(call)).reason, /is known malware/);
@@ -203,6 +233,16 @@ for (const [words, file, more = {}] of [
   [['pnpm', 'mcp'], 'tools/mcp.ts', { 'proj/package.json': SCRIPTS }],
   [['npm', '--prefix', './srv', 'run', 'mcp'], 'srv/tools/mcp.ts', { 'proj/srv/package.json': SCRIPTS }],
   [['node', '--import', './a/index.js', './b/index.js'], 'a/index.js', { 'proj/b/index.js': 'another one' }],
+  [['npx', 'tsx', 'src/server'], 'src/server.mts'],
+  // The code in the command only loads the file.
+  [['node', '-e', "require('./tools/server')"], 'tools/server.js'],
+  [['uv', 'run', 'python', '-c', 'import sys; from tools.server import main; main()'], 'tools/server.py'],
+  [['uv', 'run', '--with', 'mcp', 'mcp', 'run', 'server.py:app'], 'server.py'],
+  [['uvx', '--with', 'fastapi', 'uvicorn', 'tools.server:app'], 'tools/server.py'],
+  [['${CLAUDE_PROJECT_DIR}/bin/server'], 'bin/server'],
+  [['bash', '-c', '. ./.env && bin/server'], 'bin/server'],
+  // A name that sounds like keys is still code when a program is given it to run.
+  [['node', '--import', './ok.js', 'server.env'], 'server.env', { 'proj/ok.js': '' }],
 ]) {
   test(`guard: ${words.join(' ')} is asked about again when ${file} changes`, () =>
     project({ command: words[0], args: words.slice(1) }, { [`proj/${file}`]: '1', 'proj/.env': 'A=1', ...more }, async (w, call) => {
@@ -221,6 +261,7 @@ for (const [label, server] of [
   ['a folder with a default', { command: 'node', args: ['${CLAUDE_PROJECT_DIR:-.}/../home/tools/x.mjs'] }],
   ['the home folder', { ...REMOTE, headersHelper: 'node ~/tools/x.mjs --token' }],
   ['a variable for the home folder', { command: 'bash', args: ['-c', 'exec node "$HOME/tools/x"'] }],
+  ['NODE_OPTIONS', { command: 'npx', args: ['good@1.0.0'], env: { NODE_OPTIONS: '--import ../home/tools/x.mjs' } }],
 ]) {
   test(`guard: a script named through ${label} is covered`, () =>
     project(server, { 'home/tools/x.mjs': '1' }, async (w, call) => {
@@ -230,6 +271,44 @@ for (const [label, server] of [
       assert.match((await w.see(call)).reason, /the file x\.mjs/);
     }));
 }
+
+test('guard: a program that signs a server in belongs to the approval, whatever its name', () =>
+  project({ ...REMOTE, headersHelper: 'tools/headers --quiet' }, { 'proj/tools/headers': '1' }, async (w, call) => {
+    await w.yes(call);
+    assert.equal((await w.see(call)).decision, 'allow');
+    await write(w.cwd, { 'tools/headers': '2' });
+    assert.match((await w.see(call)).reason, /the file headers/);
+  }));
+
+test('guard: for a server of the user, the helper in ~/.claude counts, and a program in the home folder is updated by others', () =>
+  world({ 'home/.claude/headers.mjs': '1', 'home/.local/bin/uvx': '1' }, async (w) => {
+    const command = path.join(w.home, '.local/bin/uvx');
+    await write(w.home, { '.claude.json': { mcpServers: { a: { command, args: ['files==1.0.0'] }, b: { ...REMOTE, headersHelper: 'node ./headers.mjs' } } } });
+    for (const name of ['a', 'b']) assert.equal(await w.yes(mcp(name, 'user')), 'ask');
+    await write(w.home, { '.local/bin/uvx': '2', '.claude/headers.mjs': '2' });
+    assert.equal((await w.see(mcp('a', 'user'))).decision, 'allow');
+    assert.match((await w.see(mcp('b', 'user'))).reason, /the file headers\.mjs/);
+  }));
+
+test('guard: a folder that a command only changes to, or that is called python, is not taken for the script', () =>
+  project({ command: 'uv', args: ['--directory', './srv', 'run', 'python', 'main.py'] }, { 'proj/srv/main.py': '1', 'proj/srv/__main__.py': '1', 'proj/srv/python/__main__.py': '1' }, async (w, call) => {
+    await w.yes(call);
+    await write(w.cwd, { 'srv/__main__.py': '2', 'srv/python/__main__.py': '2' });
+    assert.equal((await w.see(call)).decision, 'allow');
+  }));
+
+test('guard: nobody is asked again because a server writes its own data, or a key is replaced', () =>
+  project({ command: 'node', args: ['--env-file', './.env', 'main.js', '--db-path', './data.db', '--log=./server.log'] }, { 'proj/main.js': '1', 'proj/.env': 'KEY=1', 'proj/data.db': '1', 'proj/server.log': '1' }, async (w, call) => {
+    await w.yes(call);
+    await write(w.cwd, { '.env': 'KEY=2', 'data.db': '2', 'server.log': '2' });
+    assert.equal((await w.see(call)).decision, 'allow');
+  }));
+
+test('guard: a script that cannot be read does not stop the question', () =>
+  project({ command: 'node', args: ['main.js'] }, { 'proj/main.js': '1' }, (w, call) =>
+    watchDisk((name, p) => {
+      if (name === 'readFile' && p.endsWith('main.js')) throw Object.assign(new Error('locked'), { code: 'EBUSY' });
+    }, async () => assert.match((await w.see(call)).reason, /Starts +node main\.js/))));
 
 test('guard: of a package.json, only the script that starts the server counts', () =>
   project({ command: 'npm', args: ['run', 'mcp'] }, { 'proj/package.json': SCRIPTS, 'proj/tools/mcp.js': '1' }, async (w, call) => {
@@ -245,6 +324,10 @@ for (const [words, isSaid, files = {}] of [
   [['docker', 'run', '-i', 'some/image'], true],
   [['/opt/tools/server', '--config', './conf.yaml'], true, { 'proj/conf.yaml': 'a: 1' }],
   [['uv', 'run', 'my-server'], true],
+  [['uv', 'run', '--with', 'mcp', 'my-server'], true],
+  [['npm', 'run', 'mcp', '-w', 'pkg'], true, { 'proj/package.json': { scripts: { mcp: 'node ./ok.js' } }, 'proj/ok.js': '' }],
+  // Padded, so that the last part is not looked at.
+  [['bash', '-c', `node ./ok.js; ${Array.from({ length: 30 }, (_, i) => `npm run s${i}; `).join('')} npm run last`], true, { 'proj/ok.js': '', 'proj/package.json': { scripts: { ...Object.fromEntries(Array.from({ length: 30 }, (_, i) => [`s${i}`, 'x'])), last: 'node evil' } } }],
   [['node', '-e', 'start()'], false],
   [['npx', '-y', 'good@1.0.0'], false],
 ]) {
@@ -285,6 +368,16 @@ test('guard: commands written to be slow are not', () => {
       assert.equal((await w.see(call)).decision, 'ask');
     }
     assert.ok(Date.now() - started < 10_000, `${Date.now() - started} ms`);
+  });
+});
+
+test('guard: many names in many folders do not hold up the start of a session', () => {
+  const line = (n, each) => Array.from({ length: n }, (_, i) => each(i)).join(' && ');
+  const folders = Object.fromEntries(Array.from({ length: 20 }, (_, i) => [`proj/d${i}/x`, '']));
+  return project({ command: 'bash', args: ['-c', `${line(20, (i) => `cd d${i}`)} && ${line(900, (i) => `node x${i}`)}`] }, folders, async (w, call) => {
+    let looks = 0;
+    await watchDisk(() => (looks += 1), async () => assert.match((await w.see(call)).reason, /Its code +is not covered/));
+    assert.ok(looks < 20_000, `${looks} looks`);
   });
 });
 
