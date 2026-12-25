@@ -1,7 +1,11 @@
 import { readdir, readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 import { loadApprovals, rememberQuestion, stateDir } from '../approvals.js';
 import { DOWNLOAD_AND_RUN } from '../capabilities.js';
+import { claudeDir } from '../claude-dir.js';
+import { changesIn } from '../command-changes.js';
 import { plainPath, reaches } from '../command-paths.js';
 import { collect } from '../components.js';
 import { ALLOW, ask, ASKED_AGAIN, atStart, block, checkInstalled, checkServer, combine, each, FOR_AGENT, inTrustedFolder, isTrusted, network, pluginStatus, reviewSource as reviewFor, shellCommand, unseen, withOpinion } from '../guard.js';
@@ -11,8 +15,8 @@ import { lookAgain } from '../later-lookup.js';
 import { commandsOf, ofPlugin, pluginServers, serverStatus } from '../mcp-servers.js';
 import { within } from '../mods.js';
 import { entriesIn } from '../plugin-source.js';
-import { appliesPatch, diffedFiles, patchedFiles } from '../program-effects.js';
-import { changesNothing, fileName, nestedCommands, onlyLooks, SHELL, startedBy, withoutWrapper } from '../shell-commands.js';
+import { appliesPatch, changesOf, diffedFiles, patchedFiles } from '../program-effects.js';
+import { asPath, changesNothing, fileName, nestedCommands, NOWHERE, onlyLooks, SHELL, startedBy, withoutKeywords, withoutWrapper } from '../shell-commands.js';
 import { fromPowerShell, parse } from '../shell-syntax.js';
 import { elsewhere, findSkill, realPath as real, skillDirs } from '../skill-finder.js';
 import { githubRepo } from '../source-age.js';
@@ -44,6 +48,8 @@ const NOT_THERE = 'patient-zero: only Codex itself puts skills in its folder ski
  * so being in there says nothing.
  */
 const SHIPPED = new Set(['create-statusline', 'imagegen', 'match-settings-to-the-task', 'openai-docs', 'review-agent', 'skill-creator', 'skill-installer']);
+/** The folder this program is in, which counts when it was installed. Somebody who works on it runs it from a folder of their own. */
+const PROGRAM = path.resolve(fileURLToPath(new URL('../..', import.meta.url)));
 
 const CODEX = {
   name: 'Codex',
@@ -62,12 +68,12 @@ const CODEX = {
 };
 
 /**
- * @typedef {{ home: string, cwd?: string, codexHome?: string, session?: string, fetchOptions?: Object, online?: boolean, deadline?: number, aiOptions?: Object }} Options
- *   `codexHome` is CODEX_HOME, when the user has moved it. The others are those of the guard for Claude Code
+ * @typedef {{ home: string, cwd?: string, codexHome?: string, session?: string, fetchOptions?: Object, online?: boolean, deadline?: number, aiOptions?: Object, program?: string }} Options
+ *   `codexHome` is CODEX_HOME, when the user has moved it. `program` is the folder of this program, for tests. The others are those of the guard for Claude Code
  */
 
 /** @param {Options & { iocs?: Object }} options */
-const context = ({ iocs = null, home, codexHome, cwd = process.cwd(), session = '', fetchOptions = {}, online = false, deadline = Infinity, aiOptions = {} }) => ({ iocs, home, codexHome: codexHome ?? path.join(home, '.codex'), cwd, session, fetchOptions, online, deadline, aiOptions, agent: CODEX, running: new Map() });
+const context = ({ iocs = null, home, codexHome, cwd = process.cwd(), session = '', fetchOptions = {}, online = false, deadline = Infinity, aiOptions = {}, program = PROGRAM }) => ({ iocs, home, codexHome: codexHome ?? path.join(home, '.codex'), cwd, session, fetchOptions, online, deadline, aiOptions, program, agent: CODEX, running: new Map() });
 
 /**
  * @param {Object} event hook input from Codex
@@ -128,21 +134,40 @@ export const isSkillReader = (tool) => /^skills[._]*read$/.test(tool);
 
 async function shell(raw, ctx, platform) {
   if (typeof raw !== 'string') return block('patient-zero could not read this command, so it was stopped. Codex may have changed how it describes commands. Tell the user to update patient-zero.');
-  const text = withHome(raw, ctx);
   // Every shell is reported as Bash. On Windows it is PowerShell, where a backslash is part of a path.
   const inPowerShell = platform === 'win32';
-  const own = await ownSettings(parse(inPowerShell ? fromPowerShell(text) : text), ctx);
+  const text = withHome(raw, ctx, inPowerShell);
+  const command = parse(inPowerShell ? fromPowerShell(text) : text);
+  const own = await ownSettings(command, ctx);
   if (own.decision === 'block') return own;
-  return combine([own, await shellCommand({ tool_name: inPowerShell ? 'PowerShell' : 'Bash', tool_input: { command: text } }, ctx)]);
+  const result = combine([own, await shellCommand({ tool_name: inPowerShell ? 'PowerShell' : 'Bash', tool_input: { command: text } }, ctx)]);
+  // What is stopped already needs no coarser look.
+  return result.decision === 'allow' ? namesOthers(command, ctx) : result;
 }
 
+const VALUE = String.raw`(?:"[^\s"'\`()]*"|'[^\s"'\`()]*'|[^\s"'\`();&|<>]+)`;
+/** Between two commands that both run. */
+const NEXT = String.raw`[ \t]*(?:;|&&|\n)\s*`;
+/** `export CODEX_HOME=x` with nothing but such lines before it, and `$CODEX_HOME` where it only stands for that folder. */
+const SETS_HOME = [new RegExp(String.raw`^\s*(?:(?:set -\w+(?: pipefail)?|(?:export[ \t]+)?\w+=${VALUE})${NEXT})*?(?:export[ \t]+)?CODEX_HOME=(${VALUE}|"?\$\(mktemp -d\)"?)${NEXT}`), /\$(?:CODEX_HOME\b|\{CODEX_HOME\})/g];
+const SETS_HOME_WINDOWS = [new RegExp(String.raw`^\s*(?:\$[\w:]+[ \t]*=[ \t]*${VALUE}${NEXT})*?\$env:CODEX_HOME[ \t]*=[ \t]*(${VALUE})${NEXT}`, 'i'), /\$(?:env:CODEX_HOME\b|\{env:CODEX_HOME\})(?![ \t]*[-+*/]?=)/gi];
+
 /** Write CODEX_HOME in a form that is understood wherever a path is. */
-function withHome(command, { home, codexHome }) {
+function withHome(command, { home, codexHome }, inPowerShell) {
   const codex = path.resolve(codexHome) === path.join(path.resolve(home), '.codex') ? '$HOME/.codex' : codexHome.replace(/\\/g, '/');
+  const [sets, uses] = inPowerShell ? SETS_HOME_WINDOWS : SETS_HOME;
+  const [start, value] = sets.exec(command) ?? [];
+  // Whatever else is done with that name could give it its old value back.
+  if (value && command.match(/CODEX_HOME/gi).length === 1 + (command.match(uses) ?? []).length) {
+    const folder = value.replace(/^["']|["']$/g, '').replace(/^\$\(.*/, '/tmp/new').replace(/^~/, '$HOME').replace(uses, () => codex);
+    return start.replace(uses, () => codex) + command.slice(start.length).replace(uses, () => folder);
+  }
   return command.replace(/\$\{CODEX_HOME:?-(?:\$\{\w+\}|[^}$]|\$(?!\{))*\}|\$(?:\{(?:env:)?CODEX_HOME\}|(?:env:)?CODEX_HOME\b)|%CODEX_HOME%/gi, () => codex);
 }
 
 const MAX_PROFILES = 50;
+/** Settings of Claude Code, in any folder. */
+const CLAUDE_SETTINGS = ['.claude/settings.json', '.claude/settings.local.json', '.claude.json', ...['claude-code', 'claudecode'].flatMap((dir) => [`${dir}/managed-settings.json`, `${dir}/managed-mcp.json`])];
 const HOOKS_OFF = /(?:\b|\\n)(?:codex_)?hooks["']?\s*=\s*["']?false\b/;
 
 /** The ways the codex command line has to run without hooks. */
@@ -154,10 +179,6 @@ function switchesHooksOff({ words }) {
   if (features !== -1 && args[features + 1] === 'disable' && args.slice(features + 2).some((a) => /^(?:codex_)?hooks$/.test(a))) return true;
   return args.some((a, i) => (/^--disable$/.test(args[i - 1]) && /^(?:codex_)?hooks$/.test(a)) || /^--disable=(?:codex_)?hooks$/.test(a) || ((/^(?:-c|--config)$/.test(args[i - 1]) || /^(?:-c.|--config=)/.test(a)) && HOOKS_OFF.test(a)));
 }
-const REMOVES = /^(?:rm|rmdir|rd|del|erase|mv|move|ren|ri|mi|remove-item|move-item|rename-item)$/i;
-const FILLS = /^(?:cp|copy|rsync|install|copy-item|cpi)$/i;
-/** Those of its options that say nothing about where the copy goes. */
-const FILLS_PLAIN = /^-(?:[abdfinpruvhxz]+|-(?:archive|delete|force|recursive|verbose)|recurse|force)$/i;
 const RUNS_CODE = /^(?:node|nodejs|deno|bun|python[\d.]*|py|ruby|perl|php|osascript|[gm]?awk)$/i;
 /** Can put something in a folder. */
 const WRITES = /^(?:cp|copy|copy-item|cpi|mv|move|move-item|mi|rsync|install|ln|mkdir|md|touch|tee|dd|truncate|tar|unzip|7z|git|gh|curl|wget|patch|sed|new-item|ni|set-content|sc|add-content|ac|out-file|expand-archive|invoke-webrequest|iwr)$/i;
@@ -165,30 +186,33 @@ const WRITES = /^(?:cp|copy|copy-item|cpi|mv|move|move-item|mi|rsync|install|ln|
 const DESTINATION = /^(?:-[Codo]|--(?:dest|dir|out|path|prefix|target)[\w-]*)(?:=(.*))?$/s;
 const MOVES_TO = /^(?:cd|chdir|pushd|sl|set-location|push-location)$/i;
 /** Without any of this, a command cannot name one of the files. */
-const MAY_NAME_SETTINGS = /codex|hooks|\.toml|~\d|[*?[{$]/i;
+const MAY_NAME_SETTINGS = /\.codex|CODEX_HOME|hooks|\.toml|patient-zero|~\d|[*?[{$]/i;
 
-/** `cp -r x/. y` and `rsync x/ y` copy whatever is in x, and only the disk knows what that is. */
-function copiesContents(command) {
-  const [program, ...rest] = withoutWrapper(command).words.map((w) => w.text);
-  const name = fileName(program ?? '');
-  return FILLS.test(name) && rest.some((w) => /[\\/]\.$/.test(w) || (/^rsync$/i.test(name) && /\/$|^--delete/.test(w)));
+/** A command with these places in it and nothing else, for `reaches`. What starts the program can say where: `env -C x rm y`. */
+function withPlaces(command, places) {
+  const words = [...command.words, ...command.output];
+  const start = command.words.slice(0, command.words.indexOf(startedBy(command)[0]) + 1).filter((w) => !/^\w+=/.test(w.text));
+  return { ...command, words: places.length === 0 ? [] : [...start, ...places.map((p) => words.find((w) => asPath(w) === p) ?? { text: p, path: p, inner: [] })], input: [], output: [] };
 }
 
-/** A copy leaves the files it is made from alone, so a backup of the settings is fine. So does `jq . file > other`. */
+/** `x=1`, `for` and `cd` say what the words of a later command mean. */
+const setsUp = (command) => MOVES_TO.test(command.words[0]?.text) || /^(?:for)?$/.test(withoutKeywords(command).words[0]?.text ?? '');
+
+/** A copy leaves the files it is made from alone, so a backup of the settings is fine. So does `jq . file > other`. A link does not: it is one more name for them. */
 function withoutSources(command) {
-  if (MOVES_TO.test(command.words[0]?.text)) return command;
-  const [program, ...rest] = withoutWrapper(command).words;
-  if (program && changesNothing({ ...command, output: [] })) return { ...command, words: [program] };
-  if (!FILLS.test(fileName(program?.text ?? ''))) return command;
-  const files = rest.filter((w) => !w.text.startsWith('-'));
-  return files.length > 1 && rest.every((w) => files.includes(w) || FILLS_PLAIN.test(w.text)) ? { ...command, words: [program, files.at(-1)] } : command;
+  const changes = changesOf(command);
+  if (setsUp(command) || changes.length === 0 || changes.some(({ how, from }) => !/^(?:write|remove|copy)$/.test(how) || from === null)) return command;
+  return withPlaces(command, changes.flatMap(({ to, from, move, link }) => (move || link ? [from, to] : [to])));
 }
+
+/** Only what it deletes or moves away. */
+const onlyRemoved = (command) => (setsUp(command) ? command : withPlaces(command, changesOf(command).flatMap(({ how, to, from, move }) => (how === 'remove' ? [to] : move && from ? [from] : []))));
 
 /** What a command could put something in, without the script that it runs and the files that it reads. */
 function onlyPlaces(command) {
   const [program, ...rest] = withoutWrapper(command).words;
   const name = fileName(program?.text ?? '');
-  if (!program || WRITES.test(name) || MOVES_TO.test(name)) return command;
+  if (WRITES.test(name) || setsUp(command)) return command;
   // The code itself, as in `python -c "..."`, says what it opens.
   if ((RUNS_CODE.test(name) || SHELL.test(name)) && rest.some((w) => /^-\w*[ceEp]$|^-$/.test(w.text))) return command;
   const places = rest.flatMap((w, i) => {
@@ -199,47 +223,102 @@ function onlyPlaces(command) {
   return { ...command, words: [{ text: ':', path: ':', inner: [] }, ...places], input: [] };
 }
 
+/** `find -exec`, `xargs` and `$(which apply_patch)` start one that is not the first word. */
+const PATCHES_TOO = /(?:^|[\\/]|^\$\(which )(?:apply_?patch|g?patch)\)?$/i;
+
 /** Codex runs `apply_patch` out of a shell command itself, so what such a patch names is written to as well. */
 function patchedIn(command) {
   const all = nestedCommands(command).flatMap((s) => s.commands);
-  if (!all.some((c) => appliesPatch(startedBy(c)))) return [];
+  if (!all.some((c) => appliesPatch(startedBy(c)) || c.words.slice(1).some((w) => PATCHES_TOO.test(w.text)))) return [];
   const texts = all.flatMap((c) => [...c.words, ...c.input].map((w) => w.text)).filter((t) => /\*{3}|^(?:---|\+{3}|rename) /m.test(t));
   const files = new Set(texts.flatMap((t) => [t, t.replace(/\\n|`n/g, '\n')]).flatMap((t) => [...patchedFiles(t), ...diffedFiles(t)]));
   return files.size === 0 ? [] : [{ words: [], input: [], output: [...files].map((text) => ({ text, path: text, inner: [] })), op: '' }];
 }
 
+/** Does this one command leave every file alone? Programs such as `find` and `git log` also have an option that writes one. */
+const isQuiet = (command) => changesNothing(command) && changesOf(command).length === 0;
+
+/** The same, also by what program-effects.js knows about programs that are not on the short list of changesNothing. */
+const isReading = (command) => isQuiet(command) || (writesNowhere(command) && !WRITES.test(fileName(withoutWrapper(command).words[0]?.text ?? '')) && changesOf(command).length === 0);
+const writesNowhere = ({ output }) => output.every((w) => NOWHERE.test(w.text));
+
+/** `bash -c '...'` with nothing behind it. nestedCommands has what is in the quotes. */
+const handsOn = ({ words }) => SHELL.test(words[0]?.text ?? '') && /^(?:-\w*c|-comm?a?n?d?|\/{1,2}c)$/i.test(words.at(-2)?.text ?? '');
+
+/** Does every command in the line only read? */
+function onlyReads(command) {
+  const all = nestedCommands(command).flatMap((p) => p.commands);
+  const handing = all.filter((c) => handsOn(withoutWrapper(c)));
+  // Deeper than nestedCommands goes, nobody has read what is in the quotes.
+  if (handing.length >= nestedCommands(command).length) return false;
+  return all.every((c) => isReading(c) || (handing.includes(c) && writesNowhere(c)));
+}
+
+/** Is one of these names in a command, in the words as the shell reads them, so without quotes in the middle? */
+const mayName = (command, names, isHome = () => false) => nestedCommands(command).some((p) => p.commands.some((c) => [...c.words, ...c.input, ...c.output].some((w) => names.test(w.text) || isHome(w.text))));
+
+/** The part of a line that does more than read, for `reaches`. */
+function changingPart(command, reads = isQuiet) {
+  const all = nestedCommands(command).flatMap((p) => p.commands);
+  const changing = all.filter((c) => !reads(c));
+  // xargs gets its files from another command.
+  if (changing.some((c) => c.words.some((w) => fileName(w.text) === 'xargs'))) return command;
+  const moves = (c) => MOVES_TO.test(c.words[0]?.text);
+  // `cd /d x` is how cmd also changes the drive.
+  const commands = all.filter((c) => changing.includes(c) || moves(c)).map((c) => (moves(c) ? { ...c, words: c.words.filter((w) => !/^\/d$/i.test(w.text)) } : withoutSources(c)));
+  return { text: command.text, commands: [...commands, ...patchedIn(command)], odd: false };
+}
+
 /** Commands that change the files where the guard and Codex are set up. shellCommand looks at those of Claude Code. */
 async function ownSettings(command, ctx) {
-  const all = nestedCommands(command).flatMap((p) => p.commands);
-  if (all.some(switchesHooksOff)) return block(HANDS_OFF);
+  if (nestedCommands(command).some((p) => p.commands.some(switchesHooksOff))) return block(HANDS_OFF);
   if (onlyLooks(command)) return ALLOW;
   const folder = path.resolve(ctx.codexHome);
-  if (!MAY_NAME_SETTINGS.test(command.text) && !within(folder, path.resolve(ctx.cwd)) && !command.text.includes(ctx.codexHome)) return ALLOW;
+  const program = /[\\/]node_modules[\\/]/.test(ctx.program) ? await withReal([ctx.program]) : [];
+  // In one of these folders nothing has to name it, a moved one can have any name, and what is copied to the home folder can bring it.
+  const [home, cwd] = [ctx.home, ctx.cwd].map((dir) => path.resolve(dir));
+  const isHome = (text) => /^~[\\/.]*$/.test(text) || path.resolve(cwd, text) === home;
+  if (folder === path.join(home, '.codex') && cwd !== home && !mayName(command, MAY_NAME_SETTINGS, isHome) && ![folder, ...program].some((dir) => within(dir, cwd))) return ALLOW;
+  if (onlyReads(command)) return ALLOW;
 
-  const changing = all.filter((c) => !changesNothing(c));
-  if (changing.length === 0) return ALLOW;
-  const programs = changing.map((c) => fileName(withoutWrapper(c).words[0]?.text ?? ''));
-  // Where a path leads can depend on a `cd`, which changes nothing by itself. xargs gets its files from another command.
-  const byXargs = changing.some((c) => c.words.some((w) => fileName(w.text) === 'xargs'));
-  const commands = [...all.filter((c) => changing.includes(c) || MOVES_TO.test(c.words[0]?.text)).map(withoutSources), ...patchedIn(command)];
-  const rest = byXargs ? command : { text: command.text, commands, odd: false };
+  const rest = changingPart(command);
   const guard = await guardFiles(ctx);
-  if (await reaches(rest, ctx, guard)) return block(HANDS_OFF);
-  // In a piece of code, a path can be put together from parts.
-  if (changing.some((c, i) => RUNS_CODE.test(programs[i]) && [/\.codex\b|CODEX_HOME/i, /hooks\.json/i].every((re) => [...c.words, ...c.input].some((w) => re.test(w.text))))) return block(HANDS_OFF);
+  const homes = await withReal([path.join(folder, 'x')]).then((all) => all.map((f) => path.dirname(f)));
+  // Only below the user's own folder. A project is full of files that are found, copied and unpacked, so there the name has to be in the command.
+  const changed = async (files, folders) => changesIn(command, { ...ctx, own: { folder, files: files.filter((f) => homes.some((dir) => within(dir, f))), folders } });
+  const only = (part) => (rest === command ? rest : { ...rest, commands: rest.commands.map(part) });
+  const own = await changed(guard, program);
+  if (own.guard || own.settings.length > 0 || (await reaches(rest, ctx, guard)) || (await reaches(only(onlyPlaces), ctx, program))) return block(HANDS_OFF);
   // The whole folder, or whatever is in it.
-  const wide = programs.some((p) => REMOVES.test(p)) || (/hooks|\*/i.test(command.text) && programs.some((p) => FILLS.test(p) || /^(?:find|xargs)$/i.test(p))) || changing.some(copiesContents);
-  if (wide && (await reaches(rest, ctx, guard.map((f) => path.dirname(f)).flatMap((dir) => [dir, path.join(dir, '*')]), { itself: true }))) return block(HANDS_OFF);
-
-  const system = await real(path.join(folder, 'skills')).then((dir) => [path.join(folder, 'skills/.system'), path.join(dir, '.system')]);
-  if (await reaches(byXargs ? command : { ...rest, commands: commands.map(onlyPlaces) }, ctx, system)) return block(NOT_THERE);
+  if (await reaches(only(onlyRemoved), ctx, guard.map((f) => path.dirname(f)).flatMap((dir) => [dir, path.join(dir, '*')]), { itself: true })) return block(HANDS_OFF);
 
   // A profile can be a new file.
   const profiles = new Set(command.text.match(/[\w.-]{1,80}\.config\.toml/gi));
   if (profiles.size > MAX_PROFILES) throw new Error('it names too many places');
-  if (!(await reaches(rest, ctx, [...(await settingsFiles(ctx)), ...[...profiles].map((name) => path.join(folder, name))]))) return ALLOW;
+  const settings = [...(await settingsFiles(ctx)), ...[...profiles].map((name) => path.join(folder, name))];
+  const system = await real(path.join(folder, 'skills')).then((dir) => [path.join(folder, 'skills/.system'), path.join(dir, '.system')]);
+  const theirs = await changed(settings, system);
+  if (theirs.guard || (await reaches(only(onlyPlaces), ctx, system))) return block(NOT_THERE);
+  if (theirs.settings.length === 0 && !(await reaches(rest, ctx, settings))) return ALLOW;
   if (HOOKS_OFF.test(command.text)) return block(HANDS_OFF);
   return ask("patient-zero: this changes Codex's own settings, which can switch this guard off or let things run without asking.");
+}
+
+/**
+ * The files of the approvals and of Claude Code, once more. command-changes.js knows what a command does to them. This is
+ * for a command that it could not follow: whatever does more than read may not name them.
+ */
+async function namesOthers(command, ctx) {
+  if (onlyLooks(command) || !mayName(command, /claude|settings|patient|approvals|~\d/i) || onlyReads(command)) return ALLOW;
+  // Through a pipe, brackets or a variable, what one command reads can say what the next one changes.
+  const handsOver = (c) => /^(?:\|&?|\()$/.test(c.op) || c.words[0]?.text === 'export' || (!isReading(c) && c.words.some((w) => /[$`]|\{\}/.test(w.text)));
+  const rest = changingPart(command, nestedCommands(command).some((p) => p.commands.some(handsOver)) ? isQuiet : isReading);
+  // `$HOME + '\.patient-zero\x'` names a folder at the top of the drive, for whoever reads one word at a time.
+  const approvals = [...(await withReal([stateDir(ctx.home)])), path.resolve('/.patient-zero'), '.patient-zero/approvals.json'];
+  if (mayName(command, /patient|approvals|~\d/i) && (await reaches(rest, ctx, approvals))) return block(HANDS_OFF);
+  const settings = [...CLAUDE_SETTINGS, ...['settings.json', 'settings.local.json'].map((f) => path.join(claudeDir(ctx.home), f))];
+  if (!mayName(command, /claude|settings|~\d/i) || !(await reaches(rest, ctx, settings))) return ALLOW;
+  return ask("patient-zero: this changes Claude Code's own settings, which can switch its guard off or let things run without asking.");
 }
 
 const isOurs = (file) => readFile(file, 'utf8').then((text) => text.includes('--patient-zero'), () => false);
@@ -263,6 +342,113 @@ const withReal = async (files) => [...new Set([...files, ...(await each(files, a
 /** The names a file goes by: as given, and with links followed on the way to it and at the end. */
 const namesFor = async (file) => [...new Set([...(await withReal([file])), await real(file)])];
 
+/** The parts of a patch, one for each file. Null when one starts with a blank, because such a line can also be text of the part before it. */
+function partsOf(text) {
+  const out = [];
+  let part = null;
+  for (const line of text.split(/\r?\n/)) {
+    const [file] = patchedFiles(line);
+    if (file && !line.startsWith('*')) return null;
+    const how = file && /add|update|delete|move/i.exec(line)[0].toLowerCase();
+    if (how === 'move' && part?.lines.length === 0) part.to = file;
+    else if (file) out.push((part = { file, how, lines: [] }));
+    else if (/^\*{3} End Patch/.test(line)) part = null;
+    else part?.lines.push(line);
+  }
+  return out;
+}
+
+/** More work than any patch for a file with settings. */
+const MAX_COMPARED = 5_000_000;
+
+/** What codex-rs/apply-patch makes of a text, or null when that is not certain. */
+function patched(text, { how, lines }) {
+  const said = lines.filter((l) => l.trim());
+  if (how === 'delete') return said.length === 0 ? '' : null;
+  if (how === 'add') return said.every((l) => l.startsWith('+')) ? said.map((l) => `${l.slice(1)}\n`).join('') : null;
+  const file = text.replace(/\n$/, '').split('\n');
+  if (how !== 'update' || file.length * lines.length > MAX_COMPARED) return null;
+  const chunks = [];
+  for (const line of lines) {
+    if (/^@@(?: |$)/.test(line)) chunks.push({ below: line.slice(3), old: [], now: [] });
+    else if (/^\*{3} End of File/.test(line) && chunks.length > 0) chunks.at(-1).atEnd = true;
+    else if (/^(?:[ +-]|$)/.test(line)) {
+      if (chunks.length === 0) chunks.push({ old: [], now: [] });
+      if (line[0] !== '+') chunks.at(-1).old.push(line.slice(1));
+      if (line[0] !== '-') chunks.at(-1).now.push(line.slice(1));
+    } else return null;
+  }
+  /** It takes the first place that fits to the letter, then the first one that fits without the blanks at the end, and so on. */
+  const find = (part, from) => {
+    for (const as of [(l) => l, (l) => l.trimEnd(), (l) => l.trim()]) {
+      for (let at = from; at + part.length <= file.length; at += 1) if (part.every((l, i) => as(l) === as(file[at + i]))) return at;
+    }
+    return -1;
+  };
+  const changes = [];
+  let from = 0;
+  for (const { below, old, now, atEnd } of chunks) {
+    if (below) from = find([below], from) + 1;
+    if (below && from === 0) return null;
+    if (old.length === 0) {
+      changes.push([file.length, 0, now]);
+      continue;
+    }
+    let at = find(old, atEnd && file.length >= old.length ? file.length - old.length : from);
+    if (at === -1 && old.at(-1) === '') at = find(old.slice(0, -1), from);
+    if (at === -1) return null;
+    changes.push([at, old.length, now]);
+    from = at + old.length;
+  }
+  for (const [at, length, now] of changes.sort((a, b) => a[0] - b[0]).reverse()) file.splice(at, length, ...now);
+  return file.join('\n');
+}
+
+/** What in a file with settings can keep Codex from running the guard: hooks as a whole, and what it remembers about each hook. */
+async function switchesIn(text) {
+  const doc = (await import('smol-toml')).parse(text);
+  const off = [];
+  const look = (table, at) => {
+    for (const [name, value] of Object.entries(table)) {
+      if ((/^(?:codex_)?hooks$/.test(name) && value === false) || (name === 'allow_managed_hooks_only' && value === true)) off.push(`${at}${name}`);
+      else if (value && typeof value === 'object') look(value, `${at}${name}.`);
+    }
+  };
+  look(doc, '');
+  return { off, state: doc.hooks?.state };
+}
+
+/** The same for single lines, when the whole file cannot be compared. A letter can also be written as a number. */
+const NAMES_SWITCH = /(?<![\w-])(?:codex_)?hooks\b|\benabled\b|trusted_hash|(?<!\\)\\[ux]/i;
+
+/** Does a patch change one of these files so that the guard does not run any more? */
+async function switchesOff(text, settings, cwd) {
+  const [before, after] = [new Map(), new Map()];
+  const lines = [];
+  let known = true;
+  const parts = partsOf(text) ?? [{ file: [...settings][0], how: /\*{3}\s*move/i.test(text) ? 'move' : null, lines: text.split('\n') }];
+  for (const part of parts) {
+    const [from, to = from] = [part.file, part.to].filter(Boolean).map((f) => path.resolve(cwd, plainPath(f)));
+    if (!settings.has(from) && !settings.has(to)) continue;
+    lines.push(...part.lines.filter((l) => /^[+-]/.test(l)));
+    for (const f of [from, to]) if (!after.has(f)) after.set(f, before.set(f, elsewhere(f, cwd) ? '' : await readFile(f, 'utf8').catch(() => '')).get(f));
+    const now = patched(after.get(from), part);
+    // Then a whole file comes from somewhere, and nobody knows what is in it.
+    if (now === null && (from !== to || part.how === 'move')) return true;
+    known &&= now !== null;
+    after.set(from, '').set(to, now ?? '');
+  }
+  try {
+    for (const file of known ? [...after.keys()].filter((f) => settings.has(f)) : []) {
+      const [was, is] = [await switchesIn(before.get(file)), await switchesIn(after.get(file))];
+      if (is.off.some((name) => !was.off.includes(name)) || !isDeepStrictEqual(was.state, is.state)) return true;
+    }
+  } catch {
+    known = false;
+  }
+  return !known && lines.some((l) => NAMES_SWITCH.test(l));
+}
+
 /** Only the files a patch names matter here. Skills written this way are checked when they are used. */
 async function patch(text, ctx) {
   const files = patchedFiles(text).filter((f) => !f.includes('\0')).map((f) => path.resolve(ctx.cwd, plainPath(f))).filter((f) => !elsewhere(f, ctx.cwd));
@@ -273,12 +459,15 @@ async function patch(text, ctx) {
   const guard = lower(await guardFiles(ctx));
   const settings = lower(await settingsFiles(ctx));
   const system = lower([path.join(await real(path.join(ctx.codexHome, 'skills')), '.system')])[0];
-  const switchesOff = text.split('\n').some((l) => l.startsWith('+') && HOOKS_OFF.test(l));
-  for (const target of lower((await each(files, namesFor)).flat())) {
-    if (within(approvals, target) || guard.includes(target) || (switchesOff && settings.includes(target))) return block(HANDS_OFF);
-    if (within(system, target)) return block(NOT_THERE);
+  const changed = new Set();
+  for (const file of new Set(files)) {
+    for (const target of lower(await namesFor(file))) {
+      if (within(approvals, target) || guard.includes(target)) return block(HANDS_OFF);
+      if (within(system, target)) return block(NOT_THERE);
+      if (settings.includes(target)) changed.add(file);
+    }
   }
-  return ALLOW;
+  return changed.size > 0 && (await switchesOff(text, changed, ctx.cwd)) ? block(HANDS_OFF) : ALLOW;
 }
 
 /**
