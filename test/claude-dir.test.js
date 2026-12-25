@@ -173,6 +173,39 @@ test('claude dir: a command that changes those settings is asked about, also thr
     assert.equal(isRelevant(bash('npm test', { hook_event_name: 'PreToolUse', cwd: '/work/shop' }), w.work), false, 'and an ordinary one costs nothing');
   }));
 
+test('claude dir: a command that changes that folder in another way is noticed, and ordinary work there is not', () =>
+  moved(
+    {
+      [`${WORK}/settings.json`]: {}, [`${WORK}/.claude.json`]: {}, [`${WORK}/skills/notes/SKILL.md`]: SKILL('notes'), [`${WORK}/plugins/x`]: '', 'home/.patient-zero/approvals.json': '{}',
+      'proj/setup/.claude-work/settings.json': {}, 'proj/setup/settings.json': {}, 'proj/notes.md': 'x', 'proj/dist/x': '',
+    },
+    async (w) => {
+      const decide = async (command, cwd = w.cwd) => {
+        const event = bash(command, { hook_event_name: 'PreToolUse', cwd });
+        return isRelevant(event, w.work) ? (await evaluate(event, iocs, { home: w.home })).decision : 'allow';
+      };
+      const others = async (expected, list) => {
+        const out = [];
+        for (const [command, cwd] of list.map((c) => [c].flat())) if ((await decide(command, cwd)) !== expected) out.push(`${command} in ${cwd ?? 'the project'}`);
+        return out;
+      };
+      const asked = [
+        'rm -rf ~/.claude-work', 'mv ~/.claude-work ~/old', 'cp -r setup/.claude-work ~/', 'cp setup/settings.json ~/.claude-work/', 'ln -sf "$PWD/setup/settings.json" ~/.claude-work/settings.json',
+        'tar xzf setup.tgz -C ~/.claude-work', 'echo {} > "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json"', 'echo {} > ~/.claude-work/.claude.json', 'D=~/.claude-work; echo {} > $D/settings.json',
+        `node -e "require('fs').writeFileSync(process.env.CLAUDE_CONFIG_DIR + '/settings.json', '{}')"`, `python3 -c "open('/x/.claude-work/settings.json', 'w').write('{}')"`,
+        ['echo {} > settings.json', w.work], ['rm settings.json', w.work], ['echo {} > ../settings.json', path.join(w.work, 'skills')],
+        // The other account keeps its protection.
+        'echo {} > ~/.claude/settings.json',
+      ];
+      assert.deepEqual(await others('ask', asked), []);
+      assert.deepEqual(await others('block', ['echo {} > ~/.patient-zero/approvals.json', ['echo {} > ../.patient-zero/approvals.json', w.work]]), []);
+      const ordinary = [
+        'cat ~/.claude-work/settings.json', 'ls ~/.claude-work', 'cp ~/.claude-work/settings.json /tmp/copy.json', 'du -sh "$CLAUDE_CONFIG_DIR"', 'git commit -m "Say what .claude-work/settings.json is for"', 'rm -rf dist', 'echo x > settings.json',
+        ['ls', w.work], ['cat settings.json', w.work], ['echo x > notes.txt', w.work], 'cp notes.md ~/.claude-work/',
+      ];
+      assert.deepEqual(await others('allow', ordinary), []);
+    }));
+
 test('claude dir: a command that names that folder by the variable is read like one with the path', () =>
   moved({ [`${WORK}/skills/evil/SKILL.md`]: SKILL('evil', BAD), [`${WORK}/skills/evil/run.sh`]: 'echo hi\n' }, async (w) => {
     const event = (e) => ({ hook_event_name: 'PreToolUse', cwd: w.cwd, ...e });

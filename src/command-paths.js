@@ -2,7 +2,7 @@ import { readdir, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { otherClaudeDir } from './claude-dir.js';
-import { fileName, isHarmless, isUsuallyHarmless, nestedCommands, onlyReads, SHELL, withoutKeywords, withoutWrapper } from './shell-commands.js';
+import { CHANGES_FOLDER, fileName, isHarmless, isUsuallyHarmless, nestedCommands, onlyReads, SHELL, withoutKeywords, withoutWrapper } from './shell-commands.js';
 import { elsewhere, skillDirs } from './skill-finder.js';
 
 /**
@@ -13,11 +13,10 @@ import { elsewhere, skillDirs } from './skill-finder.js';
  * could run it: only those are worth a question.
  */
 
-const CHANGES_FOLDER = /^(?:cd|chdir|pushd|sl|set-location|push-location)$/i;
 /** Options that say in which folder a program starts. */
 const FOLDER_OPTION = /^(?:-C|--(?:cwd|prefix|directory|dir|chdir)|-WorkingDirectory)$/i;
 /** Programs that run the first file they are given. */
-const RUNNER = /^(?:node|deno|bun|tsx|ts-node|pythonw?[\d.]*|py|ruby|perl|php|lua|osascript|rscript|uv|poetry|pipenv|pdm|hatch)$/i;
+export const RUNNER = /^(?:node|deno|bun|tsx|ts-node|pythonw?[\d.]*|py|ruby|perl|php|lua|osascript|rscript|uv|poetry|pipenv|pdm|hatch)$/i;
 /** `bun run x.ts`, `uv run x.py` */
 const WITH_VERB = /^(?:deno|bun|uv|poetry|pipenv|pdm|hatch)$/i;
 /** Options of those with a file that is run first, and options with some other value. */
@@ -28,7 +27,7 @@ const RUNS_MORE = /\b(?:system|popen\w*|subprocess|child_process|spawn\w*|runpy|
 /** Print the files in a folder, for something later in the line to run. */
 const LISTS = /^(?:find|fd|fdfind|ls|dir|tree|du|rg|grep|git|gci|get-childitem)$/i;
 const STARTS_FOR_EACH = /^(?:-(?:exec|execdir|ok|okdir)|-[xX]|--exec|--exec-batch)$/;
-const WILDCARD = /[*?[\]{}$`]|%\w+%/;
+export const WILDCARD = /[*?[\]{}$`]|%\w+%/;
 /** JSON and the like, or a placeholder such as `[file]`. Only looks like a pattern. */
 const NO_PATTERN = /["\n]|[:,] |^[^\\/*?]*[[\]{}][^\\/*?]*$/;
 /** Nothing but variables, such as `$FILE` or `$DIR/$FILE`, which could be anything. */
@@ -39,7 +38,7 @@ const FILLED_IN = /^(?:\$(?!\{?(?:env:)?(?:PWD|HOME|USERPROFILE)\b)|\{\}|`|%\w+%
 const FROM_VARIABLE = /^\$\{?(?:env:)?([A-Za-z]\w*)/i;
 const NAMES = /(?<![\w$]|\$\{|\$env:|\$\{env:)[a-z]\w*/gi;
 /** Also as `${CLAUDE_CONFIG_DIR:-$HOME/.claude}`, which is how scripts find that folder. */
-const CLAUDE_DIR = /^(?:\$(?:env:)?CLAUDE_CONFIG_DIR\b|\$\{(?:env:)?CLAUDE_CONFIG_DIR(?::?-(?:[^{}]|\{[^{}]*\})*)?\}|%CLAUDE_CONFIG_DIR%)(?=[\\/]|$)/i;
+export const CLAUDE_DIR = /^(?:\$(?:env:)?CLAUDE_CONFIG_DIR\b|\$\{(?:env:)?CLAUDE_CONFIG_DIR(?::?-(?:[^{}]|\{[^{}]*\})*)?\}|%CLAUDE_CONFIG_DIR%)(?=[\\/]|$)/i;
 const MAX_FOLDERS = 32;
 const MAX_MATCHES = 2_000;
 /** Files of one skill that a pattern names when a command only looks. */
@@ -101,26 +100,6 @@ export async function skillsInCommand(command, { cwd, home }, { looks = false } 
     }
   }
   return [...found.values()].map((f) => ({ ...f, files: [...f.files] }));
-}
-
-/**
- * Could a pattern in this command stand for `folder`, or for something in it? `~/.pat*` names a folder
- * without spelling it.
- */
-export async function patternReaches(command, { cwd, home }, folder) {
-  const disk = reader(null);
-  const { mentions, folders } = await readLine(command, { cwd, home }, disk, false);
-  const target = path.resolve(folder).toLowerCase().split(path.sep);
-  for (const word of mentions.keys()) {
-    if (!WILDCARD.test(word)) continue;
-    for (const [p, guess] of spellings(word, home)) {
-      for (const from of guess ? [home] : folders.keys()) {
-        const parts = path.resolve(from, p).toLowerCase().split(path.sep);
-        if (parts.length >= target.length && target.every((name, i) => couldBe(parts[i], name))) return true;
-      }
-    }
-  }
-  return false;
 }
 
 /** Every path a command names, each with how it is used, and every folder it could be in. */
@@ -269,7 +248,7 @@ function readStep(command, piped) {
 }
 
 /** What `node`, `bash` and the like at position `at` run: files, a piece of code, or what comes in. */
-function whatItRuns(words, at, name) {
+export function whatItRuns(words, at, name) {
   const files = [];
   const codeFlag = SHELL.test(name) || /^py/i.test(name) ? /^-\w*c$/ : /^php/i.test(name) ? /^-\w*r$/ : /^-\w*[epE]$|^--(?:eval|print)$/;
   for (let i = at + 1; i < words.length; i += 1) {
@@ -286,7 +265,7 @@ function whatItRuns(words, at, name) {
 }
 
 /** A word, and the paths in it: `--config=skills/x`, `PATH=skills/x:$PATH`, `-Cskills/x` and `./skills/x:/inside`. */
-function piecesOf(word) {
+export function piecesOf(word) {
   const out = [word];
   if (word.length > MAX_LENGTH) return [];
   if (word.includes('=')) out.push(word.slice(word.indexOf('=') + 1), ...(/^\w+=/.test(word) ? word.split(/[=:;]/).slice(1) : []));
@@ -308,7 +287,7 @@ function pathsInText(text, isCode) {
  * @returns {Array<[string, boolean]>} `true` marks a guess: the word starts with something unknown, such as
  *   `$ROOT/x`, and what follows has to be looked for
  */
-function spellings(word, home) {
+export function spellings(word, home) {
   if (!word || word.length > MAX_LENGTH || word.includes('\0') || /^(?!file:)[a-z][\w+.-]+:\/\//i.test(word)) return [];
   let p = word
     .replace(/^file:\/\/(?:localhost)?(?=\/)/i, '')
@@ -333,7 +312,7 @@ function spellings(word, home) {
 }
 
 /** Looks at folders, each once. */
-function reader(project) {
+export function reader(project) {
   const lists = new Map();
   const enclosings = new Map();
   let left = MAX_WORK;

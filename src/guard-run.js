@@ -13,7 +13,16 @@ const RELEVANT_COMMAND = /skill|plugin|dev-mods|\bmcp\b|claw(?:d)?hub|patient-ze
  * Only looked for in the command, since a worktree can lie below .claude. The last part is a pattern such as
  * `.pat*` that can stand for the folder of the approvals.
  */
-const RELEVANT_HERE = /\.(?:claude|agents)(?![\w-])|approvals\.json|(?:^|[\s\\/"'=:])\.p?a?t?i?e?n?t?-?z?e?r?[*?[{]/i;
+const RELEVANT_HERE = /\.(?:claude|agents)(?![\w-])|CLAUDE_CONFIG_DIR|approvals\.json|(?:^|[\s\\/"'=:])\.p?a?t?i?e?n?t?-?z?e?r?[*?[{]/i;
+
+/** Copies, unpacks or deletes something, for example all of the home folder or into this one. `.claude` can be in it. */
+const MOVES = /\b(?:cp|mv|ln|rm|rsync|scp|ditto|install|tar|bsdtar|unzip|7za?|clone|degit|tiged|copy|xcopy|robocopy|move|del|erase|rd|rmdir|ri|(?:copy|move|remove)-item|expand-archive)\b/i;
+const HOME_ITSELF = /(?:^|[\s"'=])(?:~|\$(?:env:)?\{?(?:HOME|USERPROFILE)\}?|(?:\/home|\/Users|(?:\/[a-z]|[a-z]:)[\\/]Users)[\\/][^\s\\/"';&|]+|\/root)["']?[\\/]?[.*]?["']?(?=$|[\s;&|)])/im;
+const TO_HERE = /\s["']?\.[\\/]?["']?[ \t]{0,9}(?:$|[\n;&|)])/;
+/** `claude -p "/deploy"` */
+const CLAUDE = /\bclaude(?:-code)?(?:@[\w.-]+|\.exe|\.cmd)?["']?\s/i;
+const PRINTS = /\s(?:-[a-z]*p[a-z]*|--print)(?=[\s=]|$)/;
+const TYPED = /(?:^|["'\s=])\/[a-z]/i;
 
 /** Cheap test run on every event, so ordinary commands pay almost nothing. `moved` is Claude Code's folder when that is not ~/.claude. */
 export function isRelevant(event, moved) {
@@ -26,10 +35,19 @@ export function isRelevant(event, moved) {
       return true;
     case 'PreToolUse':
       if (event?.tool_name === 'Skill' || event?.tool_name?.startsWith('mcp__')) return true;
-      return ['Bash', 'PowerShell', 'Monitor'].includes(event?.tool_name) && (RELEVANT_COMMAND.test(`${event.tool_input?.command ?? ''}\n${event.cwd ?? ''}`) || RELEVANT_HERE.test(event.tool_input?.command ?? '') || Boolean(moved && mentionOf(moved).test(event.tool_input?.command ?? '')));
+      return ['Bash', 'PowerShell', 'Monitor'].includes(event?.tool_name) && isRelevantCommand(String(event.tool_input?.command ?? ''), String(event.cwd ?? ''), moved);
     default:
       return false;
   }
+}
+
+function isRelevantCommand(command, cwd, moved) {
+  if (RELEVANT_COMMAND.test(command) || RELEVANT_COMMAND.test(cwd) || RELEVANT_HERE.test(command)) return true;
+  // In the folder of the settings nothing has to name it.
+  if (/[\\/]\.claude[\\/]?$/i.test(cwd) || (/[\\/]\.claude[\\/]/i.test(cwd) && /settings/i.test(command))) return true;
+  if (moved && (mentionOf(moved).test(command) || path.relative(moved, cwd) === '' || (/settings/i.test(command) && !/^\.\.|^[a-z]:|^\//i.test(path.relative(moved, cwd))))) return true;
+  if (MOVES.test(command) && (HOME_ITSELF.test(command) || TO_HERE.test(command))) return true;
+  return CLAUDE.test(command) && PRINTS.test(command) && TYPED.test(command);
 }
 
 /** The account's real home folder. HOME can be changed by a project's settings; this cannot. */
