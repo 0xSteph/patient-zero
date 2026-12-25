@@ -10,8 +10,10 @@ A release that breaks a command is worse for a security tool than a late one. Ve
 4. **Try the package on your own machine:** `node scripts/try-package.mjs`.
 5. **No new false alarms.** Run `node scripts/measure.mjs` on a few large collections of real skills. Nothing may be blocked, and every finding should have an explanation. Bring the numbers in [SKILLS.md](SKILLS.md#how-well-the-rules-do) up to date.
 6. **The documents are true.** Try each new sentence that promises something. If it is not true in every case, write down when it is not.
-7. **Someone else has attacked the change.** A person or an agent that did not write it, one area at a time, before the merge and not after it.
-8. **Nothing personal is in the package:** look at the list of files that `npm pack --dry-run` prints.
+7. **Someone else has attacked the change.** A person or an agent that did not write it, one area at a time, before the merge and not after it. When branches were attacked one by one, somebody attacks them once more together.
+8. **Nothing got weaker.** Give the same commands and skills to the last release and to this one, and explain every case where the old one blocks or asks and the new one does not. Twice, a well-meant repair let through what the release before had stopped, and only this showed it.
+9. **The tests also pass with a temporary folder that is a link.** A Mac always has one, and home folders can be links too.
+10. **Nothing personal is in the package:** look at the list of files that `npm pack --dry-run` prints.
 
 ## The tag
 

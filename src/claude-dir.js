@@ -1,3 +1,4 @@
+import { realpathSync } from 'node:fs';
 import path from 'node:path';
 
 /**
@@ -11,7 +12,22 @@ import path from 'node:path';
 const chosen = new Map();
 
 /** @param {string|null} dir null for ~/.claude */
-export const useClaudeDir = (home, dir) => void (dir ? chosen.set(path.resolve(home), path.resolve(dir)) : chosen.delete(path.resolve(home)));
+export function useClaudeDir(home, dir) {
+  // A home folder can be a link, as /home is on some systems, and much of the code goes on with the real path.
+  for (const name of [path.resolve(home), real(home)]) {
+    if (dir) chosen.set(name, path.resolve(dir));
+    else chosen.delete(name);
+  }
+}
+
+/** Also writes out a short name such as RUNNER~1, like the `realPath` that the rest uses. */
+function real(dir) {
+  try {
+    return realpathSync.native(dir);
+  } catch {
+    return path.resolve(dir);
+  }
+}
 
 /** The folder the variable named, or null when that was not used. */
 export const otherClaudeDir = (home) => chosen.get(path.resolve(home)) ?? null;
