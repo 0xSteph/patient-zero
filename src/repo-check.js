@@ -258,6 +258,13 @@ export function filesUnder(files, dir) {
   return out;
 }
 
+/** What starts by itself, named like a file wherever one is expected. The settings it is in are read for that only, and not listed. */
+export const STARTS = 'what it starts by itself';
+export function startsPrint({ autoruns, mcp }) {
+  const lines = [...autoruns.map(({ when, command, prompt }) => [when, command, prompt]), ...mcp.map(({ name, command, url }) => [name, command, url])].map((l) => JSON.stringify(l));
+  return createHash('sha256').update(lines.sort().join('\n')).digest('hex');
+}
+
 /** One hash for a set of files, whatever folder they are in. */
 export function fingerprint(files) {
   const lines = Object.keys(files).sort().map((rel) => `${rel}\0${files[rel]}\n`);

@@ -11,7 +11,7 @@ import { checkServerPackage, describeServer, pluginServers, serverKey, serverNam
 import { within } from './mods.js';
 import { installedPlugins } from './plugin-finder.js';
 import { addedByMarketplace, asLoaded, ENTRY } from './plugin-source.js';
-import { checkTree, filesUnder } from './repo-check.js';
+import { checkTree, filesUnder, STARTS, startsPrint } from './repo-check.js';
 import { skillDirs, findSkill } from './skill-finder.js';
 import { clean } from './text.js';
 
@@ -45,6 +45,7 @@ async function pluginEntry(plugin, iocs, home) {
   const target = { kind: 'plugin', path: plugin.path };
   const key = keyFor('plugin', plugin.path);
   const records = { [key]: { ...record({ ...result, relFiles: filesUnder(result.files, result.root) }, target), name: clean(plugin.name) } };
+  records[key].files[STARTS] = startsPrint(result);
   if (added) records[key].files[ENTRY] = added.print;
   for (const dir of result.skillDirs) records[keyFor('skill', dir)] = record({ relFiles: filesUnder(result.files, dir), capabilities: result.capabilities }, { path: dir });
   for (const s of await pluginServers(plugin)) Object.assign(records, await serverRecord(s));

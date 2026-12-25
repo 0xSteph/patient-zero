@@ -34,10 +34,11 @@ const moved = (tree, fn) =>
     }
   });
 
-/** Starts the program with a home folder of its own. */
+/** Starts the program with a home folder of its own, and without a PATH: there is no Claude Code to ask for its version. */
+const NO_PATH = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^path$/i.test(k)));
 function run(program, args, { home, cwd, env = {}, input = '' }) {
   return new Promise((resolve) => {
-    const child = spawn(process.execPath, [path.join(ROOT, program), ...args], { cwd, env: { ...process.env, HOME: home, USERPROFILE: home, P0_SAFE_HOME: home, NO_COLOR: '1', PATIENT_ZERO_IOCS_PATH: path.join(ROOT, 'test/fixtures/iocs-test.json'), ...env } });
+    const child = spawn(process.execPath, [path.join(ROOT, program), ...args], { cwd, env: { ...NO_PATH, HOME: home, USERPROFILE: home, P0_SAFE_HOME: home, NO_COLOR: '1', PATIENT_ZERO_IOCS_PATH: path.join(ROOT, 'test/fixtures/iocs-test.json'), ...env } });
     let out = '';
     child.stdout.on('data', (d) => (out += d));
     child.stderr.on('data', (d) => (out += d));

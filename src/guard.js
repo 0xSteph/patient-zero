@@ -11,7 +11,7 @@ import { checkServerPackage, describeServer, launchLine, serverKey, serverName, 
 import { within } from './mods.js';
 import { installedPlugins } from './plugin-finder.js';
 import { addedByMarketplace, asLoaded, ENTRY, entriesIn, entrySource, installedEntries, MANIFEST, marketplaceSource, pin, pluginEntries } from './plugin-source.js';
-import { checkTree, filesUnder, fingerprint } from './repo-check.js';
+import { checkTree, filesUnder, fingerprint, STARTS, startsPrint } from './repo-check.js';
 import { agentInstalls, guardCommands, isReadOnly, nestedCommands, onlyLooks, shellWords } from './shell-commands.js';
 import { fromPowerShell, parse } from './shell-syntax.js';
 import { findSkill, isBuiltIn, marketplaceOwner, projectFolder, realPath as real } from './skill-finder.js';
@@ -192,7 +192,7 @@ async function checkInstalled(found, ctx) {
   if (!before) {
     return question([`patient-zero: the ${label} is new and you have not approved it yet.`, ...mod, ...verdict, ...indent(facts(result))]);
   }
-  const { added, changed } = here ? compareFiles(here.files, result.relFiles) : everyDifference(before.files, result.relFiles);
+  const { added, changed } = here ? differences(here, result) : everyDifference(before.files, result.relFiles);
   const removed = removedFiles(before.files, result.relFiles);
   if (isSame({ added, changed })) return ALLOW;
   const abilities = newAbilities(before.capabilities ?? emptyCapabilities(), result.capabilities);
@@ -206,6 +206,21 @@ async function checkInstalled(found, ctx) {
     ...(abilities.length > 0 ? abilities.map((a) => `  Now          ${a}`) : ['  Now          can do the same things as before, but its wording or code is different']),
     ...hint,
   ]);
+}
+
+/** What changed since an approval of the same folder. */
+function differences(before, { relFiles, mods, autoruns = [], mcp = [], texts = new Map() }) {
+  // A mod can run any file, whatever its name. One that its code does not name is taken for something it writes.
+  const strict = Boolean(mods?.length || before.capabilities?.mods?.length);
+  const settings = new Set([...autoruns, ...mcp].map((p) => p.rel));
+  return compareFiles(before.files, relFiles, { strict, matters: (f) => settings.has(f) || (strict && isNamed(f, texts)) });
+}
+
+function isNamed(file, texts) {
+  const name = path.posix.basename(file).toLowerCase();
+  // Code can leave out this ending.
+  const short = name.endsWith('.json') ? `/${name.slice(0, -5)}` : name;
+  return [...texts].some(([rel, text]) => rel !== file && !/\.(?:mdx?|txt)$/i.test(rel) && [name, short].some((n) => text.toLowerCase().includes(n)));
 }
 
 /** How to end the questions for someone who changes this skill all the time because it is their own. */
@@ -550,22 +565,23 @@ export async function sessionNotice({ home, cwd, sessionId, env, transcript }) {
   const names = new Set();
   const mods = [];
   const plugins = await installedPlugins(home, { cwd, sessionId, env });
-  for (const plugin of plugins) {
-    const label = `plugin "${clean(plugin.name)}"`;
+  // Side by side, because most of the time goes into waiting for the disk.
+  const seen = await Promise.all(plugins.map(async (plugin) => {
     // One plugin that cannot be read must not hide the others.
     const parts = await collect(plugin.path, { depth: 4 }).catch(() => null);
-    // A skill folder that is also a plugin can be approved as either, and the later answer counts.
-    const before = ['plugin', 'skill'].map((kind) => approved[keyFor(kind, plugin.path)]).filter(Boolean);
-    if (parts?.mods.length > 0) {
-      const now = await checkTree(null, plugin.path).then((r) => filesUnder(r.files, r.root), () => null);
-      if (now && before.some((b) => isSame(compareFiles(b.files, now)))) continue;
-      mods.push(`${label}${before.length > 0 ? ' (changed since you approved it)' : ''} in ${clean(plugin.path)}`);
-    } else if (!(await isTrusted(plugin.path, trusted, home))) {
-      // A marketplace can add hooks to a plugin. Those are in none of its files, so look there as well.
-      const added = await addedByMarketplace(plugin.path, home);
-      const unread = !parts || parts.errors.some((e) => /\.json\b/i.test(e));
-      if (before.length === 0 ? unread || added || parts.autoruns.length + parts.mcp.length > 0 : added && !before.some((b) => b.files[ENTRY] === added.print)) names.add(label);
-    }
+    const hasMod = parts?.mods.length > 0;
+    if (!hasMod && (await isTrusted(plugin.path, trusted, home))) return null;
+    // A marketplace can add hooks to a plugin. Those are in none of its files, so look there as well.
+    const added = await addedByMarketplace(plugin.path, home);
+    const unread = !parts || parts.errors.some((e) => /\.json\b/i.test(e));
+    // Reading every file takes time, so only do it for a plugin that starts something.
+    if (!hasMod && !unread && !added && parts.autoruns.length + parts.mcp.length === 0) return null;
+    return { plugin, hasMod, state: await pluginStatus(plugin, approved, added) };
+  }));
+  for (const { plugin, hasMod, state } of seen.filter((s) => s && s.state !== 'approved')) {
+    const label = `plugin "${clean(plugin.name)}"${state === 'changed' ? ' (changed since you approved it)' : ''}`;
+    if (hasMod) mods.push(`${label} in ${clean(plugin.path)}`);
+    else names.add(label);
   }
   for (const s of await serversOnDisk({ home, cwd, plugins })) {
     if (s.plugin || (await isTrusted(s.file, trusted, home))) continue;
@@ -580,6 +596,35 @@ export async function sessionNotice({ home, cwd, sessionId, env, transcript }) {
   const other = await otherAccount(transcript, home);
   if (other) lines.unshift(`patient-zero: this session has its settings, skills and plugins in ${clean(other)}, but the guard looks in ${clean(claudeDir(home))}, so it cannot check them well. To change that, open a terminal where CLAUDE_CONFIG_DIR names the first of these (or is not set, for ~/.claude), and run "patient-zero install-guard" with the options you used before.`);
   return lines.length > 0 ? lines.join('\n') : null;
+}
+
+/**
+ * Is an installed plugin what the person approved?
+ * @returns {Promise<'approved'|'changed'|'new'>}
+ */
+async function pluginStatus(plugin, approved, added) {
+  // A skill folder that is also a plugin can be approved as either, and the later answer counts.
+  const kinds = ['plugin', 'skill'];
+  const here = kinds.map((kind) => approved[keyFor(kind, plugin.path)]);
+  const others = here.some(Boolean) ? [] : (await each(kinds, (kind) => approvedElsewhere(kind, plugin.path, approved))).flat();
+  if (![...here, ...others].some(Boolean)) return 'new';
+  const now = await checkTree(null, plugin.path).catch(() => null);
+  if (!now) return 'changed';
+  now.relFiles = filesUnder(now.files, now.root);
+  if (added) now.relFiles[ENTRY] = added.print;
+  const [asPlugin, asSkill] = here;
+  const same =
+    (asPlugin && isSamePlugin(asPlugin, now, differences(asPlugin, now))) ||
+    // In a skill, the settings that start something are files like any other.
+    (asSkill && isSame(differences(asSkill, now))) ||
+    others.some((v) => isSamePlugin(v, now, everyDifference(v.files, now.relFiles)));
+  return same ? 'approved' : 'changed';
+}
+
+function isSamePlugin({ files, capabilities }, now, { added, changed }) {
+  if (Object.hasOwn(files, STARTS)) return files[STARTS] === startsPrint(now) && isSame({ added, changed });
+  // Up to 0.4.1 an approval said when a plugin starts something but not what, and did not have all the scripts.
+  return changed.length === 0 && (now.mods.length > 0 ? added.length === 0 : !added.includes(ENTRY)) && now.capabilities.starts.every((s) => capabilities?.starts?.includes(s));
 }
 
 /**

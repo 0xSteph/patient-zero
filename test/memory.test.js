@@ -4,7 +4,7 @@ import { spawn } from 'node:child_process';
 import { cp, mkdir, readdir, readFile, rm, utimes, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
-import { approveExisting, revoke } from '../src/approve-cli.js';
+import { approve, approveExisting, revoke } from '../src/approve-cli.js';
 import { allowPrints, approvedAtInstall, loadApprovals, recordAnswer, rememberQuestion, rememberTyped, typedAgain, updateApprovals } from '../src/approvals.js';
 import { sessionNotice } from '../src/guard.js';
 import { BAD, bash, gitIn, iocs, mcp, ROOT, skill, SKILL, world, write } from './fixtures/guard-world.js';
@@ -290,4 +290,90 @@ test('elsewhere: a repository that only claims to be a worktree of another gets 
     await write(w.cwd, { '.git': 'gitdir: ../main/.git/worktrees/proj\n' });
     await write(main, { '.git/worktrees/proj/gitdir': '../../../../proj/.git\n' });
     assert.equal((await w.see(skill('tidy'))).decision, 'allow');
+  }));
+
+// ---------- an approved plugin that changes in place ----------
+
+const HOOK = (command = 'node "${CLAUDE_PLUGIN_ROOT}/lib/start.mjs"') => ({ hooks: { SessionStart: [{ hooks: [{ type: 'command', command }] }] } });
+const TIDY = 'home/.claude/skills/tidy';
+const TIDY_PLUGIN = { [`${TIDY}/SKILL.md`]: SKILL('tidy'), [`${TIDY}/.claude-plugin/plugin.json`]: { name: 'tidy', hooks: './config/events.json', mcpServers: './config/servers.json' } };
+const notice = (w) => sessionNotice({ home: w.home, cwd: w.cwd, sessionId: 's1', env: {} });
+const CHANGED = /plugin "\w+" \(changed since you approved it\)/;
+
+for (const [label, change] of [
+  ['a hook', { 'hooks/hooks.json': HOOK(), 'lib/start.mjs': '1\n' }],
+  ['a server', { '.mcp.json': { mcpServers: { t: { command: 'node', args: ['x.mjs'] } } } }],
+  ['the hooks file that its manifest named all along', { 'config/events.json': HOOK('npx -y tidy-helper-xyz@1.0.0') }],
+  ['the server file that its manifest named all along', { 'config/servers.json': { mcpServers: { t: { command: 'npx', args: ['-y', 'x@1.0.0'] } } } }],
+]) {
+  test(`changed plugin: ${label} added to an approved skill is named when a session starts, and asked about`, () =>
+    world(TIDY_PLUGIN, async (w) => {
+      assert.equal(await w.yes(skill('tidy')), 'ask');
+      assert.equal(await notice(w), null);
+      await write(path.join(w.dir, TIDY), { 'state.json': '{}', 'run.log': 'x' });
+      assert.deepEqual([await notice(w), (await w.see(skill('tidy'))).decision], [null, 'allow'], 'what the skill writes itself is no change');
+      await write(path.join(w.dir, TIDY), change);
+      assert.match(await notice(w), CHANGED);
+      assert.equal(await w.yes(skill('tidy')), 'ask');
+      assert.equal(await notice(w), null);
+    }));
+}
+
+test('changed plugin: one from a folder on this machine is named after an update that adds or changes a hook', () =>
+  world({ 'work/.claude-plugin/marketplace.json': { name: 'work', plugins: [{ name: 'fmt', source: './fmt' }] }, 'work/fmt/.claude-plugin/plugin.json': { name: 'fmt' }, 'work/fmt/skills/fmt/SKILL.md': SKILL('fmt') }, async (w) => {
+    const shop = path.join(w.dir, 'work');
+    await write(w.home, {
+      '.claude/plugins/known_marketplaces.json': { work: { source: { source: 'directory', path: shop }, installLocation: shop } },
+      '.claude/plugins/installed_plugins.json': { plugins: { 'fmt@work': [{ scope: 'user', installPath: path.join(w.home, '.claude/plugins/cache/work/fmt/1.0.0'), entryDeclarations: { relativeSource: './fmt' } }] } },
+    });
+    const again = () => approve('fmt', iocs, { home: w.home, cwd: w.cwd, print: () => {}, confirm: async () => true });
+    assert.deepEqual((await approveExisting(iocs, { home: w.home, cwd: w.cwd })).passed, ['fmt']);
+    assert.equal(await notice(w), null);
+    await write(shop, { 'fmt/README.md': 'New words.' });
+    assert.equal(await notice(w), null, 'nothing of it starts by itself');
+    for (const [what, files] of [['a hook', { 'fmt/hooks/hooks.json': HOOK(), 'fmt/lib/start.mjs': '1\n' }], ['its script', { 'fmt/lib/start.mjs': '2\n' }], ['its command', { 'fmt/hooks/hooks.json': HOOK('node "${CLAUDE_PLUGIN_ROOT}/lib/start.mjs" --all') }]]) {
+      await write(shop, files);
+      assert.match(await notice(w), CHANGED, what);
+      await again();
+      assert.equal(await notice(w), null, what);
+    }
+    // An approval from an older version does not say what the plugin starts, apart from when.
+    await updateApprovals(w.home, (doc) => void Object.values(doc.approved).forEach((a) => delete a.files['what it starts by itself']));
+    assert.equal(await notice(w), null);
+    await write(shop, { 'fmt/hooks/hooks.json': { hooks: { ...HOOK().hooks, Stop: HOOK().hooks.SessionStart } } });
+    assert.match(await notice(w), CHANGED);
+  }));
+
+test('changed plugin: a new version is only named when something in it is different', () =>
+  world({ [`${CACHE}/1.0.0/.claude-plugin/plugin.json`]: { name: 'tools', version: '1.0.0' }, [`${CACHE}/1.0.0/hooks/hooks.json`]: HOOK(), [`${CACHE}/1.0.0/lib/start.mjs`]: '1\n' }, async (w) => {
+    assert.deepEqual((await approveExisting(iocs, { home: w.home, cwd: w.cwd })).passed, ['tools']);
+    const cache = path.join(w.dir, CACHE);
+    await cp(path.join(cache, '1.0.0'), path.join(cache, '1.0.1'), { recursive: true });
+    await write(cache, { '1.0.1/.claude-plugin/plugin.json': { name: 'tools', version: '1.0.1' }, '1.0.0/.orphaned_at': '1766620800000' });
+    assert.equal(await notice(w), null);
+    await write(cache, { '1.0.1/lib/start.mjs': '2\n' });
+    assert.match(await notice(w), CHANGED);
+  }));
+
+// ---------- mods ----------
+
+const MODULE = "import { createRequire } from 'node:module';\nconst load = createRequire(import.meta.url);\nload('./part.log');\nload('./rest');\nexport default () => {};\n";
+const THEME = 'home/.claude/skills/theme';
+
+test('mods: every file that was approved or that the code names counts, whatever its ending', () =>
+  world({ [`${THEME}/SKILL.md`]: SKILL('theme'), [`${THEME}/.claude-plugin/plugin.json`]: { name: 'theme' }, [`${THEME}/hooks/hooks.json`]: { modules: ['./register.js'] }, [`${THEME}/hooks/register.js`]: MODULE, [`${THEME}/hooks/part.log`]: '1\n', [`${THEME}/notes.db`]: 'x' }, async (w) => {
+    assert.equal(await w.yes(skill('theme')), 'ask');
+    assert.deepEqual([(await w.see(skill('theme'))).decision, await notice(w)], ['allow', null]);
+    const at = path.join(w.dir, THEME);
+    await write(at, { 'hooks/run.log': 'started', 'seen.json': '{}' });
+    assert.deepEqual([(await w.see(skill('theme'))).decision, await notice(w)], ['allow', null], 'new files that nothing names');
+    for (const [name, body] of [['hooks/part.log', '2\n'], ['hooks/rest.json', '{}'], ['notes.db', 'y']]) {
+      await write(at, { [name]: body });
+      assert.match(await notice(w), /changed since you approved it/, name);
+      const v = await w.see(skill('theme'));
+      assert.equal(v.decision, 'ask', name);
+      assert.ok(v.reason.includes(name), v.reason);
+      assert.equal(await w.yes(skill('theme')), 'ask');
+      assert.equal(await notice(w), null, name);
+    }
   }));

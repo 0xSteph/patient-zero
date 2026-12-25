@@ -85,7 +85,7 @@ patient-zero trust ./my-skills      # stop asking about a folder where you write
 
 Skills from your own claude.ai account and plugins from Anthropic's marketplace are trusted from the start, but not [every plugin of somebody else](docs/SKILLS.md#the-claude-code-guard) that is listed there. Trusted things are still checked for threats.
 
-**Mods get a warning of their own.** A plugin, or a skill folder that is also a plugin, can bring a [mod](docs/SKILLS.md#mods): code that runs inside Claude Code itself. A mod can approve actions for you and switch this guard off. So it is never approved automatically, not even from someone you trust, and any change to its files asks again.
+**Mods get a warning of their own.** A plugin, or a skill folder that is also a plugin, can bring a [mod](docs/SKILLS.md#mods): code that runs inside Claude Code itself. A mod can approve actions for you and switch this guard off. So it is never approved automatically, not even from someone you trust. You are asked again when a file it came with changes, whatever its name, and when a new one arrives that its code names.
 
 **A second opinion in the question.** Off unless you turn it on:
 
@@ -97,7 +97,7 @@ Before you are asked about something new or changed, Claude Code reads its files
 
 **Four limits to know about:**
 
-- **A plugin or MCP server you install yourself can start before patient-zero sees it**, because Claude Code has no event for that. Run `check` first. You are told about unapproved ones when a session starts.
+- **A plugin or MCP server you install yourself can start before patient-zero sees it**, because Claude Code has no event for that. Run `check` first. You are told about unapproved and changed ones when a session starts.
 - **A project can switch off all hooks in its own settings**, this guard included. `check` reports that setting. To prevent that, run `patient-zero install-guard --managed` as administrator.
 - **Once a malicious mod is running, the guard cannot be relied on.** It can overrule the guard and hide its warnings. With `--managed` it can do neither, but it still runs with your rights and can change any of your files, its own approval included. So check first. [Details](docs/SKILLS.md#mods).
 - **Without anyone to ask**, such as in `claude -p` scripts, anything you have not approved is refused.

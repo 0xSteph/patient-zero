@@ -16,7 +16,7 @@ const UNSEEN_WINDOW_MS = 24 * 60 * 60_000;
 // Claude Code installs these itself, from Anthropic and from the user's own claude.ai account.
 const DEFAULT_TRUSTED = ['anthropics', 'claude.ai'];
 /** Files a skill or the system writes. They are never a change to the skill. */
-const WORK = /\.(?:log|db|sqlite3?|tmp|cache|pid)$|(?:^|\/)\.DS_Store$/i;
+const WORK = /\.(?:log|db|sqlite3?|tmp|cache|pid)$|(?:^|\/)\.(?:DS_Store|orphaned_at)$/i;
 /** Data that a skill can write, but can also come with and tell the agent to read. Only new files are ignored. */
 const DATA = /\.(?:csv|tsv|json)$/i;
 const CONFIG_JSON = /(?:^|\/)(?:package|hooks|plugin|marketplace|monitors|settings(?:\.local)?|\.mcp|\.lsp)\.json$/i;
@@ -59,11 +59,13 @@ export function keyFor(kind, id) {
 
 /**
  * Compare what was approved with what is there now.
+ * @param {{ strict?: boolean, matters?: (file: string) => boolean }} [options] with `strict`, any change to a file that
+ *   was approved counts. `matters` says which files count although their names look like data.
  * @returns {{ added: string[], changed: string[] }} both empty when nothing that matters changed
  */
-export function compareFiles(approved, now) {
-  const added = Object.keys(now).filter((f) => !Object.hasOwn(approved, f) && !WORK.test(f) && (!DATA.test(f) || CONFIG_JSON.test(f)));
-  const changed = Object.keys(now).filter((f) => Object.hasOwn(approved, f) && approved[f] !== now[f] && !WORK.test(f));
+export function compareFiles(approved, now, { strict = false, matters = () => false } = {}) {
+  const added = Object.keys(now).filter((f) => !Object.hasOwn(approved, f) && ((!WORK.test(f) && (!DATA.test(f) || CONFIG_JSON.test(f))) || matters(f)));
+  const changed = Object.keys(now).filter((f) => Object.hasOwn(approved, f) && approved[f] !== now[f] && (strict || !WORK.test(f) || matters(f)));
   return { added, changed };
 }
 
