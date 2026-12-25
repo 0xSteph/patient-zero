@@ -64,8 +64,19 @@ export async function fetchSource(source, { cwd = process.cwd(), execFn = execPr
     return { dir: parsed.path ? await folderIn(real, parsed.path) : dir, revision, cleanup };
   } catch (err) {
     await cleanup();
-    throw err;
+    throw parsed.type === 'git' ? inGitsWords(err) : err;
   }
+}
+
+/** Why git failed, in its own words. Node puts the whole command in front of them, which is all that then fits. */
+function inGitsWords(err) {
+  if (err.killed) return new Error(`git took longer than ${CLONE_TIMEOUT_MS / 1000} seconds`, { cause: err });
+  const said = (kind) => String(err.stderr ?? '').split(/\r?\n/).filter((line) => line.startsWith(kind)).map((line) => line.slice(kind.length)).at(-1);
+  const [fatal, error] = [said('fatal: '), said('error: ')];
+  // Asked for a login. GitHub does that for a repository that is not there too.
+  if (/^could not read (?:Username|Password)/.test(fatal)) return new Error('the repository does not exist, or is private', { cause: err });
+  if (!fatal && !error) return err;
+  return new Error(fatal && error ? `${fatal} (${error})` : (fatal ?? error), { cause: err });
 }
 
 async function folderIn(root, sub) {

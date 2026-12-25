@@ -46,8 +46,14 @@ export async function world(tree, fn) {
 }
 
 /** Git with a name and an address, and without the settings of whoever runs the tests. */
-export const gitIn = (cwd) => (...args) =>
-  execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t.example', '-c', 'commit.gpgsign=false', '-c', 'core.autocrlf=false', ...args], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+export const gitIn = (cwd) => (...args) => {
+  const run = () => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t.example', '-c', 'commit.gpgsign=false', '-c', 'core.autocrlf=false', ...args], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+  try {
+    return run();
+  } catch {
+    return run(); // an antivirus program can hold a new file for a moment
+  }
+};
 
 export const skill = (name, extra) => ({ tool_name: 'Skill', tool_input: { skill: name }, ...extra });
 export const bash = (command, extra) => ({ tool_name: 'Bash', tool_input: { command }, ...extra });

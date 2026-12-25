@@ -185,3 +185,17 @@ test('links: files that usually hold secrets are known by their names', () => {
   // Code with such a name is still shown to whoever judges it.
   for (const rel of ['.env.example', 'prod.env.example', 'example.env', 'secrets.py', 'secrets.md', 'config.json', 'tfvars.md', 'docs/environment.md', 'terraform.tfvars.example', 'service-account.ts', '.docker/compose.json']) assert.equal(holdsSecrets(rel), false, rel);
 });
+
+test('source: when git fails, its own reason is shown and not the long command', async () => {
+  const says = async (stderr, more = {}) => {
+    const execFn = async (file, args) => { throw Object.assign(new Error(`Command failed: git ${args.join(' ')}\n${stderr}`), { stderr, code: 128, ...more }); };
+    return fetchSource('o/r', { execFn }).then(() => assert.fail('it worked'), (err) => err.message);
+  };
+  assert.equal(await says("remote: Repository not found.\nfatal: repository 'https://github.com/o/r.git/' not found\n"), "repository 'https://github.com/o/r.git/' not found");
+  // What GitHub's servers get out of git for a name that does not exist, when git may not ask for a login.
+  assert.match(await says("fatal: could not read Username for 'https://github.com': terminal prompts disabled\n"), /does not exist, or is private/);
+  assert.equal(await says('error: unable to write file .git/objects/18/11: Permission denied\nfatal: cannot store pack file\n'), 'cannot store pack file (unable to write file .git/objects/18/11: Permission denied)');
+  assert.match(await says('', { killed: true, signal: 'SIGTERM' }), /took longer than \d+ seconds/);
+  // Something else than git's own words: as it was.
+  assert.match(await says('', { code: 'ENOENT' }), /Command failed/);
+});
