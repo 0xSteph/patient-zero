@@ -1,6 +1,7 @@
 import { readdir, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { allowPrints, approvedAtInstall, compareFiles, keyFor, loadApprovals, loadConfig, recordAnswer, rememberQuestion, rememberTyped, removedFiles, stateDir, stillCounts, typedAgain, updateApprovals } from './approvals.js';
+import { approvedElsewhere, everyDifference } from './approved-elsewhere.js';
 import { describe, DOWNLOAD_AND_RUN, emptyCapabilities, newAbilities } from './capabilities.js';
 import { claudeDir, mentionOf, otherClaudeDir } from './claude-dir.js';
 import { patternReaches, skillsInCommand } from './command-paths.js';
@@ -84,6 +85,8 @@ export async function evaluate(event, iocs, { home, fetchOptions = {}, online = 
   if (event.tool_use_id && !(await kept(rememberQuestion(home, event.tool_use_id, result.answer)))) return { ...result, reason: `${reason}\npatient-zero cannot remember your answer, because ${clean(stateDir(home), 300)} cannot be written. You will be asked again.` };
   return { ...result, reason };
 }
+
+const isSame = ({ added, changed }) => added.length + changed.length === 0;
 
 /** Did it work to write something down? The decision does not wait for that and never changes because of it. */
 const kept = (writing) => writing.then(() => true, () => false);
@@ -175,21 +178,23 @@ async function checkInstalled(found, ctx) {
   if (known && !result.mods?.length) return ALLOW;
   const mod = modWarning(result.mods, { trusted: known, here: true });
   const key = keyFor(target.kind, target.path);
-  const before = approved[key];
+  const here = approved[key];
+  const elsewhere = here ? [] : await approvedElsewhere(target.kind, target.path, approved);
+  const before = here ?? elsewhere[0];
   const print = fingerprint(result.relFiles);
   const answer = { key, prints: [print], records: { [key]: record(result, target) } };
   const hint = await ownSkillHint(target, ctx);
   const question = (lines) => ({ ...ask(lines.join('\n'), answer, { texts: result.texts, print }), own: hint.length > 0 });
+  if (!here && (elsewhere.some((v) => isSame(everyDifference(v.files, result.relFiles))) || (await approvedAtInstall(ctx.home, print)))) {
+    await kept(updateApprovals(ctx.home, (doc) => void Object.assign(doc.approved, answer.records)));
+    return ALLOW;
+  }
   if (!before) {
-    if (await approvedAtInstall(ctx.home, print)) {
-      await kept(updateApprovals(ctx.home, (doc) => void Object.assign(doc.approved, answer.records)));
-      return ALLOW;
-    }
     return question([`patient-zero: the ${label} is new and you have not approved it yet.`, ...mod, ...verdict, ...indent(facts(result))]);
   }
-  const { added, changed } = compareFiles(before.files, result.relFiles);
+  const { added, changed } = here ? compareFiles(here.files, result.relFiles) : everyDifference(before.files, result.relFiles);
   const removed = removedFiles(before.files, result.relFiles);
-  if (added.length + changed.length === 0) return ALLOW;
+  if (isSame({ added, changed })) return ALLOW;
   const abilities = newAbilities(before.capabilities ?? emptyCapabilities(), result.capabilities);
   return question([
     `patient-zero: the ${label} has changed since you approved it.`,
@@ -553,8 +558,7 @@ export async function sessionNotice({ home, cwd, sessionId, env, transcript }) {
     const before = ['plugin', 'skill'].map((kind) => approved[keyFor(kind, plugin.path)]).filter(Boolean);
     if (parts?.mods.length > 0) {
       const now = await checkTree(null, plugin.path).then((r) => filesUnder(r.files, r.root), () => null);
-      const same = ({ added, changed }) => added.length + changed.length === 0;
-      if (now && before.some((b) => same(compareFiles(b.files, now)))) continue;
+      if (now && before.some((b) => isSame(compareFiles(b.files, now)))) continue;
       mods.push(`${label}${before.length > 0 ? ' (changed since you approved it)' : ''} in ${clean(plugin.path)}`);
     } else if (!(await isTrusted(plugin.path, trusted, home))) {
       // A marketplace can add hooks to a plugin. Those are in none of its files, so look there as well.

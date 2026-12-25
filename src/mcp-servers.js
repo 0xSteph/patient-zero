@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { keyFor } from './approvals.js';
+import { inMainCheckout } from './approved-elsewhere.js';
 import { claudeJson, otherClaudeDir } from './claude-dir.js';
 import { collect } from './components.js';
 import { parseJsonc } from './jsonc.js';
@@ -80,6 +81,10 @@ export async function serverStatus(s, approved) {
     // Each version of a plugin has its own folder. A server that stayed the same is not a new one.
     const earlier = earlierKeys(s, approved).map((k) => approved[k]);
     before = earlier.find((v) => changedParts(v.files, parts)?.length === 0) ?? before ?? earlier.at(-1);
+  } else if (!before && s.source === 'project') {
+    // A worktree has a copy of the project's settings.
+    const place = await inMainCheckout(s.place);
+    before = place ? approved[serverKey({ ...s, place })] : undefined;
   }
   return { parts, before, changed: before ? changedParts(before.files, parts) : [] };
 }

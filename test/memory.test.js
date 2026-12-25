@@ -1,13 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdir, readdir, readFile, rm, utimes, writeFile } from 'node:fs/promises';
+import { cp, mkdir, readdir, readFile, rm, utimes, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
-import { approveExisting } from '../src/approve-cli.js';
+import { approveExisting, revoke } from '../src/approve-cli.js';
 import { allowPrints, approvedAtInstall, loadApprovals, recordAnswer, rememberQuestion, rememberTyped, typedAgain, updateApprovals } from '../src/approvals.js';
 import { sessionNotice } from '../src/guard.js';
-import { BAD, bash, iocs, mcp, ROOT, skill, SKILL, world } from './fixtures/guard-world.js';
+import { BAD, bash, gitIn, iocs, mcp, ROOT, skill, SKILL, world, write } from './fixtures/guard-world.js';
 
 // What the guard remembers, and where it looks for it.
 
@@ -200,4 +200,94 @@ test('answers: approvals that cannot be read are not replaced by an empty list',
     await mkdir(path.join(w.home, '.patient-zero/approvals.json/x'), { recursive: true });
     await assert.rejects(updateApprovals(w.home, () => {}));
     assert.deepEqual((await loadApprovals(w.home)).approved, {});
+  }));
+
+// ---------- the same thing in another place ----------
+
+const CACHE = 'home/.claude/plugins/cache/shop/tools';
+/** A yes is also good for the first use anywhere for a day. These tests are about later. */
+const nextDay = (w) => rm(path.join(w.home, '.patient-zero/pending'), { recursive: true, force: true });
+
+test('elsewhere: a new version of a plugin only asks about the skills that differ, and shows how', () =>
+  world(Object.fromEntries(['one', 'two', 'three'].map((n) => [`${CACHE}/1.0.0/skills/${n}/SKILL.md`, SKILL(n)])), async (w) => {
+    for (const n of ['one', 'two', 'three']) assert.equal(await w.yes(skill(`tools:${n}`)), 'ask');
+    await nextDay(w);
+    const cache = path.join(w.dir, CACHE);
+    await cp(path.join(cache, '1.0.0'), path.join(cache, '1.0.1'), { recursive: true });
+    await write(cache, { '1.0.1/skills/two/SKILL.md': SKILL('two', 'Do it better.'), '1.0.1/skills/three/data.json': '{}' });
+    await rm(path.join(cache, '1.0.0'), { recursive: true });
+    assert.equal((await w.see(skill('tools:one'))).decision, 'allow');
+    for (const [n, what] of [['two', /Changed      SKILL\.md/], ['three', /Added        data\.json/]]) {
+      const v = await w.see(skill(`tools:${n}`));
+      assert.equal(v.decision, 'ask', n);
+      assert.match(v.reason, /has changed since you approved it/);
+      assert.match(v.reason, what);
+    }
+    // From now on it counts as approved there, with files the skill writes itself.
+    await write(cache, { '1.0.1/skills/one/state.json': '{}' });
+    assert.equal((await w.see(skill('tools:one'))).decision, 'allow');
+  }));
+
+test('elsewhere: the same plugin name in another marketplace is another plugin', () =>
+  world({ [`${CACHE}/1.0.0/skills/one/SKILL.md`]: SKILL('one') }, async (w) => {
+    assert.equal(await w.yes(skill('tools:one')), 'ask');
+    await nextDay(w);
+    const cache = path.join(w.home, '.claude/plugins/cache');
+    await cp(path.join(cache, 'shop'), path.join(cache, 'other'), { recursive: true });
+    await rm(path.join(cache, 'shop'), { recursive: true });
+    const v = await w.see(skill('tools:one'));
+    assert.equal(v.decision, 'ask');
+    assert.match(v.reason, /is new/);
+  }));
+
+test('elsewhere: taking back the approval of a plugin covers its other versions', () =>
+  world({ [`${CACHE}/1.0.0/.claude-plugin/plugin.json`]: { name: 'tools' }, [`${CACHE}/1.0.0/skills/one/SKILL.md`]: SKILL('one') }, async (w) => {
+    assert.deepEqual((await approveExisting(iocs, { home: w.home, cwd: w.cwd })).passed, ['tools']);
+    const cache = path.join(w.dir, CACHE);
+    await cp(path.join(cache, '1.0.0'), path.join(cache, '1.0.1'), { recursive: true });
+    await rm(path.join(cache, '1.0.0'), { recursive: true });
+    assert.equal((await w.see(skill('tools:one'))).decision, 'allow');
+    await revoke('tools', { home: w.home });
+    assert.equal((await w.see(skill('tools:one'))).decision, 'ask');
+  }));
+
+test('elsewhere: a git worktree goes by what was approved in the main checkout', () =>
+  world({ 'proj/.claude/skills/tidy/SKILL.md': SKILL('tidy'), 'proj/.claude/commands/ship.md': 'Ship it.\n', 'proj/run.mjs': '1\n', 'proj/.mcp.json': { mcpServers: { db: { command: 'node', args: ['run.mjs'] } } } }, async (w) => {
+    const git = gitIn(w.cwd);
+    git('init', '-q');
+    git('add', '-A');
+    git('commit', '-qm', 'x');
+    const events = [skill('tidy'), skill('ship'), mcp('db', 'project')];
+    for (const e of events) assert.equal(await w.yes(e), 'ask');
+    await nextDay(w);
+    const seen = async (name) => {
+      git('worktree', 'add', '-q', `.claude/worktrees/${name}`, '-b', name);
+      const cwd = path.join(w.cwd, '.claude/worktrees', name);
+      if (name === 'other') await write(cwd, { '.claude/skills/tidy/SKILL.md': SKILL('tidy', 'More.'), '.claude/commands/ship.md': 'Ship all of it.\n', 'run.mjs': '2\n' });
+      const out = [];
+      for (const e of events) out.push(await w.see({ ...e, cwd }));
+      return out;
+    };
+    assert.deepEqual((await seen('same')).map((v) => v.decision), ['allow', 'allow', 'allow']);
+    for (const v of await seen('other')) {
+      assert.equal(v.decision, 'ask');
+      assert.match(v.reason, /has changed since you approved it/);
+    }
+  }));
+
+test('elsewhere: a repository that only claims to be a worktree of another gets nothing from it', () =>
+  world({ 'main/.claude/skills/tidy/SKILL.md': SKILL('tidy'), 'main/.git/worktrees/real/gitdir': '/somewhere/else/.git\n', 'proj/.claude/skills/tidy/SKILL.md': SKILL('tidy') }, async (w) => {
+    const main = path.join(w.dir, 'main');
+    assert.equal(await w.yes(skill('tidy', { cwd: main })), 'ask');
+    await nextDay(w);
+    for (const name of ['real', 'made-up']) {
+      await write(w.cwd, { '.git': `gitdir: ${path.join(main, '.git/worktrees', name)}\n` });
+      const v = await w.see(skill('tidy'));
+      assert.equal(v.decision, 'ask', name);
+      assert.match(v.reason, /is new/);
+    }
+    // Written on both sides, the way git does it with relative paths.
+    await write(w.cwd, { '.git': 'gitdir: ../main/.git/worktrees/proj\n' });
+    await write(main, { '.git/worktrees/proj/gitdir': '../../../../proj/.git\n' });
+    assert.equal((await w.see(skill('tidy'))).decision, 'allow');
   }));

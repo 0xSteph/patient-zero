@@ -3,6 +3,7 @@ import path from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { opinionLines } from './ai-lines.js';
 import { forgetRecent, keyFor, loadApprovals, updateApprovals } from './approvals.js';
+import { allVersions } from './approved-elsewhere.js';
 import { claudeDir } from './claude-dir.js';
 import { collect } from './components.js';
 import { facts, inspect, isTrusted, malicious, modWarning, record } from './guard.js';
@@ -114,8 +115,9 @@ export async function revoke(name, { home }) {
   await forgetRecent(home);
   return updateApprovals(home, (doc) => {
     const named = Object.keys(doc.approved).filter((k) => doc.approved[k].name === name);
-    const plugins = named.filter((k) => k.startsWith('plugin:')).map((k) => k.slice('plugin:'.length));
-    const within = (k) => plugins.some((p) => k.replace(/^\w+:/, '').startsWith(p + path.sep)) || (plugins.length > 0 && k.startsWith(`mcp:plugin:plugin:${name.toLowerCase()}:`)) || (plugins.length > 0 && k.startsWith(`mcp:plugin:plugin:${name}:`));
+    // All its versions, since an approval of one is good for what is the same in another.
+    const plugins = named.filter((k) => k.startsWith('plugin:')).map((k) => k.slice('plugin:'.length)).map((p) => allVersions(p) ?? p + path.sep);
+    const within = (k) => plugins.some((p) => k.replace(/^\w+:/, '').startsWith(p)) || (plugins.length > 0 && k.startsWith(`mcp:plugin:plugin:${name.toLowerCase()}:`)) || (plugins.length > 0 && k.startsWith(`mcp:plugin:plugin:${name}:`));
     const all = new Set([...named, ...Object.keys(doc.approved).filter(within)]);
     for (const k of all) delete doc.approved[k];
     return all.size;
