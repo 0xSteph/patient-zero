@@ -30,6 +30,10 @@ jobs:
       - name: Run test suite
         run: npm test
 
+  # The unit tests run the source files. This tries what people download, on every system.
+  package:
+    uses: ./.github/workflows/try-package.yml
+
   # The unit tests fake the network. This job proves the tool works against the real services.
   live:
     name: live end-to-end
@@ -57,11 +61,6 @@ jobs:
             const names = r.findings.map((f) => f.artifact.name);
             if (r.scanned.packages_checked_osv !== 2 || !names.includes('@ads-core/types') || names.includes('semver')) process.exit(1);
           " && test "$code" = 1
-      - name: The install command installs a clean package
-        run: |
-          mkdir -p "$RUNNER_TEMP/install" && cd "$RUNNER_TEMP/install" && npm init -y > /dev/null
-          node "$GITHUB_WORKSPACE/bin/cli.js" install semver@7.6.3
-          test -d node_modules/semver
       - name: Genuine published skills pass
         run: |
           for repo in anthropics/skills vercel-labs/agent-skills; do node bin/cli.js check-skill "$repo"; done
