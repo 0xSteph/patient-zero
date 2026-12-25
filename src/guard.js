@@ -54,12 +54,12 @@ export async function evaluate(event, iocs, { home, fetchOptions = {}, online = 
   const ctx = { iocs, home, fetchOptions, online, deadline, aiOptions, cwd: event.cwd ?? process.cwd(), session: event.session_id ?? '' };
   switch (event.hook_event_name ?? 'PreToolUse') {
     case 'PostToolUse':
-      await recordAnswer(home, event.tool_use_id);
+      await kept(recordAnswer(home, event.tool_use_id));
       return ALLOW;
     case 'PostToolUseFailure':
       // For something that ran and then failed, which also took a yes. Claude Code does not send it for
       // a call that was refused, and this looks for a sign that it ran as well.
-      if (event.is_interrupt !== true && (typeof event.duration_ms === 'number' || /^Exit code \d/.test(event.error ?? ''))) await recordAnswer(home, event.tool_use_id);
+      if (event.is_interrupt !== true && (typeof event.duration_ms === 'number' || /^Exit code \d/.test(event.error ?? ''))) await kept(recordAnswer(home, event.tool_use_id));
       return ALLOW;
     case 'UserPromptExpansion':
       return typedCommand(event, ctx);
@@ -81,9 +81,12 @@ export async function evaluate(event, iocs, { home, fetchOptions = {}, online = 
   if (event.permission_mode === 'bypassPermissions') return block(`${result.reason}\nPermission prompts are off, so this was stopped. Approve it yourself in a terminal: patient-zero approve <name>`);
   // Claude Code answers no by itself in this mode, so nobody would read an opinion.
   const reason = event.permission_mode === 'dontAsk' ? result.reason : await withOpinion(result, ctx);
-  if (event.tool_use_id) await rememberQuestion(home, event.tool_use_id, result.answer);
+  if (event.tool_use_id && !(await kept(rememberQuestion(home, event.tool_use_id, result.answer)))) return { ...result, reason: `${reason}\npatient-zero cannot remember your answer, because ${clean(stateDir(home), 300)} cannot be written. You will be asked again.` };
   return { ...result, reason };
 }
+
+/** Did it work to write something down? The decision does not wait for that and never changes because of it. */
+const kept = (writing) => writing.then(() => true, () => false);
 
 /**
  * The text of a question that is about to be asked, with the AI second opinion if the person wants
@@ -113,11 +116,11 @@ async function typedCommand(event, ctx) {
   if (result.decision !== 'ask') return result;
   // This hook can stop a command but cannot ask, so typing it a second time is the answer.
   if (await typedAgain(ctx.home, result.answer.key, result.answer.prints.join(), event.session_id)) {
-    await updateApprovals(ctx.home, (doc) => void Object.assign(doc.approved, result.answer.records));
+    await kept(updateApprovals(ctx.home, (doc) => void Object.assign(doc.approved, result.answer.records)));
     return ALLOW;
   }
   const reason = await withOpinion(result, ctx);
-  await rememberTyped(ctx.home, result.answer.key, result.answer.prints.join(), event.session_id);
+  if (!(await kept(rememberTyped(ctx.home, result.answer.key, result.answer.prints.join(), event.session_id)))) return block(`${reason}\nIt cannot be approved now, because ${clean(stateDir(ctx.home), 300)} cannot be written. Repair that folder first.`);
   return block(`${reason}\nTo approve it, send the same command again within 10 minutes.`);
 }
 
@@ -179,7 +182,7 @@ async function checkInstalled(found, ctx) {
   const question = (lines) => ({ ...ask(lines.join('\n'), answer, { texts: result.texts, print }), own: hint.length > 0 });
   if (!before) {
     if (await approvedAtInstall(ctx.home, print)) {
-      await updateApprovals(ctx.home, (doc) => void Object.assign(doc.approved, answer.records));
+      await kept(updateApprovals(ctx.home, (doc) => void Object.assign(doc.approved, answer.records)));
       return ALLOW;
     }
     return question([`patient-zero: the ${label} is new and you have not approved it yet.`, ...mod, ...verdict, ...indent(facts(result))]);
@@ -473,7 +476,7 @@ async function checkSource(source, { iocs, home, cwd, fetchOptions }, label, { h
     const writer = !(parsed.sha || loaded.added) || (hit && (await isTrusted(path.join(hit.root, '.claude-plugin'), trusted, home)));
     const known = publisher && writer;
     if (known && result.mods.length === 0 && result.submodules.length === 0) {
-      await allowPrints(home, prints);
+      await kept(allowPrints(home, prints));
       return ALLOW;
     }
     const age = await sourceAge(parsed, fetchOptions);
