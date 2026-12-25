@@ -11,8 +11,8 @@ export const DEADLINE_MS = 150_000;
 const RELEVANT_COMMAND = /skill|plugin|dev-mods|\bmcp\b|claw(?:d)?hub|patient-zero|\bp0\b|managed-(?:settings|[*?[{$])|disableAllHooks/i;
 /** Only looked for in the command, since a worktree can lie below .claude. The folder of the machine-wide settings is called claude-code. */
 const RELEVANT_HERE = /\.(?:claude|agents)(?![\w-])|CLAUDE_CONFIG_DIR|approvals\.json|(?:etc|files|support)[\\/]+claude-?code(?![\w-])/i;
-/** Hidden folders that matter. A command can also spell their names in parts. */
-const FOLDERS = ['.claude', '.agents', '.patient-zero'];
+/** Folders that matter. A command can also spell their names in parts. */
+const FOLDERS = ['.claude', '.agents', '.patient-zero', 'skills'];
 
 /** Copies, unpacks or deletes something, for example all of the home folder or into this one. `.claude` can be in it. The last ones do that with files that something else found. */
 const MOVES = /\b(?:g?cp|cpi|g?mv|mi|ln|mklink|rm|unlink|shred|trash|rimraf|rsync|scp|ditto|install|(?:bsd|g)?tar|unzip|7z[az]?|clone|worktree|submodule|download|degit|tiged|giget|copy|xcopy|robocopy|move|del|erase|rd|rmdir|ri|ren|rni|rename|(?:copy|move|remove|rename)-item|expand-archive|delete|exec(?:dir)?|xargs)\b/i;
@@ -24,10 +24,19 @@ const TO_HERE = /\s["']?(?:\.\.?|\$\{?PWD\}?|\$\(pwd\)|`pwd`)["']?(?:[\\/]+\.\.?
 const GOES_HOME = /(?:^|[\n;&|(])[ \t]{0,9}cd[ \t]{0,9}(?=$|[\n;&|)])/;
 /** For a command that starts below the folder of the settings. */
 const SETTINGS_ABOVE = /settings|(?<![\w.])\.\.(?![\w.])/i;
+/** A short name that Windows made up, such as `SETTIN~1.JSO`. `HEAD~1` is one of git's. */
+const SHORT_NAME = /(?<!^|[\s"'(=\\/]|\bHEAD)~\d/;
 /** `claude -p "/deploy"` */
 const CLAUDE = /\bclaude(?:-code)?(?:@[\w.-]+|\.exe|\.cmd)?["']?[\s;]/i;
 const PRINTS = /\s(?:-[a-z]*p[a-z]*|--print)(?=[\s=;&|()<>]|$)/;
-const TYPED = /(?:^|["'\s=])\/[a-z]/i;
+const TYPED = /(?:^|["'\s=])\/[a-z$`{]/i;
+
+/** Letters next to something that stands for more of them: `rs$V`, `m{cp,x}`, `m*` and `${V}ync`. */
+const IN_PIECES = String.raw`(?:[\w@/.-]{0,99}[a-z](?:[$\`*?[]|\{(?!\}))|(?:\$\{\w{1,99}\}|\$\([^()\n]{0,99}\)|\`[^\`\n]{0,99}\`)["']?[a-z])`;
+/** The program is written like that, or a word behind an agent or behind something that starts a package. */
+const PROGRAM_IN_PIECES = new RegExp(String.raw`(?:^|[\n;&|(]|\b(?:sudo|env|command|exec|xargs)[ \t]|(?:\s-\w{0,9}c|\beval)[ \t]["']?)[ \t]{0,9}${IN_PIECES}`, 'i');
+const AGENT = /(?<![\w.])(?:claude|codex|npx|bunx|pnpx|dlx)(?:\.(?:cmd|exe|ps1))?(?![\w.])/i;
+const WORD_IN_PIECES = new RegExp(`[\\s/"']${IN_PIECES}`, 'i');
 
 /** Letters as numbers, as in `$'\x2eclaude'`. That is rare, so there is no need to know what they spell. */
 const ESCAPED = /\$'(?:[^'\\]|\\[^xu0-7])*\\[xu0-7]/i;
@@ -37,7 +46,7 @@ const STARTS = String.raw`(?:^|[^\w.)\]}*?]|\s-\w+)`;
 const ENDS = String.raw`(?=["']*(?:[\s;&|)<>]|$))`;
 
 /** A name of which something else spells a part: a pattern, a variable or a command. */
-function inParts(name) {
+export function inParts(name) {
   const letters = [...name].map((c) => c.replace(/\W/, '\\$&'));
   const maybe = (from, to) => letters.slice(from, to).map((c) => `${c}?`).join('');
   const start = letters[0] + maybe(1);
@@ -55,10 +64,10 @@ const IN_PARTS = FOLDERS.map(inParts);
 
 /**
  * A command as it is written, and as a shell reads it: `.cl"au"de` and `.cl\aude` are `.claude`. The second one keeps every
- * backslash, because PowerShell and Windows have it in a path.
+ * backslash, because PowerShell and Windows have it in a path. `cmd` has a `^` where others have a backslash.
  */
-function readings(command) {
-  const plain = command.replace(/\\\r?\n/g, '').replace(/["'`]/g, '');
+export function readings(command) {
+  const plain = command.replace(/\\\r?\n/g, '').replace(/["'`^]/g, '');
   return [command, plain, plain.replace(/\\/g, '')];
 }
 
@@ -84,14 +93,25 @@ export function isRelevant(event, moved, home) {
   }
 }
 
-/** Everything that command-changes.js and the guard for Claude Code look for in a shell command. */
+/** The way from a folder to one inside it, or null when it is not. */
+export function below(dir, inside) {
+  const rel = path.relative(dir, inside);
+  return /^\.\.(?:[\\/]|$)/.test(rel) || path.isAbsolute(rel) ? null : rel;
+}
+
+/** Everything that command-changes.js and the guard for Claude Code look for in a shell command. `moved` can be more than one folder. */
 export function isRelevantCommand(command, cwd, moved, home) {
   const texts = readings(command);
   const has = (...patterns) => patterns.some((re) => texts.some((text) => re.test(text)));
   if (RELEVANT_COMMAND.test(cwd) || ESCAPED.test(command) || has(RELEVANT_COMMAND, RELEVANT_HERE, ...IN_PARTS)) return true;
-  // In the folder of the settings nothing has to name it, and below it they are one or more folders up.
-  if (/[\\/](?:\.claude|claude-?code)[\\/]?$/i.test(cwd) || (/[\\/]\.claude[\\/]/i.test(cwd) && has(SETTINGS_ABOVE))) return true;
-  if (moved && (has(mentionOf(moved), inParts(path.basename(moved)), /settings/i) || path.relative(moved, cwd) === '' || (!/^\.\.|^[a-z]:|^\//i.test(path.relative(moved, cwd)) && has(SETTINGS_ABOVE)))) return true;
+  if (process.platform === 'win32' && has(SHORT_NAME)) return true;
+  // In the folder of the settings, or of skills, nothing has to name it. Below the first they are one or more folders up.
+  if (/[\\/](?:\.claude|\.agents|claude-?code)[\\/]?$/i.test(cwd) || (/[\\/]\.claude[\\/]/i.test(cwd) && has(SETTINGS_ABOVE))) return true;
+  for (const dir of [moved].flat().filter(Boolean)) {
+    const inside = below(dir, cwd);
+    if (inside === '' || has(mentionOf(dir), inParts(path.basename(dir)), /settings/i) || (inside !== null && has(SETTINGS_ABOVE))) return true;
+  }
+  if (has(PROGRAM_IN_PIECES) || (has(AGENT) && has(WORD_IN_PIECES))) return true;
   if (has(MOVES) && (HOME_ITSELF.test(cwd) || has(HOME_ITSELF, TO_HERE, GOES_HOME) || leadsUp(texts[1], cwd, home))) return true;
   return has(CLAUDE) && has(PRINTS) && has(TYPED);
 }

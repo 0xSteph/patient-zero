@@ -484,7 +484,7 @@ export async function shellCommand(event, ctx) {
   if (!raw.trim()) return ALLOW;
   const command = parse(event.tool_name === 'PowerShell' ? fromPowerShell(raw) : raw);
   const changes = await changesIn(command, ctx);
-  if (changes.guard === 'changes' || approvesItself(command)) return block('patient-zero: only the user can approve skills or change the guard. Tell them what you wanted to do and let them run it in their own terminal.');
+  if (changes.guard === 'changes' || approvesItself(command, ctx.cwd)) return block('patient-zero: only the user can approve skills or change the guard. Tell them what you wanted to do and let them run it in their own terminal.');
 
   const installs = await each(agentInstalls(command, ctx.cwd, ctx.agent.clis), (i) => checkInstall(i, ctx));
   installs.push(...(await each(changes.brought, (dir) => checkBrought(dir, ctx))));
@@ -521,11 +521,11 @@ async function changedSettings({ settings, print }, { home, session, agent }) {
 }
 
 /** Does it run one of the patient-zero commands that are for the person alone? */
-function approvesItself(command) {
+function approvesItself(command, cwd) {
   if (isReadOnly(command)) return false;
   const parts = nestedCommands(command);
   if (parts.some(({ text }) => /(?:\bpatient-zero(?:@[\w.-]+)?|\bp0|patient-zero[\\/]bin[\\/]cli\.js["']?)\s+(?:approve|trust|install-guard)(?![\w.-])/.test(text))) return true;
-  if (parts.some((c) => guardCommands(c).some((name) => /^(?:approve|trust|install-guard)$/.test(name)))) return true;
+  if (guardCommands(command, cwd).some((name) => /^(?:approve|trust|install-guard|\?)$/.test(name))) return true;
   // Python can pretend to be a terminal, which is what these commands ask for.
   return [/\bpty\b/, /\bpatient-zero\b/, /\b(?:approve|trust|install-guard)\b/].every((re) => re.test(command.text));
 }

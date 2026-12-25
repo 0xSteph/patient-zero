@@ -52,6 +52,8 @@ const MAX_MATCHES = 2_000;
 const MAX_NAMED = 100;
 /** Folders and names compared for one command. Only a command written to be slow needs more. */
 const MAX_WORK = 100_000;
+/** What one look at a folder counts for. It takes about a millisecond, and a short command can ask for thousands. */
+const LOOK = 20;
 /** Longer than any path a program could open. */
 const MAX_LENGTH = 4_096;
 
@@ -176,6 +178,8 @@ async function readLine(command, { cwd, home }, disk, { looks = false, reading =
   above.push(home);
   const folders = new Map([[cwd, RUN]]);
   const tried = new Set();
+  // `for d in */` leaves out names with a dot in front. Only a loop with `done` is one of sh: PowerShell has those names too.
+  const plainStars = scripts.some(({ commands }) => commands.some((c) => c.words[0]?.text === 'done')) && !/dotglob|globdots/i.test(scripts[0].text);
   /** Which `cd` ran, and whether it worked, is not known. So remember every folder it could be in. */
   const enter = async (target, use) => {
     const attempt = `${folders.size} ${use} ${target}`;
@@ -185,7 +189,7 @@ async function readLine(command, { cwd, home }, disk, { looks = false, reading =
       if (UNKNOWN.test(p) || (WILDCARD.test(p) && (looks || NO_PATTERN.test(p)))) continue;
       const could = [...folders.keys(), ...(guess ? above : [])].map((f) => path.resolve(f, p)).filter((dir) => !elsewhere(dir, cwd));
       disk.work(could.length);
-      const known = WILDCARD.test(p) ? (await Promise.all(could.map((c) => disk.matching(c)))).flat().map(([dir]) => dir) : could;
+      const known = WILDCARD.test(p) ? (await Promise.all(could.map((c) => disk.matching(c, plainStars)))).flat().map(([dir]) => dir) : could;
       const real = (await Promise.all(known.map(async (dir) => (await disk.list(dir)) !== null && dir))).filter(Boolean);
       // One that does not exist yet may be made by the same command.
       for (const dir of real.length > 0 || guess ? real : known.slice(-1)) if (folders.has(dir) || folders.size < MAX_FOLDERS) folders.set(dir, Math.max(use, folders.get(dir) ?? NAMED));
@@ -233,7 +237,7 @@ async function readLine(command, { cwd, home }, disk, { looks = false, reading =
  */
 function readStep(command, piped, reading) {
   const own = withoutKeywords(command).words;
-  const { words } = withoutWrapper(command);
+  const { words, folders: startsIn } = withoutWrapper(command);
   const program = fileName(words[0]?.text ?? '').toLowerCase();
   const harmless = isHarmless(command);
   const shows = reading && harmless && !onlyLists({ text: '', commands: [command], odd: false }, { piped });
@@ -283,7 +287,7 @@ function readStep(command, piped, reading) {
     if (w.given || /[\s(]/.test(w.text)) texts.push({ text: w.text, runs: turned || (code.has(w) && RUNS_MORE.test(w.text)), code: code.has(w) });
   }
 
-  const folders = [];
+  const folders = startsIn.map((word) => ({ word, raw: word }));
   const settings = [];
   command.words.forEach((w, i) => {
     const next = command.words[i + 1];
@@ -395,7 +399,9 @@ function filledIn(word, values, work, every) {
 export function plainPath(p, platform = process.platform) {
   if (platform !== 'win32') return p;
   const here = p
-    .replace(/^[\\/]{2}[?.][\\/](?:UNC[\\/])?(?=[^\\/])/i, (m) => (/unc.$/i.test(m) ? '//' : ''))
+    // A volume can be named without its letter. The one with Windows on it is where a home folder nearly always is.
+    .replace(/^([\\/]{2}[?.][\\/])(?:Volume\{[^\\/]*\}|(?:GLOBALROOT[\\/]Device[\\/])?HarddiskVolume\d+)(?=[\\/])/i, (_, start) => start + (process.env.SystemDrive ?? 'C:'))
+    .replace(/^[\\/]{2}[?.][\\/](?:GLOBALROOT[\\/](?:(?:GLOBAL)?\?\?|DosDevices)[\\/])?(?:Global[\\/])*(?:UNC[\\/])?(?=[^\\/])/i, (m) => (/unc.$/i.test(m) ? '//' : ''))
     .replace(/^[\\/]{2}[^\\/]+[\\/]([A-Za-z])\$(?=[\\/]|$)/, '$1:');
   const drive = /^[A-Za-z]:/.exec(here)?.[0] ?? '';
   const parts = here.slice(drive.length).split(/([\\/])/).map((part) => {
@@ -447,7 +453,10 @@ export function reader(project, places = inAgentFolder) {
     if (left < 0) throw new Error('it names too many places');
   };
   const list = (dir) => {
-    if (!lists.has(dir)) lists.set(dir, readdir(dir, { withFileTypes: true }).catch(() => null));
+    if (!lists.has(dir)) {
+      work(LOOK);
+      lists.set(dir, readdir(dir, { withFileTypes: true }).catch(() => null));
+    }
     return lists.get(dir);
   };
   const isSkill = async (dir) => Boolean((await list(dir))?.some((e) => e.name.toLowerCase() === 'skill.md'));
@@ -457,14 +466,14 @@ export function reader(project, places = inAgentFolder) {
     return names.get(dir).has(name.toLowerCase());
   };
   /** Compares only what comes before and after the unknown part, which is quick and never misses one. */
-  const matches = async (dir, part) => {
+  const matches = async (dir, part, plainStars) => {
     const text = part.toLowerCase();
     const start = text.split(WILDCARD)[0];
     // Where the name of a variable ends is not known, so nothing is assumed about what follows it.
     const end = /[$`%]/.test(text) ? '' : text.slice(Math.max(...['*', '?', ']', '}'].map((c) => text.lastIndexOf(c))) + 1);
     const all = (await list(dir)) ?? [];
     work(1 + all.length / 10);
-    return all.map((e) => e.name).filter((n) => n.toLowerCase().startsWith(start) && n.toLowerCase().endsWith(end));
+    return all.map((e) => e.name).filter((n) => n.toLowerCase().startsWith(start) && n.toLowerCase().endsWith(end) && !(plainStars && n.startsWith('.') && /^[*?]/.test(part)));
   };
   /**
    * A place for skills. A pattern over a whole project says nothing about the skills in it, also when
@@ -490,8 +499,8 @@ export function reader(project, places = inAgentFolder) {
         return found;
       }
     },
-    /** What a pattern such as `.claude/skills/ev*` or `skills/$NAME/run.sh` can mean, each with the skill it is in. */
-    async matching(pattern) {
+    /** What a pattern such as `.claude/skills/ev*` or `skills/$NAME/run.sh` can mean, each with the skill it is in. `plainStars` when a `*` does not stand for a dot in front. */
+    async matching(pattern, plainStars = false) {
       const { root } = path.parse(pattern);
       const parts = pattern.slice(root.length).split(/[\\/]+/).filter(Boolean);
       let at = [[root, null]];
@@ -503,7 +512,7 @@ export function reader(project, places = inAgentFolder) {
         }
         const next = [];
         for (const [dir, skill] of at) {
-          if (WILDCARD.test(part)) for (const name of await matches(dir, part)) next.push([path.join(dir, name), skill]);
+          if (WILDCARD.test(part)) for (const name of await matches(dir, part, plainStars)) next.push([path.join(dir, name), skill]);
           else if (!guessed || (await has(dir, part))) next.push([path.join(dir, part), skill]);
         }
         guessed ||= WILDCARD.test(part);

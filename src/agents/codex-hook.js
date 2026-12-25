@@ -1,11 +1,13 @@
 import path from 'node:path';
 import { useClaudeDir } from '../claude-dir.js';
-import { DEADLINE_MS, isRelevantCommand, option, realHome } from '../guard-run.js';
+import { below, DEADLINE_MS, inParts, isRelevantCommand, option, readings, realHome } from '../guard-run.js';
 
 /** The hook process for Codex. Everything heavy is loaded only when an event needs it. */
 
-/** Files and folders of Codex's own, or a pattern for them. Only looked for in the command, since a worktree can lie below ~/.codex. */
-const CODEX_FILES = /\.codex(?![\w-])|CODEX_HOME|hooks|(?:config|requirements)\.toml|(?:^|[\s\\/"'=:])\.c?o?d?e?x?[*?[{]/i;
+/** Files and folders of Codex's own. Only looked for in the command, since a worktree can lie below ~/.codex. */
+const CODEX_FILES = [/\.codex(?![\w-])|CODEX_HOME|hooks|(?:config|requirements)\.toml/i, inParts('.codex')];
+/** A working folder in which nothing has to name them. Below `worktrees` Codex keeps ordinary projects. */
+const CODEX_FOLDER = /(?:^|[\\/])\.(?:codex(?![\\/]worktrees[\\/])|agents)(?=[\\/]|$)/i;
 
 /**
  * Cheap test run on every event, so ordinary commands pay almost nothing. `codexHome` can have any name, and so can
@@ -16,12 +18,16 @@ export function isRelevant({ hook_event_name: name, tool_name: tool = '', tool_i
   if (name === 'UserPromptSubmit') return /[$@]/.test(prompt ?? '');
   if (/^mcp__|_mcp_resource|^skills/.test(tool)) return true;
   if (tool !== 'Bash' && tool !== 'apply_patch') return false;
+  let command = input?.command;
+  // Of a patch only the lines that name a file matter. The code in the others can look like anything.
+  if (tool === 'apply_patch' && typeof command === 'string') command = command.split('\n').filter((line) => line.includes('***')).join('\n');
+  const dir = String(cwd ?? '');
   // A command in a shape this does not know has to be looked at, not waved through.
-  const command = input?.command;
-  if (typeof command !== 'string' || isRelevantCommand(command, String(cwd ?? ''), moved, home) || CODEX_FILES.test(command)) return true;
+  if (typeof command !== 'string' || isRelevantCommand(command, dir, [moved, codexHome], home) || readings(command).some((text) => CODEX_FILES.some((re) => re.test(text)))) return true;
   // A short name that Windows made up, such as `HOOKS~1.JSO`.
   if (tool === 'apply_patch' && /~\d/.test(command)) return true;
-  return Boolean(codexHome) && (command.includes(codexHome) || (Boolean(cwd) && path.resolve(cwd) === path.resolve(codexHome)));
+  const own = codexHome && dir ? below(codexHome, dir) : null;
+  return CODEX_FOLDER.test(own === null ? dir : `.codex/${own}`);
 }
 
 /**

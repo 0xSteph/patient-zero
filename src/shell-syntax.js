@@ -17,6 +17,10 @@
 
 /** Deeper than anyone writes, and safe for the call stack. */
 const MAX_DEPTH = 50;
+/** Words that braces may make in one command, and the characters in them. */
+const MAX_SPREAD = 1_000;
+const MAX_SPREAD_TEXT = 1_000_000;
+const TOO_MANY = 'its braces stand for too many words';
 
 const BLANK = /(?:[ \t]|\\\n)+/y;
 const COMMENT = /#[^\n]*/y;
@@ -41,7 +45,8 @@ const letter = (_, x, u, U, octal, c) => {
 /** @returns {Script} */
 export const parse = (text) => reader(text, 0).script(false);
 
-function reader(src, depth) {
+/** @param {{ words: number, text: number }} spread what braces have made so far */
+function reader(src, depth, spread = { words: 0, text: 0 }) {
   let i = 0;
   const take = (re) => {
     re.lastIndex = i;
@@ -112,7 +117,7 @@ function reader(src, depth) {
         }
         const redirect = take(REDIRECT)?.[0].replace(/^(?:\d+|\{\w+\})/, '');
         if (!redirect) {
-          now.words.push(note(word()));
+          now.words.push(...words().map(note));
           continue;
         }
         take(BLANK);
@@ -156,18 +161,36 @@ function reader(src, depth) {
     into.text = src.slice(from, stop);
     into.path = into.text;
     if (live) {
-      const { inner, odd: strange } = reader(into.text, depth + 1).text();
+      const { inner, odd: strange } = reader(into.text, depth + 1, spread).text();
       into.inner = inner;
       odd ||= Boolean(strange);
     }
     return odd;
   }
 
-  function word() {
+  /** The next word, or all that braces make of it: `{cp,"x y",z}` is a whole command. A shell does that first, to the text as it is written. */
+  function words() {
+    const start = i;
+    const marks = [];
+    const w = word(marks);
+    // `x={a,b}` stays as it is.
+    const lists = w.odd || /^\w+\+?=/.test(w.text) ? [] : braces(src, marks);
+    if (lists.length === 0) return [w];
+    const all = spelledOut(src, start, i, lists).filter(Boolean);
+    spread.words += all.length;
+    spread.text += all.reduce((sum, text) => sum + text.length, 0);
+    if (spread.words > MAX_SPREAD || spread.text > MAX_SPREAD_TEXT) throw new Error(TOO_MANY);
+    return all.map((text) => reader(text, depth, spread).word());
+  }
+
+  /** @param {number[]} [marks] gets the places of `{`, `,` and `}` without quotes */
+  function word(marks = []) {
     const w = { text: '', path: '', inner: [], quotes: false };
     while (i < src.length) {
+      const from = i;
       const plain = take(PLAIN)?.[0];
       if (plain !== undefined) {
+        for (const m of plain.matchAll(/[{,}]/g)) marks.push(from + m.index);
         add(w, plain);
         continue;
       }
@@ -227,7 +250,7 @@ function reader(src, depth) {
       while (end < src.length && src[end] !== '`') end += src[end] === '\\' ? 2 : 1;
       if (end >= src.length) w.odd = true;
       const body = src.slice(i + 1, end).replace(/\\([$`\\])/g, '$1');
-      if (depth < MAX_DEPTH) fill(w, src.slice(i, end + 1), reader(body, depth + 1).script(false));
+      if (depth < MAX_DEPTH) fill(w, src.slice(i, end + 1), reader(body, depth + 1, spread).script(false));
       else w.odd = true;
       i = end + 1;
       return;
@@ -275,7 +298,37 @@ function reader(src, depth) {
     inQuotes(w, false);
     return w;
   };
-  return { script, text };
+  return { script, text, word };
+}
+
+/** Each `{a,b}` in a text, as the places of its `{`, of its commas and of its `}`. `{}`, `{a}` and `{1..3}` are none. */
+function braces(text, marks) {
+  const out = [];
+  const open = [];
+  for (const at of marks) {
+    if (text[at] === '{') open.push([at]);
+    else if (text[at] === ',') open.at(-1)?.push(at);
+    else if (open.at(-1)?.length > 1) out.push([...open.pop(), at]);
+    else open.pop();
+  }
+  // Each comma makes at least one more word.
+  if (out.reduce((sum, places) => sum + places.length - 2, 0) > MAX_SPREAD) throw new Error(TOO_MANY);
+  return out.sort((a, b) => a[0] - b[0]);
+}
+
+/** Every text that the part from `start` to `end` stands for. */
+function spelledOut(text, start, end, lists) {
+  let out = [''];
+  let from = start;
+  for (const places of lists) {
+    if (places[0] < from || places[0] >= end) continue;
+    const before = text.slice(from, places[0]);
+    const choices = places.slice(1).flatMap((to, n) => spelledOut(text, places[n] + 1, to, lists));
+    if (out.length * choices.length > MAX_SPREAD) throw new Error(TOO_MANY);
+    out = out.flatMap((a) => choices.map((b) => a + before + b));
+    from = places.at(-1) + 1;
+  }
+  return out.map((a) => a + text.slice(from, end));
 }
 
 // ---------- PowerShell ----------
