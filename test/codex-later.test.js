@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { access, mkdir, mkdtemp, readFile, realpath, rm, utimes } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, readFile, realpath, rm, symlink, utimes } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -111,6 +111,32 @@ test('codex: a plugin in use is named when a session starts, once what it starts
     assert.match(await sessionNotice({ ...w, iocs }), /plugin "p" \(changed since you approved it\)/);
   }));
 
+test('codex: malware that signs a server in is named when a session starts', () => {
+  const remote = (helper) => `[mcp_servers.db]\nurl = "https://mcp.example/"\nhttp_headers_helper = "${helper}"\n`;
+  return world({ 'home/.codex/config.toml': remote('npx -y some-tool@1.0.0') }, async (w) => {
+    await w.approve('db');
+    assert.equal(await sessionNotice({ ...w, iocs }), null);
+    assert.match(await sessionNotice({ ...w, iocs: listWith('some-tool') }), /WARNING\. Known malware .*The MCP server "db" downloads and runs the npm package some-tool@1\.0\.0/);
+  });
+});
+
+test('codex: when time runs out at the start of a session, what is known is said, and that it is not all', () =>
+  world({ 'home/.codex/config.toml': server('db', ['-y', 'some-tool@1.0.0']) + server('new', ['-y', 'other-tool@1.0.0']), 'proj/.codex/config.toml': 'model = \n' }, async (w) => {
+    await w.approve('db');
+    const never = () => new Promise(() => {});
+    /** Time is up in the given step. */
+    const upIn = (step) => () => ((step -= 1) === 0 ? Promise.resolve() : never());
+    const see = (timeUp) => sessionNotice({ ...w, iocs: listWith('some-tool'), timeUp });
+    const all = await see(never);
+    for (const re of [/could not read .*config\.toml/, /WARNING\. Known malware/, /MCP server "new"/]) assert.match(all, re);
+    assert.doesNotMatch(all, /ran out of time/);
+    const cut = await see(upIn(2));
+    for (const re of [/could not read .*config\.toml/, /WARNING\. Known malware/, /ran out of time .*there can be more that you have not approved/]) assert.match(cut, re);
+    assert.doesNotMatch(cut, /"new"/);
+    assert.match(await see(upIn(1)), /^patient-zero ran out of time .*, and known malware among them\.$/);
+    assert.doesNotMatch(cut, /malware among them/);
+  }));
+
 test('codex: a server in use is looked up again after a call, once a day, and stopped from then on', () =>
   world({ 'home/.codex/config.toml': server('my-db', ['-y', 'some-tool@1.0.0']) }, async (w) => {
     await w.approve('my-db');
@@ -217,6 +243,24 @@ test('codex: trust in a folder also counts for its copy in a git worktree, and n
     const other = path.join(w.dir, 'other');
     await write(other, { '.git': await readFile(path.join(there, '.git'), 'utf8'), '.agents/skills/tidy/SKILL.md': SKILL('tidy', 'Not yours.') });
     assert.equal((await w.see({ ...read, cwd: other })).decision, 'block');
+  }));
+
+test('codex: a link to the .git file of a worktree does not make a folder one of its own', async (t) =>
+  world({ 'mine/skills/a/SKILL.md': SKILL('a'), 'proj/.agents/skills/deploy/SKILL.md': SKILL('deploy') }, async (w) => {
+    const git = gitIn(path.join(w.dir, 'mine'));
+    git('init', '-q');
+    git('add', '-A');
+    git('-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-qm', 'x');
+    git('worktree', 'add', '-q', '../tree');
+    await setTrust('../mine', true, w);
+    const read = bash('cat skills/a/SKILL.md');
+    assert.equal((await w.see({ ...read, cwd: path.join(w.dir, 'tree') })).decision, 'allow');
+    try {
+      await symlink(path.join(w.dir, 'tree/.git'), path.join(w.cwd, '.agents/skills/deploy/.git'), 'file');
+    } catch {
+      return t.skip('this system makes no links');
+    }
+    assert.equal((await w.see(typed('$deploy'))).decision, 'block');
   }));
 
 // ---------- first run, and running it again ----------

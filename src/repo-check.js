@@ -1,12 +1,14 @@
 import { createHash } from 'node:crypto';
+import { createReadStream } from 'node:fs';
 import { realpath } from 'node:fs/promises';
 import path from 'node:path';
+import { pipeline } from 'node:stream/promises';
 import { addCommand, addFile, DOWNLOAD_AND_RUN, emptyCapabilities } from './capabilities.js';
 import { collect, holdsKeys } from './components.js';
 import { followImports, IN_PACKAGES, placesOf, pluginOf, startedFiles } from './follow.js';
 import { writtenByClaude } from './mods.js';
 import { copiesIn, fromHome, ownerOf, pluginAround } from './owner.js';
-import { CODE_NAME, describeAll, relativeTo, submodulesOf, within } from './paths.js';
+import { CODE_NAME, describeAll, follow, markLink, relativeTo, submodulesOf, within } from './paths.js';
 import { checkContents, compile, scan, scanFiles } from './scanners/skills.js';
 import { clean, frontmatter, maskKeys } from './text.js';
 
@@ -85,6 +87,13 @@ export async function checkTree(iocs, folder, { depth = 12, strict = false, ship
   if (outside) others.push(outside);
   const lost = started.lost.filter((name) => !outside?.met.has(name)).map((rel) => ({ rel, why: lostWhy(outside?.personal) }));
 
+  // Nobody could look at these, so an approval has to notice any change of them.
+  for (const rel of new Set(parts.unreadServers.map((u) => u.rel).filter((rel) => !files.has(at(rel))))) {
+    const found = await follow(root, rel);
+    const marks = found.why ? (await markLink(root, rel, found)).marks : [[rel, await hashOf(found.target)]];
+    for (const [mark, sha256] of marks) files.set(at(mark), sha256), (linked += 1);
+  }
+
   // Something here sends Claude or a program to those files, so what is in them matters after all.
   if ([...texts].some(([rel, text]) => !rel.endsWith('tsconfig.json') && /claude-plugin[\\/]+types/.test(text))) for (const [full, sha256] of generated) files.set(full, sha256);
 
@@ -140,6 +149,12 @@ export async function checkTree(iocs, folder, { depth = 12, strict = false, ship
     submodules: submodules.map(({ rel }) => rel),
     unread: unread.map((u) => ({ ...u, path: at(u.rel) })),
   };
+}
+
+/** For a file of any size. One that cannot be opened has none. */
+async function hashOf(file) {
+  const hash = createHash('sha256');
+  return pipeline(createReadStream(file), hash).then(() => hash.digest('hex'), () => '');
 }
 
 /** An agent file without the servers in its header, whose settings can hold the user's keys. Its description stays, as Claude always reads that. */

@@ -8,19 +8,20 @@ import { claudeDir } from '../claude-dir.js';
 import { changesIn } from '../command-changes.js';
 import { plainPath, reaches } from '../command-paths.js';
 import { collect } from '../components.js';
-import { ALLOW, ask, ASKED_AGAIN, atStart, block, checkInstalled, checkServer, combine, each, FOR_AGENT, inTrustedFolder, isTrusted, network, pluginStatus, reviewSource as reviewFor, shellCommand, unseen, withOpinion } from '../guard.js';
+import { ALLOW, ask, ASKED_AGAIN, atStart, block, checkInstalled, checkServer, combine, each, FOR_AGENT, inTime, inTrustedFolder, isTrusted, network, pluginStatus, reviewSource as reviewFor, shellCommand, unseen, withOpinion } from '../guard.js';
 import { knownMalware } from '../judge.js';
 import { parseJsonc } from '../jsonc.js';
 import { lookAgain } from '../later-lookup.js';
 import { commandsOf, ofPlugin, pluginServers, serverStatus } from '../mcp-servers.js';
 import { within } from '../mods.js';
+import { describeUnread } from '../paths.js';
 import { entriesIn } from '../plugin-source.js';
 import { changesOf, patchedBy, patchedFiles } from '../program-effects.js';
 import { asPath, changesNothing, fileName, nestedCommands, NOWHERE, onlyLooks, SHELL, startedBy, withoutKeywords, withoutWrapper } from '../shell-commands.js';
 import { fromPowerShell, parse } from '../shell-syntax.js';
-import { elsewhere, findSkill, realPath as real, skillDirs } from '../skill-finder.js';
+import { elsewhere, findSkill, QUICK_HEADER, realPath as real, skillDirs } from '../skill-finder.js';
 import { githubRepo } from '../source-age.js';
-import { asArgument, canBeShown, clean } from '../text.js';
+import { asArgument, canBeShown, clean, isSlowHeader } from '../text.js';
 
 /**
  * OpenAI's Codex CLI, on top of the decisions in guard.js. Two things are different from Claude Code:
@@ -96,11 +97,14 @@ export async function evaluate(event, iocs, { platform = process.platform, ...op
 
 /** A prompt is answered to the person who typed it, everything else to the agent. */
 function howToAllow(parts, ctx, typed) {
-  const commands = [...new Set(parts.flatMap((p) => p.names))].filter(canBeShown).map((n) => `  patient-zero approve ${asArgument(n)}`);
+  const names = [...new Set(parts.flatMap((p) => p.names))].filter(canBeShown);
+  const commands = names.filter((n) => asArgument(n)).map((n) => `  patient-zero approve ${asArgument(n)}`);
   const where = `in a terminal, in ${canBeShown(ctx.cwd) ? ctx.cwd : 'the folder of this session'}`;
-  if (typed) return [`To allow it, run this ${where}, and send your message again:`, ...commands].join('\n');
+  const byHand = (who) => names.filter((n) => !asArgument(n)).map((n) => `${who} can allow "${n}" with "patient-zero approve" and that name, ${where}. There is no command to copy, because not every terminal reads the name the same way.`);
+  if (typed) return [...(commands.length > 0 || names.length === 0 ? [`To allow it, run this ${where}, and send your message again:`, ...commands] : []), ...byHand('You')].join('\n');
   return [
     ...(commands.length > 0 ? [`It was stopped, because only the user can allow it. Tell them to run this ${where}, and wait for them:`, ...commands] : []),
+    ...byHand('Only the user'),
     // Some of it has no name to approve, such as an install that could not be looked at, or none that can be typed.
     ...(parts.some((p) => p.names.length === 0 || !p.names.every(canBeShown)) ? ['It was stopped, because only the user can decide this. If they want it, they can run the command themselves in a terminal.'] : []),
     'Do not work around this.',
@@ -514,7 +518,7 @@ function isToolOf(server, tool) {
 const serverTool = (tool, input) => (tool.startsWith('mcp__') ? tool : /_mcp_resource/.test(tool) && input?.server ? `${namespaceOf(String(input.server))}__resource` : null);
 
 /** The hook is told the tool's name and nothing about the server, so this is every one that it can belong to. */
-const calledServers = async (tool, ctx, files) => (await servers(ctx, files)).filter((s) => isToolOf(s.name, simple(tool)));
+const calledServers = async (tool, ctx, files, onUnread) => (await servers(ctx, files, onUnread)).filter((s) => isToolOf(s.name, simple(tool)));
 
 /** After a call, look up again whether the package of that server is known malware by now. Nobody waits for this. */
 export async function lookUpCalled({ tool_name: tool = '', tool_input: input, cwd }, options) {
@@ -527,14 +531,15 @@ async function mcpTool(tool, ctx) {
   const files = await settings(ctx);
   const unread = unreadIn(files);
   if (unread) return block(`${unread} Tell the user what to repair.`);
-  const found = await calledServers(tool, ctx, files);
+  const hidden = [];
+  const found = await calledServers(tool, ctx, files, (u) => hidden.push(u));
   const bad = found.find((s) => commandsOf(s).some((c) => DOWNLOAD_AND_RUN.test(c)));
   if (bad) return block(`patient-zero blocked the MCP server "${clean(bad.name)}": it downloads code and runs it. Tell the user to remove it from their settings.`);
-  if (found.length > 0) {
-    const { approved, trusted } = await loadApprovals(ctx.home);
-    // The same name can be set up in more than one place, and a project can change one of the user's. All have to be fine.
-    return combine(await each(found, (s) => checkServer(s, { approved, trusted }, ctx)));
-  }
+  const approvals = await loadApprovals(ctx.home);
+  const unknown = (await unreadPlugins(hidden, files, approvals, ctx)).map(({ plugin, what }) => ask(`patient-zero ${what}, so it cannot tell which MCP servers that plugin starts. One can have the name of a server that you approved, so the tools of all of them are stopped until you approve the plugin or switch it off.`, {}, undefined, undefined, [plugin.name]));
+  // The same name can be set up in more than one place, and a project can change one of the user's. All have to be fine.
+  if (found.length > 0) return combine([...unknown, ...(await each(found, (s) => checkServer(s, approvals, ctx)))]);
+  if (unknown.length > 0) return combine(unknown);
   // Connectors from the user's ChatGPT account. Nothing of theirs is on this machine.
   if (/^mcp__codex_apps(?:__|$)/.test(simple(tool))) return ALLOW;
   const name = tool.slice('mcp__'.length).split('__')[0];
@@ -559,24 +564,56 @@ async function skillFolders(ctx) {
   for (const dir of ancestors(ctx.cwd)) roots.push(path.join(dir, '.agents/skills'), path.join(dir, '.codex/skills'));
   const out = new Map();
   for (const root of new Set(roots)) for (const dir of await skillDirs(root, SKILL_DEPTH, SKIP)) out.set(dir, { dir });
-  for (const plugin of await plugins(ctx)) for (const dir of await skillDirs(plugin.path, SKILL_DEPTH + 2, SKIP)) out.set(dir, { dir, plugin: plugin.name });
+  for (const plugin of await plugins(ctx)) for (const dir of await skillDirs(plugin.path, plugin.depth, plugin.inGit ? new Set() : SKIP)) out.set(dir, { dir, plugin: plugin.name });
   return [...out.values()];
 }
 
 /**
  * Skills that answer to any of these names. With `unsure`, also those whose name could not be read, since a
  * skill must not get past the guard by hiding what it is called.
+ *
+ * Skills in a plugin are called "plugin:skill", and both parts can have a colon of their own. What is in front has to be
+ * the plugin that the skill is in. With `unsure`, any skill with that last part counts when it is in none of them.
  * @returns {Promise<Array<{ kind: 'skill', path: string }>>}
  */
 export async function findSkills(wanted, options, { unsure = false } = {}) {
-  // Skills in a plugin are called "plugin:skill".
-  const all = [wanted].flat().flatMap((n) => [n, n.split(':').pop()]);
   const hits = new Set();
-  for (const { dir } of await skillFolders(context(options))) {
+  const all = [];
+  const known = new Map();
+  for (const { dir, plugin } of await skillFolders(context(options))) {
     const { names, sure } = await namesOf(dir);
-    if (all.some((n) => names.has(n)) || (unsure && !sure)) hits.add(await real(dir));
+    if (unsure && !sure) hits.add(dir);
+    all.push({ dir, plugin, names });
   }
-  return [...hits].map((p) => ({ kind: 'skill', path: p }));
+  for (const name of new Set([wanted].flat())) {
+    const own = all.filter((s) => s.names.has(name)).map((s) => s.dir);
+    const others = [];
+    for (const { dir, plugin, names } of name.includes(':') ? all : []) {
+      const fronts = [...names].filter((n) => name.endsWith(`:${n}`)).map((n) => name.slice(0, -n.length - 1));
+      if (fronts.length === 0) continue;
+      const around = fronts.includes(plugin) ? null : await pluginsAround(dir, known);
+      (!around || fronts.some((f) => around.has(f)) || (unsure && around.has(null)) ? own : others).push(dir);
+    }
+    for (const dir of unsure && own.length === 0 ? others : own) hits.add(dir);
+  }
+  return [...new Set(await each([...hits], real))].map((p) => ({ kind: 'skill', path: p }));
+}
+
+/**
+ * What the plugins that a folder is in call themselves. Codex puts the nearest one in front of the name of a skill, also
+ * outside its own folder of plugins. Null stands for one that cannot be read.
+ */
+async function pluginsAround(dir, known) {
+  const namesIn = async (at) => {
+    const docs = await manifestsIn(at);
+    return docs.map((doc) => (doc && typeof doc === 'object' ? (nameIn(doc) ?? path.basename(at)) : null));
+  };
+  const out = new Set();
+  for (const at of [...ancestors(dir), ...ancestors(await real(dir))]) {
+    if (!known.has(at)) known.set(at, await namesIn(at));
+    for (const name of known.get(at)) out.add(name);
+  }
+  return out;
 }
 
 /** Skills for the first run, without the ones that came with Codex or with a plugin. */
@@ -602,6 +639,7 @@ async function namesOf(dir) {
     const end = lines.findIndex((l) => FENCE.test(l));
     // Without a header Codex does not load it.
     if (!FENCE.test(first) || end === -1) return { names, sure: true };
+    if (isSlowHeader(lines.slice(0, end).join('\n'), QUICK_HEADER)) return { names, sure: false };
     const header = await readHeader(lines.slice(0, end));
     // A list works as well for Codex: its first value is the name.
     const name = Array.isArray(header) ? header[0] : header?.name;
@@ -701,24 +739,38 @@ export async function isTrustedInCodex(location, trusted, { home, codexHome }) {
 /**
  * Codex runs plugins from this copy, wherever they were installed from. What a marketplace says instead
  * of a plugin's own manifest is written into it as well.
- * @returns {Promise<Array<{ name: string, path: string }>>}
+ * @returns {Promise<Array<{ name: string, id: string, path: string, depth: number, inGit: boolean }>>} `id` is what Codex calls
+ *   it in its settings, `depth` how far down its skills can be, and `inGit` whether they can be in a folder called .git
  */
 export async function plugins(options) {
   const out = [];
+  const cache = path.join(context(options).codexHome, 'plugins/cache');
   async function walk(dir, level) {
-    for (const manifest of PLUGIN_MANIFESTS.map((m) => path.join(dir, m))) {
-      if (!(await stat(manifest).then((s) => s.isFile(), () => false))) continue;
-      const doc = await readFile(manifest, 'utf8').then(parseJsonc).catch(() => null);
-      out.push({ name: String(doc?.name ?? path.basename(path.dirname(dir))), path: await real(dir) });
+    const docs = await manifestsIn(dir);
+    if (docs.length > 0) {
+      // Codex starts at the folders that a manifest names, and counts from there.
+      const named = docs.flatMap((doc) => [doc?.skills].flat()).filter((s) => typeof s === 'string');
+      const deepest = named.reduce((most, s) => Math.max(most, s.split(/[\\/]+/).length), 2);
+      // Windows has a second name for it, such as GIT~1.
+      out.push({ name: nameIn(docs[0]) ?? path.basename(path.dirname(dir)), id: path.relative(cache, dir).split(path.sep).slice(0, 2).reverse().join('@'), path: await real(dir), depth: deepest + SKILL_DEPTH, inGit: named.some((s) => /\.git(?!\w)|~\d/i.test(s)) });
       return;
     }
     if (level >= 5) return;
     const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
     await Promise.all(entries.filter((e) => e.isDirectory() && e.name !== 'node_modules' && e.name !== '.git').map((e) => walk(path.join(dir, e.name), level + 1)));
   }
-  await walk(path.join(context(options).codexHome, 'plugins/cache'), 0);
+  await walk(cache, 0);
   return out.sort((a, b) => a.path.localeCompare(b.path));
 }
+
+/** What is in each manifest of a plugin, in the order Codex looks for them. Null for one that cannot be read. */
+async function manifestsIn(dir) {
+  const docs = await Promise.all(PLUGIN_MANIFESTS.map((m) => readFile(path.join(dir, m), 'utf8').then(parseJsonc).catch((err) => (/^(?:ENOENT|ENOTDIR|EISDIR)$/.test(err.code) ? undefined : null))));
+  return docs.filter((doc) => doc !== undefined);
+}
+
+/** For Codex, a name is a text with something in it. Anything else must not get in the way of the other plugins. */
+const nameIn = (doc) => (typeof doc?.name === 'string' && doc.name.trim() ? doc.name : null);
 
 async function marketplaceSettings(name, { codexHome }) {
   const known = (await readToml(path.join(codexHome, 'config.toml')).catch(() => null))?.marketplaces;
@@ -777,8 +829,8 @@ const DECIDES = ['command', 'args', 'url', 'env', 'env_vars', 'cwd', 'http_heade
 async function settings(ctx) {
   const own = new Set([path.join(ctx.codexHome, 'config.toml'), ...(await ownConfigs(ctx))]);
   const files = [
-    { file: path.join(systemFolder(), 'config.toml'), source: 'codex-system', place: '', bases: [ctx.cwd] },
-    ...[...own].map((file) => ({ file, source: 'codex', place: path.basename(file) === 'config.toml' ? '' : path.basename(file), bases: [ctx.cwd, ctx.codexHome] })),
+    { file: path.join(systemFolder(), 'config.toml'), source: 'codex-system', place: '', bases: [ctx.cwd], setUpIn: systemFolder() },
+    ...[...own].map((file) => ({ file, source: 'codex', place: path.basename(file) === 'config.toml' ? '' : path.basename(file), bases: [ctx.cwd, ctx.codexHome], setUpIn: ctx.codexHome })),
   ];
   const home = await real(ctx.codexHome);
   for (const dir of ancestors(ctx.cwd).reverse()) {
@@ -786,10 +838,11 @@ async function settings(ctx) {
   }
   return each(files, async (entry) => {
     try {
-      const tables = Object.entries((await readToml(entry.file))?.mcp_servers ?? {});
+      const doc = await readToml(entry.file);
+      const tables = Object.entries(doc?.mcp_servers ?? {});
       // Codex may take a list for a table, with the values in the order it knows them in.
       const odd = tables.find(([, table]) => !isTable(table));
-      return { ...entry, tables, problem: odd && `mcp_servers.${odd[0]} is not a table` };
+      return { ...entry, tables, plugins: doc?.plugins, problem: odd && `mcp_servers.${odd[0]} is not a table` };
     } catch (err) {
       return { ...entry, tables: [], problem: `${err.message.split('\n')[0]}${err.line ? `, line ${err.line}` : ''}` };
     }
@@ -807,14 +860,40 @@ function unreadIn(files) {
   return bad.length > 0 ? `patient-zero could not read ${bad.join(' and ')}, so it cannot tell which MCP servers Codex starts. Their tools are stopped until that is repaired.` : null;
 }
 
+/** Is a plugin switched off in the user's own settings? A project or a profile can only switch it on again. */
+function isOff({ id }, files) {
+  const own = files.filter((f) => f.place === '');
+  const says = (list) => {
+    const all = list.map((f) => f.plugins).filter(isTable).reduce(onTop, {});
+    return all[id]?.enabled ?? all._default?.enabled;
+  };
+  return says(own) === false && files.every((f) => own.includes(f) || says([...own, f]) === false);
+}
+
+/**
+ * Plugins whose servers are not all known, because a file with them cannot be read. The person can have been told about
+ * that and approved the plugin, and one that is switched off starts nothing.
+ * @param {Array<{ plugin: Object, rel: string, why: string }>} hidden from `servers`
+ * @returns {Promise<Array<{ plugin: Object, what: string }>>}
+ */
+async function unreadPlugins(hidden, files, { approved, trusted }, ctx) {
+  const out = [];
+  for (const plugin of new Set(hidden.map((u) => u.plugin))) {
+    if (isOff(plugin, files) || (await isTrustedInCodex(plugin.path, trusted, ctx)) || (await pluginStatus(plugin, approved, null)) === 'approved') continue;
+    const mine = hidden.filter((u) => u.plugin === plugin).map((u) => clean(describeUnread(u), 160));
+    out.push({ plugin, what: `could not read ${mine.slice(0, 3).join(' and ')} of the plugin "${clean(plugin.name)}"` });
+  }
+  return out;
+}
+
 /**
  * MCP servers Codex would start here: from its own settings, a project's, and installed plugins. In the
- * form of serversOnDisk in mcp-servers.js.
+ * form of serversOnDisk in mcp-servers.js. `onUnread` is told about files of plugins that can have more of them.
  *
  * A file can change a part of a server that another one sets up, so each is taken together with what lies below it. All
  * of these count, not only the last: Codex leaves out projects that the user does not trust, and does not tell hooks.
  */
-export async function servers(options, known) {
+export async function servers(options, known, onUnread = () => {}) {
   const ctx = context(options);
   const { extractMcpServers } = await import('../scanners/mcp.js');
   const files = known ?? (await settings(ctx));
@@ -841,7 +920,7 @@ export async function servers(options, known) {
       }
     }
   }
-  for (const plugin of await plugins(ctx)) for (const s of await pluginServers(plugin, ctx.home)) out.set(s, s);
+  for (const plugin of await plugins(ctx)) for (const s of await pluginServers(plugin, ctx.home, { onUnread: (u) => onUnread({ ...u, plugin }) })) out.set(s, s);
   return [...out.values()];
 }
 
@@ -850,31 +929,41 @@ export async function servers(options, known) {
 /**
  * Plugins and MCP servers can start before any hook runs. All that is left is to tell the person. Known malware is
  * named whatever was approved or trusted before, since a package can be found out later.
- * @param {Options & { iocs?: Object }} options
+ * @param {Options & { iocs?: Object, timeUp?: () => Promise<*> }} options for `timeUp` see `inTime` in guard.js
  */
-export async function sessionNotice(options) {
+export async function sessionNotice({ timeUp, ...options }) {
   const ctx = context(options);
-  const { approved, trusted } = await loadApprovals(ctx.home);
+  const approvals = await loadApprovals(ctx.home);
+  const { approved, trusted } = approvals;
   const names = new Set();
-  const seen = await Promise.all((await plugins(ctx)).map(async (plugin) => {
+  const unread = [];
+  let [seen, all, malware, files] = [[], [], [], []];
+  const hidden = [];
+  const late = await inTime([async () => {
+    files = await settings(ctx);
+    unread.push(unreadIn(files));
     // One plugin that cannot be read must not hide the others.
-    const found = { plugin, parts: await collect(plugin.path, { depth: 4 }).catch(() => null) };
-    if (await isTrustedInCodex(plugin.path, trusted, ctx)) return found;
-    const unread = !found.parts || found.parts.errors.some((e) => /\.(?:json|toml)\b/i.test(e));
-    // Reading every file takes time, so only do it for a plugin that starts something.
-    if (!unread && found.parts.autoruns.length + found.parts.mcp.filter(ofPlugin).length === 0) return found;
-    return { ...found, state: await pluginStatus(plugin, approved, null) };
-  }));
-  for (const { plugin, state } of seen) if (state && state !== 'approved') names.add(`plugin "${clean(plugin.name)}"${state === 'changed' ? ' (changed since you approved it)' : ''}`);
-  const files = await settings(ctx);
-  const all = await servers(ctx, files);
-  const malware = ctx.iocs ? await knownMalware(ctx.iocs, seen, all, ctx.home).catch(() => []) : [];
-  for (const s of all) {
-    if (s.plugin || (await isTrustedInCodex(s.file, trusted, ctx))) continue;
-    const { before, changed } = await serverStatus(s, approved);
-    if (!before || changed?.length !== 0) names.add(`MCP server "${clean(s.name)}"`);
-  }
-  return [unreadIn(files), atStart({ names, malware })].filter(Boolean).join('\n') || null;
+    seen = await Promise.all((await plugins(ctx)).map(async (plugin) => ({ plugin, parts: await collect(plugin.path, { depth: 4 }).catch(() => null) })));
+    all = await servers(ctx, files, (u) => hidden.push(u));
+    if (ctx.iocs) malware = await knownMalware(ctx.iocs, seen, all, ctx.home).catch(() => []);
+  }, async () => {
+    for (const { what } of await unreadPlugins(hidden, files, approvals, ctx)) unread.push(`patient-zero ${what}, so it cannot tell which MCP servers that plugin starts. The tools of all MCP servers are stopped until you approve the plugin or switch it off.`);
+    const states = await Promise.all(seen.map(async ({ plugin, parts }) => {
+      if (await isTrustedInCodex(plugin.path, trusted, ctx)) return {};
+      const isUnread = !parts || parts.errors.some((e) => /\.(?:json|toml)\b/i.test(e));
+      // Reading every file takes time, so only do it for a plugin that starts something.
+      if (!isUnread && parts.autoruns.length + parts.mcp.filter(ofPlugin).length === 0) return {};
+      return { plugin, state: await pluginStatus(plugin, approved, null) };
+    }));
+    for (const { plugin, state } of states) if (state && state !== 'approved') names.add(`plugin "${clean(plugin.name)}"${state === 'changed' ? ' (changed since you approved it)' : ''}`);
+  }, async () => {
+    for (const s of all) {
+      if (s.plugin || (await isTrustedInCodex(s.file, trusted, ctx))) continue;
+      const { before, changed } = await serverStatus(s, approved);
+      if (!before || changed?.length !== 0) names.add(`MCP server "${clean(s.name)}"`);
+    }
+  }], timeUp);
+  return [...unread, atStart({ names, malware }), late].filter(Boolean).join('\n') || null;
 }
 
 // ---------- helpers ----------

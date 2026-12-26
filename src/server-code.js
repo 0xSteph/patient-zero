@@ -44,11 +44,11 @@ const OWN_DATA = /\.(?:db\d?|sqlite\d?|duckdb|log|jsonl)$/i;
 const TAKES_KEYS = /^(?:-{1,2}[\w-]{0,40}(?:env|secret|cred|key|token|cert)[\w-]{0,40}|source|\.)$/i;
 
 /**
- * @param {{ command?: string, args: string[], headersHelper?: string, env?: Object, cwd?: string, bases: string[], source?: string, home?: string }} s
- *   `bases` are the folders its commands can be started from
+ * @param {{ command?: string, args: string[], headersHelper?: string, env?: Object, cwd?: string, bases: string[], setUpIn?: string, source?: string, home?: string }} s
+ *   `bases` are the folders its commands can be started from, and `setUpIn` the one with its settings when that is not the first
  * @returns {Promise<Map<string, string>>} the hash of each part, by a name that a person can read
  */
-export async function localCode({ command, args, headersHelper, env, cwd, bases, source, home = homedir() }) {
+export async function localCode({ command, args, headersHelper, env, cwd, bases, setUpIn = bases[0], source, home = homedir() }) {
   const found = new Map();
   const seen = new Set();
   const disk = diskNear(bases);
@@ -76,7 +76,7 @@ export async function localCode({ command, args, headersHelper, env, cwd, bases,
   const modules = typeof env?.PYTHONPATH === 'string' ? env.PYTHONPATH.split(path.delimiter).filter(Boolean).slice(0, MAX_FOLDERS).map(expand) : [];
 
   /** The program itself, when it comes with the server. One of the system or in the home folder is updated by others. */
-  const isOwn = (program) => /[\\/]/.test(program) && (!path.isAbsolute(program) || (path.relative(home, bases[0]) !== '' && within(bases[0], program)));
+  const isOwn = (program) => /[\\/]/.test(program) && (!path.isAbsolute(program) || (path.relative(home, setUpIn) !== '' && within(setUpIn, program)));
 
   /** `line` is the same command as a shell reads it. */
   const read = async (words, line, places) => {

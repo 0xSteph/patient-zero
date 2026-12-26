@@ -55,7 +55,7 @@ export async function scan(iocs, options = {}) {
     configsFound += 1;
 
     try {
-      const found = extractMcpServers(filePath.endsWith('.toml') ? (await import('smol-toml')).parse(raw) : parseJsonc(raw));
+      const found = extractMcpServers(filePath.endsWith('.toml') ? (await import('smol-toml')).parse(raw) : parseJsonc(raw), { plain: path.basename(filePath) === '.mcp.json' });
       servers.push(...found.map((server) => ({ config: filePath, server })));
       configsParsed += 1;
     } catch (err) {
@@ -106,8 +106,9 @@ function compile(indicator) {
  *   { projects: { <dir>: { mcpServers } } }   Claude Code per-project servers in ~/.claude.json
  *   { servers: {...} }, { mcp: { servers } }  VS Code, older Cursor
  *   [mcp_servers.<name>]                      Codex config.toml
+ *   { <name>: {...} }                         a plugin's own file, only with `plain`: in other settings that can be anything
  */
-export function extractMcpServers(doc) {
+export function extractMcpServers(doc, { plain: bare = false } = {}) {
   if (!doc || typeof doc !== 'object') return [];
   const groups = [
     doc.mcpServers,
@@ -115,6 +116,7 @@ export function extractMcpServers(doc) {
     doc.servers,
     doc.mcp?.servers,
     ...Object.values(doc.projects ?? {}).map((p) => p?.mcpServers),
+    ...(bare ? [Object.fromEntries(Object.entries(doc).filter(([, s]) => isServer(s)))] : []),
   ];
   return groups.flatMap((group) => {
     if (!group || typeof group !== 'object') return [];
@@ -134,6 +136,8 @@ export function extractMcpServers(doc) {
       }));
   });
 }
+
+const isServer = (s) => typeof s?.command === 'string' || typeof s?.url === 'string';
 
 /**
  * Settings can hold anything where a text belongs. Some objects cannot be turned into text at all,

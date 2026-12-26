@@ -7,7 +7,7 @@ import { MANAGED } from './guard-installer.js';
 import { parseJsonc } from './jsonc.js';
 import { within } from './mods.js';
 import { githubRepo } from './source-age.js';
-import { frontmatter } from './text.js';
+import { frontmatter, isSlowHeader } from './text.js';
 
 const SKIP = new Set(['node_modules', '.git', '__pycache__', '.venv', 'venv']);
 /** How far to look for skills in the subfolders of a project. Those that git tracks are found at any depth. */
@@ -217,7 +217,7 @@ async function commandFiles(root, leaf, depth) {
  * How much of a file is read to find the end of its header. The first is also the longest header that is read as YAML,
  * because one that was made for it can keep a YAML reader busy for minutes.
  */
-const QUICK_HEADER = 8 * 1024;
+export const QUICK_HEADER = 8 * 1024;
 const MAX_HEADER = 256 * 1024;
 const PLAIN_NAME = /^name\s*:\s*(\S.*)$/gm;
 /** Without a backslash, a type, an anchor or a block, YAML and a simple reading agree. */
@@ -249,7 +249,7 @@ async function declaredNames(file) {
     const names = found.map((v) => v.replace(/^(["'])(.*)\1$/, '$2'));
     const plain = PLAIN_START.test(header) && !UNUSUAL_KEY.test(header) && found.every((v) => PLAIN_VALUE.test(v));
     if (names.length > 0 ? plain : !/\bname\b|\\/.test(header)) return { names, unclear: false };
-    if (header.length > QUICK_HEADER) return { names, unclear: true };
+    if (isSlowHeader(header, QUICK_HEADER)) return { names, unclear: true };
     try {
       const { name } = (await import('yaml')).parse(header, { merge: true, logLevel: 'error' }) ?? {};
       return { names: [...names, String(name ?? '').trim()].filter(Boolean), unclear: false };

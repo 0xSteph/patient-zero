@@ -77,9 +77,15 @@ async function agentServers({ home, cwd }) {
 /** Is a server in a plugin loaded with it? Agents in a .claude folder are for work on the plugin itself. */
 export const ofPlugin = ({ rel }) => !/\.md$/i.test(rel);
 
-/** The servers a plugin brings along, also those that only its marketplace names. */
-export async function pluginServers(plugin, home) {
-  const { mcp } = await collect(plugin.path, { depth: 2 });
+/**
+ * The servers a plugin brings along, also those that only its marketplace names.
+ * @param {{ onUnread?: (file: { rel: string, why: string, error?: string }) => void }} [options] `onUnread` is told about files of
+ *   the plugin that can have servers and could not be read. Such a file further down belongs to an example or a test
+ */
+export async function pluginServers(plugin, home, { onUnread = () => {} } = {}) {
+  const { mcp, unreadServers } = await collect(plugin.path, { depth: 2 });
+  // A link that a manifest names is noted twice.
+  for (const unread of new Map(unreadServers.filter((u) => u.base === '.').map((u) => [u.rel, u])).values()) onUnread(unread);
   const found = mcp.filter(ofPlugin).map((m) => ({ ...m, place: plugin.path }));
   for (const { entry } of (await addedByMarketplace(plugin, home))?.hits ?? []) {
     for (const m of (await partsOfEntry(plugin.path, { mcpServers: entry.mcpServers }, MANIFEST)).mcp) {
@@ -169,7 +175,7 @@ export async function serverParts(s) {
  * asked about in each of them again.
  */
 async function registriesOf(s) {
-  const packages = await withRegistry(packagesOfServer(s), { ...s, bases: (s.bases ?? []).slice(0, 1) }, commandsOf(s).join(' '));
+  const packages = await withRegistry(packagesOfServer(s), { ...s, bases: s.setUpIn ? [s.setUpIn] : (s.bases ?? []).slice(0, 1) }, commandsOf(s).join(' '));
   return packages.filter((pkg) => pkg.server).map((pkg) => [pkg.name, pkg.server]);
 }
 

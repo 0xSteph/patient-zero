@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { useClaudeDir } from '../claude-dir.js';
-import { below, DEADLINE_MS, inParts, isRelevantCommand, option, readings, realHome } from '../guard-run.js';
+import { below, DEADLINE_MS, inParts, isRelevantCommand, NOTICE_MS, option, readings, realHome } from '../guard-run.js';
 
 /** The hook process for Codex. Everything heavy is loaded only when an event needs it. */
 
@@ -66,9 +66,10 @@ export async function runCodexHook(raw, args) {
     const { loadIocs, refreshIocs } = await import('../ioc-loader.js');
     const lists = { offline, ignoreEnv: true, cacheDir: path.join(home, '.patient-zero/cache') };
     if (name === 'SessionStart') {
+      const timeUp = new Promise((resolve) => setTimeout(resolve, NOTICE_MS));
       // Whatever list is here already. A new session does not wait for a newer one.
       const { iocs } = await loadIocs({ ...lists, fetchFn: async () => Promise.reject(new Error('not now')) });
-      const notice = await codex.sessionNotice({ home, codexHome, cwd: event.cwd, iocs }).catch(() => null);
+      const notice = await codex.sessionNotice({ home, codexHome, cwd: event.cwd, iocs, timeUp: () => timeUp }).catch(() => null);
       return notice ? reply({ systemMessage: notice }) : finish(0);
     }
     if (name === 'PostToolUse') {

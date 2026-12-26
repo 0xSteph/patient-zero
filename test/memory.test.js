@@ -59,6 +59,13 @@ test('names: a header that cannot be read makes a built-in name a question, once
     assert.doesNotMatch((await w.see(skill('tidy'))).reason, /of its own/);
   }));
 
+test('names: a header with many lists and keys inside each other is not read, so the skill can have any name', () =>
+  world({ [IN]: headed('"name": x\ny:\n  ? - ? - ? - z', 'Tidy.') }, async (w) => {
+    assert.equal((await w.see(skill('verify'))).decision, 'ask');
+    await write(w.dir, { [IN]: headed('"name": x\ny:\n  - - - z', 'Tidy.') });
+    assert.equal((await w.see(skill('verify'))).decision, 'allow');
+  }));
+
 test('names: a header that is only untidy does not make built-in names a question', () =>
   world(
     {
