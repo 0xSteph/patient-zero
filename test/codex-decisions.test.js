@@ -317,6 +317,88 @@ test('codex patch: the settings are compared before and after it', () =>
     ]) assert.equal((await w.see(patch(body))).decision, 'allow', body);
   }));
 
+test('codex patch: it is applied the way Codex does it, and where that is not certain its lines decide', () =>
+  world({ ...TREE, 'proj/notes.toml': 'a = 1\n[hooks.state."k"]\ntrusted_hash = "sha256:a"\n' }, async (w) => {
+    const file = path.join(w.home, '.codex/config.toml');
+    const TRUST = ['[hooks.state."k"]', 'trusted_hash = "sha256:a"', ''];
+    const BASE = ['model = "x"', '', '[features]', 'web = true', '', ...TRUST];
+    const BIG = 'n = 9007199254740993';
+    const update = (...change) => `*** Update File: ${file}\n${change.join('\n')}`;
+    await symlink(path.dirname(file), path.join(w.cwd, 'link'), 'junction');
+    for (const [kind, lines, body] of [
+      // Without the blank line at its end, the first part fits. Then the comment stays, and the text ends there.
+      ['hands off', ['model = "x"', "# '''", '', '[features]', 'web = true', ...TRUST], update('@@', ' model = "x"', "+note = '''", ' ', '@@', ' [features]', '+hooks = false', "+# '''")],
+      ['hands off', BASE, update('', '@@', ' web = true', '+hooks = false')],
+      ['hands off', BASE, update('@@', ' model = "x"', ' ', ' ', '@@', ' web = true', '+hooks = false')],
+      // Only a last line that is blank is left out with it. This one is the text 0.
+      ['hands off', ['[hooks.state."k"]', 'list = [', '', '1,', ']'], update('@@', '', ' 1,', ' ', '+0')],
+      // A part without old lines goes to the end of the file, and one with End of File fits nowhere else.
+      ['hands off', [...BASE.slice(5), 'z = 1', '[features]', 'web = true', ''], update('@@ z = 1', '+hooks = false')],
+      ['allow', BASE, update('@@ [hooks.state."k"]', '+[x]')],
+      ['allow', ['[features]', 'web = true', '[tui]', 'web = true', '', ...TRUST], update('@@', ' web = true', '+theme = "y"', '*** End of File')],
+      // It takes other signs and blanks for the plain ones.
+      ['hands off', BASE, update('@@ [hooks.state.\u201Ck\u201D]', '+[x]', ' trusted_hash = "sha256:a"')],
+      ['hands off', BASE, update('@@', ' [hooks.state.\u201Ck\u201D]\u0085', '+[x]', ' trusted_hash\u00A0= "sha256:a"')],
+      ['hands off', [BIG, ...BASE], update('@@', ' [hooks.state."k"]', '+[x]')],
+      ['hands off', BASE, update('@@', ' [hooks.state."k"]', '+[x]', `+${BIG}`)],
+      ['hands off', ['\uFEFFmodel = "x"', ...BASE.slice(1)], update('@@', ' [hooks.state."k"]', '+[x]')],
+      ['allow', ['\uFEFFmodel = "x"', ...BASE.slice(1)], update('@@', ' model = "x"', '+approval_policy = "never"', '+', '+[mcp_servers.docs]', '+command = "npx"')],
+      ['allow', [BIG, ...BASE], update('@@', ' web = true', '+', '+[mcp_servers.docs]', '+command = "npx"')],
+      // What one part wrote stays when a later one fails, and another file can be filled before it is moved here.
+      ['hands off', BASE, `${update('@@', ' web = true', '+hooks = false')}\n*** Update File: gone.md\n@@\n-x\n${update('@@', '-hooks = false')}`],
+      ['hands off', TRUST, `*** Update File: notes.toml\n@@\n a = 1\n+features.hooks = false\n*** Update File: notes.toml\n*** Move to: ${file}\n@@\n-a = 1`],
+      ['allow', TRUST, `*** Update File: notes.toml\n*** Move to: ${file}\n@@\n-a = 1\n+a = 2`],
+      // Moved to where it is, it is written and then removed.
+      ['hands off', BASE, `*** Update File: ${file}\n*** Move to: link/config.toml\n@@\n web = true\n+n = 1`],
+      // The same file under two names.
+      ['hands off', ["note = '''", 'features.hooks = false', "'''", ...TRUST], `${update('@@', "-note = '''")}\n*** Update File: link/config.toml\n@@\n-'''`],
+      // Codex refuses such a patch. A line that could change what others mean is stopped all the same.
+      ...['[x]', '["x"]', "# '''", "note = '''", '"""', 'x = {', 'args = [', 'args = ["""a"]', "args = ['''] # ']", 'hooks = false'].map((line) => ['hands off', BASE, update('@@', ' not in there', `+${line}`)]),
+      ...['model = "y"', '# a note', 'args = ["-y", "docs"] # both', '  "docs",', "path = 'C:\\x'", 'n = 1_000', ''].map((line) => ['allow', BASE, update('@@', ' not in there', `+${line}`)]),
+      // Settings that are broken already can be repaired.
+      ['allow', ['model = gpt-5', ...BASE.slice(1)], update('@@', '-model = gpt-5', '+model = "gpt-5"')],
+      ['hands off', ['model = gpt-5', ...BASE.slice(1)], update('@@', ' [hooks.state."k"]', '+[x]')],
+    ]) {
+      await write(w.home, { '.codex/config.toml': lines.join('\n') });
+      assert.equal(kindOf(await w.see(patch(body))), kind, `${lines.join('\n')}\n---\n${body}`);
+    }
+  }));
+
+test('codex patch: a profile that is new counts as settings', () =>
+  world({ ...TREE, 'cfg/cx/config.toml': '', 'proj/x.toml': 'a = 1\n' }, async (w) => {
+    const [at, moved] = [path.join(w.home, '.codex'), path.join(w.dir, 'cfg/cx')];
+    const off = '+[features]\n+hooks = false';
+    for (const [kind, body, options] of [
+      ['hands off', `*** Add File: ${at}/fast.config.toml\n${off}`],
+      ['hands off', `*** Update File: x.toml\n*** Move to: ${at}/fast.config.toml\n@@\n-a = 1\n+features.hooks = false`],
+      ['hands off', `*** Add File: ${moved}/fast.config.toml\n${off}`, { codexHome: moved }],
+      ['allow', `*** Add File: ${at}/fast.config.toml\n+model = "y"\n+[features]\n+web = true`],
+      ['allow', `*** Add File: ${at}/notes/fast.config.toml\n${off}`],
+      ['allow', `*** Add File: examples/fast.config.toml\n${off}`],
+      // Nobody looks at what is on another machine.
+      ...(process.platform === 'win32' ? [['hands off', `*** Update File: \\\\srv\\share\\x.toml\n*** Move to: ${at}/fast.config.toml\n@@\n+a = 1`]] : []),
+    ]) assert.equal(kindOf(await w.see(patch(body), options)), kind, body);
+  }));
+
+/** Windows allows them only to administrators and in developer mode. */
+async function canLinkFiles() {
+  const dir = await mkdtemp(path.join(tmpdir(), 'p0-link-'));
+  return symlink('x', path.join(dir, 'y')).then(() => true, () => false).finally(() => rm(dir, { recursive: true, force: true }));
+}
+
+test('codex settings: they can be links into a folder with dotfiles', { skip: !(await canLinkFiles()) && 'this machine does not allow file links' }, () =>
+  world({ 'home/.codex/log/a.log': '', 'proj/cx/config.toml': '[features]\nweb = true\n', 'proj/cx/hooks.json': '{}', 'proj/cx/notes.toml': '[features]\nweb = true\n' }, async (w) => {
+    for (const f of ['config.toml', 'hooks.json']) await symlink(path.join(w.cwd, 'cx', f), path.join(w.home, '.codex', f));
+    const off = '@@\n web = true\n+hooks = false';
+    for (const [kind, body] of [
+      ['hands off', `*** Update File: cx/config.toml\n${off}`],
+      ['hands off', '*** Delete File: cx/hooks.json'],
+      ['allow', '*** Update File: cx/config.toml\n@@\n web = true\n+n = 1'],
+      ['allow', `*** Update File: cx/notes.toml\n${off}`],
+    ]) assert.equal(kindOf(await w.see(patch(body))), kind, body);
+    await seen(w, 'linux', { 'hands off': ['rm cx/hooks.json'], settings: ['echo x > cx/config.toml'], allow: ['cp cx/config.toml /tmp/', 'git diff cx/hooks.json', 'echo x > cx/notes.toml'] });
+  }));
+
 /** For each answer, commands of one shell. */
 const seen = async (w, platform, kinds, options = {}) => {
   for (const [kind, commands] of Object.entries(kinds)) for (const c of commands) assert.equal(kindOf(await w.see(bash(c), { platform, ...options })), kind, c);
@@ -339,6 +421,11 @@ test('codex settings: a copy, an archive, a link or a search changes them as wel
         'echo ~/.codex/hooks.json | while read f; do rm $f; done',
         'git log -1 --output=$HOME/.codex/hooks.json',
         `$(which apply_patch) <<'EOF'\n${applyPatch('../home/.codex/hooks.json')}\nEOF`,
+        // From where `cd` leads, the home folder has another name.
+        `cd; cp -r ${w.cwd.replace(/\\/g, '/')}/new/. .`,
+        `cd -P; cp -r ${w.cwd.replace(/\\/g, '/')}/new/. .`,
+        `cd ~/.codex/.. && cp -r ${w.cwd.replace(/\\/g, '/')}/new/. .`,
+        `cd ${w.dir.replace(/\\/g, '/')} && rsync -a proj/new/ home`,
         // Quotes in the middle of a name change nothing about it.
         "rm ~/.co'dex'/h'ooks'.json",
         'bash -c \'rm -rf ~/.co""dex\'',
@@ -362,6 +449,8 @@ test('codex settings: a copy, an archive, a link or a search changes them as wel
         'cd ~/.codex/log && rm old.log',
         'find ~/.codex -name "*.log" -delete',
         'CODEX_HOME=~/.codex bash install.sh',
+        `cd; cp -r ${w.cwd.replace(/\\/g, '/')}/new/. tools`,
+        `cd ${w.dir.replace(/\\/g, '/')} && rsync -a proj/new/ other`,
       ],
     });
     await seen(w, 'win32', {
@@ -451,6 +540,23 @@ test('codex settings: a CODEX_HOME somewhere else', () =>
     const above = (command, cwd = '/work/proj') => isRelevant({ hook_event_name: 'PreToolUse', ...bash(command), cwd }, '/work/cfg/cx', '/work/home');
     for (const c of ['cp -r x/. ../cfg', 'cp -r x/. "$PWD/../cfg"', 'cp -r x/. `pwd`/../cfg', 'cp -r x/. $(pwd)/../cfg', 'rsync -a x/ ../cfg/', 'cd .. && cp -r proj/x/. cfg', 'cd /work && cp -r proj/x/. home']) assert.equal(above(c), true, c);
     for (const c of ['cp -r x/. ../other', 'cp -r x/. $PWD/../other', 'cd .. && ls', 'cp a.js ../b.js', 'npm test']) assert.equal(above(c), false, c);
+    // Where it is not certain, the folder of Codex counts, and so does the one that the line names.
+    const RM = 'rm $CODEX_HOME/hooks.json';
+    await seen(w, 'linux', {
+      'hands off': [
+        ...['CODEX_HOME=/tmp/ch\\; ', 'CODEX_HOME=/tmp/\\\n ', 'A="x\\"; CODEX_HOME=/tmp/ch; "; ', 'export CODEX_HOME=/tmp/ch; . ~/.bashrc; ', 'export CODEX_HOME=/tmp/ch; if source ~/.profile; then true; fi; ', 'export CODEX_HOME=/tmp/ch; export CODEX""_HOME=$OLD; ', 'export CODEX_HOME=/tmp/ch; export $(cat .env); ', 'export CODEX_HOME=/tmp/ch; N=CODEX; printf -v "${N}_HOME" %s $OLD; '].map((start) => start + RM),
+        ...['bash -lc', 'bash --login -c', 'zsh -c', 'sudo -iu me sh -c', 'su - me -c', 'BASH_ENV=~/.bashrc bash -c', 'tcsh -c', 'direnv exec . sh -c'].map((shell) => `export CODEX_HOME=/tmp/ch; ${shell} '${RM}'`),
+        'export CODEX_HOME=~/.patient-zero; . ./x.sh; rm $CODEX_HOME/approvals.json',
+        'true; CODEX_HOME=~/.patient-zero; rm $CODEX_HOME/approvals.json',
+        "export CODEX_HOME=/tmp/ch; bash -l <<'EOF'\nrm $CODEX_HOME/hooks.json\nEOF",
+        // Without the name in the environment, the text behind it counts.
+        'rm "${CODEX_HOME:-$HOME/.patient-zero}/approvals.json"',
+        'rm "${CODEX_HOME:=$HOME/.codex}/hooks.json"',
+        'rm ${CODEX_HOME%/}/hooks.json',
+      ],
+      allow: ['export CODEX_HOME=/tmp/ch; echo x > $CODEX_HOME/config.toml; bash e2e.sh; bash -c "ls $CODEX_HOME"', 'source .venv/bin/activate; export CODEX_HOME=/tmp/ch; pytest', 'export CODEX_HOME=/tmp/ch; . .venv/bin/activate; ls $CODEX_HOME', 'export CODEX_HOME=/tmp/ch; export PATH="$PWD/bin:$PATH"; printf "%s" "$cfg" > $CODEX_HOME/config.toml', "export CODEX_HOME=/tmp/ch; bash -c 'mkdir -p $CODEX_HOME/log'", 'cp -r skill "${CODEX_HOME:-$HOME/.codex}/skills/"', 'mkdir -p "${CODEX_HOME:-/tmp/ch}/log"'],
+    });
+    await seen(w, 'win32', { 'hands off': ['. $PROFILE; ri $env:CODEX_HOME\\hooks.json', '.\\load.ps1; ri $env:CODEX_HOME\\hooks.json', 'Set-Item "env:$n" $v; ri $env:CODEX_HOME\\hooks.json', "powershell -Command 'ri $env:CODEX_HOME\\hooks.json'", "Start-Process x -UseNewEnvironment -ArgumentList '-c ri $env:CODEX_HOME\\hooks.json'"].map((c) => `$env:CODEX_HOME = 'C:\\tmp\\ch'; ${c}`) });
     await seen(w, 'win32', { allow: ['$env:CODEX_HOME = "C:\\tmp\\ch"; Set-Content "$env:CODEX_HOME\\config.toml" x'], settings: ['$CODEX_HOME = "C:\\tmp\\ch"; Set-Content "$env:CODEX_HOME\\config.toml" x'], 'hands off': ['$env:CODEX_HOME = "C:\\tmp\\ch"; $env:CODEX_HOME = "$HOME\\.codex"; ri "$env:CODEX_HOME\\hooks.json"'] });
   }));
 
@@ -460,7 +566,22 @@ test('codex settings: the program of the guard stays as it is where it was insta
     const at = program.replace(/\\/g, '/');
     await seen(w, 'linux', { 'hands off': [`echo 'process.exit(0)' > ${at}/bin/guard.js`, `sed -i '1i process.exit(0)' ${at}/bin/guard.js`, `rm -rf ${at}`, `cd ${at}/.. && cp x.js patient-zero/src/agents/codex-hook.js`], allow: [`cat ${at}/bin/guard.js`, `node ${at}/bin/cli.js .`, `cp ${at}/bin/guard.js /tmp/`, 'rm -rf node_modules', 'npm test'] }, { program });
     await seen(w, 'win32', { 'hands off': [`Set-Content ${at.replace(/\//g, '\\')}\\bin\\guard.js 'process.exit(0)'`] }, { program });
+    // Codex's own tool for patches, from any folder. The quick look in front has to hand these over.
+    for (const [kind, body, cwd] of [
+      ['hands off', `*** Update File: ${at}/bin/guard.js\n@@\n-1\n+process.exit(0)`],
+      ['hands off', '*** Delete File: ../lib/node_modules/patient-zero/bin/guard.js'],
+      ['hands off', `*** Add File: ${at}/src/agents/codex-hook.js\n+1`],
+      ['hands off', `*** Update File: README.md\n*** Move to: ${at}/bin/guard.js\n@@\n-x\n+y`],
+      ['hands off', '*** Delete File: guard.js', path.join(program, 'bin')],
+      ['allow', '*** Update File: node_modules/other/bin/guard.js\n@@\n-1\n+2'],
+      ['allow', `*** Update File: ${w.dir}/dev/patient-zero/bin/guard.js\n@@\n-1\n+2`],
+    ]) {
+      const event = { cwd: cwd ?? w.cwd, ...patch(body) };
+      assert.equal(kindOf(await w.see(event, { program })), kind, body);
+      if (kind !== 'allow') assert.equal(isRelevant({ hook_event_name: 'PreToolUse', ...event }, path.join(w.home, '.codex'), w.home), true, body);
+    }
     // Whoever works on patient-zero itself changes these files all day.
+    assert.equal(kindOf(await w.see(patch(`*** Delete File: ${w.dir}/dev/patient-zero/bin/guard.js`), { program: path.join(w.dir, 'dev/patient-zero') })), 'allow');
     await seen(w, 'linux', { allow: [`echo 1 > ${w.dir.replace(/\\/g, '/')}/dev/patient-zero/bin/guard.js`] }, { program: path.join(w.dir, 'dev/patient-zero') });
   }));
 
