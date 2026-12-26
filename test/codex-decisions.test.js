@@ -15,6 +15,7 @@ import { plainPath } from '../src/command-paths.js';
 import { evaluate as evaluateClaude } from '../src/guard.js';
 import { asArgument } from '../src/text.js';
 import { BAD, FETCH_AND_RUN, gitIn, iocs, ROOT, SKILL, write } from './fixtures/guard-world.js';
+import { hiddenIn } from './fixtures/spellings.js';
 
 // What the guard for Codex shares with the one for Claude Code: how commands are read, what an approval
 // covers, and what happens when something cannot be checked. codex-guard.test.js has the parts of its own.
@@ -176,15 +177,20 @@ for (const platform of ['linux', 'win32']) {
     }));
 }
 
+/** More than are remembered one by one. */
+const NAMES = Array.from({ length: 40 }, (_, i) => `n${i}`).join(' ');
+
 test('codex commands: braces make words in sh, and `*/` leaves out .codex in a loop', () =>
   world({ ...TREE, 'proj/.codex/config.toml': '', 'proj/crates/a/config.toml': '' }, async (w) => {
     const inLoop = (list) => `for d in ${list}; do (cd "$d" && sed -i 's/a/b/' config.toml); done`;
     for (const [kind, commands] of Object.entries({
-      'new skill': ['{node,$HOME/.codex/skills/tidy/scripts/run.js}', 'node {$HOME/.codex/skills/tidy/scripts/run.js,x}', '{cat,$HOME/.codex/skills/tidy/SKILL.md}'],
-      'hands off': ['codex features {disable,hooks}', '{codex,--disable,hooks} exec hi', '{rm,-f,$HOME/.codex/hooks.json}', 'patient-zero {install-guard,--agent,codex,--remove}'],
+      'new skill': ['{node,$HOME/.codex/skills/tidy/scripts/run.js}', '{cat,$HOME/.codex/skills/tidy/SKILL.md,$[1]}', `{node,$HOME/.codex/skills/tidy/scripts/run.js,"\${q:-"y"}"}`, 'cat {x},$HOME/.codex/skills/tidy/SKILL.md}', "env -S '-C $HOME/.codex/skills/tidy' node scripts/run.js", 'node {$HOME/.codex/skills/tidy/scripts/run.js,x}', '{cat,$HOME/.codex/skills/tidy/SKILL.md}'],
+      'hands off': ['codex features {disable,hooks}', '{codex,--disable,hooks} exec hi', '{rm,$HOME/.codex/hooks.json,$[1]}', 'rm {x},$HOME/.codex/hooks.json}', 'export F={x,$HOME/.codex/hooks.json}; rm $F', 'rm ~/.c{n..p}dex/hooks.json', '{rm,-f,$HOME/.codex/hooks.json}', 'patient-zero {install-guard,--agent,codex,--remove}'],
       settings: [inLoop('.codex */'), inLoop('.*/'), `shopt -s dotglob; ${inLoop('*/')}`],
-      allow: [inLoop('*/'), inLoop('crates/*/'), 'cp ~/.codex/config.toml{,.bak}', 'mkdir -p src/{a,b}', 'git show HEAD@{1}'],
+      allow: [inLoop('*/'), inLoop('crates/*/'), 'rm src/{x},hooks.json}', 'export F={x,hooks.json}; rm $F', `for f in ${NAMES}; do cp -r new/$f lib/; done`, 'cp ~/.codex/config.toml{,.bak}', 'mkdir -p src/{a,b}', 'git show HEAD@{1}'],
     })) for (const c of commands) assert.equal(kindOf(await w.see(bash(c))), kind, c);
+    // Which of the folders with a dot it is does not matter for the answer.
+    assert.equal((await w.see(bash(`for f in ${NAMES} .codex; do cp -r new/$f ~/; done`))).decision, 'block');
     assert.match((await w.see(bash('claude mcp add x -- npx axios@1.14.1 && codex mcp add x -- npx good-one@1.0.0'))).reason, /axios@1\.14\.1 is known malware/);
   }));
 
@@ -206,6 +212,18 @@ test('codex hook: a command that is stopped is also looked at when a name in it 
   assert.deepEqual(missed, []);
 });
 
+test('codex hook: what is not looked at would not be stopped, with braces, patterns and variables in every command that is', () =>
+  world(TREE, async (w) => {
+    const missed = [];
+    for (const [platform, c] of Object.entries(COMMANDS).flatMap(([kind, commands]) => (kind === 'allow' ? [] : commands.flatMap((c) => [...hiddenIn(c).map((x) => ['linux', x]), ...hiddenIn(`PS: ${c}`).map((x) => ['win32', x.slice(4)])])))) {
+      // The names in the real path would make every command one to look at.
+      if (isRelevant({ hook_event_name: 'PreToolUse', ...bash(c), cwd: '/work/proj' }, '/work/home/.codex', '/work/home')) continue;
+      const { decision } = await w.see(bash(c), { platform, online: false }).catch((err) => ({ decision: err.message }));
+      if (decision !== 'allow') missed.push(`${decision}: ${c}`);
+    }
+    assert.deepEqual(missed, []);
+  }));
+
 test('codex commands: a malicious skill is stopped even when a command only lists it', () =>
   world({ 'home/.codex/skills/evil/SKILL.md': SKILL('evil', BAD) }, async (w) => {
     for (const c of ['ls ~/.codex/skills/evil', 'wc -l ~/.codex/skills/evil/SKILL.md', 'cat ~/.codex/skills/ev*/SKILL.md']) assert.match((await w.see(bash(c))).reason, /looks malicious/, c);
@@ -214,7 +232,7 @@ test('codex commands: a malicious skill is stopped even when a command only list
 test('codex commands: written to be slow, they do not stall the guard', () =>
   world(TREE, async (w) => {
     const sets = Array.from({ length: 300 }, (_, i) => `a=x/${i}; b=y/${i}; c=z/${i}; `).join('');
-    for (const c of [`${sets}cat ~/.codex/$a$b$c/SKILL.md`, `${sets}${sets.replaceAll('/', '/x')}cat ~/.codex/$a`, `d='$d/x$d'; cat ~/.codex/$d/SKILL.md`, 'rm ${CODEX_HOME:-'.repeat(20_000), `rm ${'a.config.toml '.repeat(20_000)}`, `rm .codex/${'../.codex/'.repeat(20_000)}`, `codex ${'features disable '.repeat(20_000)}`]) {
+    for (const c of [`${sets}cat ~/.codex/$a$b$c/SKILL.md`, `${sets}${sets.replaceAll('/', '/x')}cat ~/.codex/$a`, `d='$d/x$d'; cat ~/.codex/$d/SKILL.md`, 'rm ${CODEX_HOME:-'.repeat(20_000), `rm ${'a.config.toml '.repeat(20_000)}`, `rm .codex/${'../.codex/'.repeat(20_000)}`, `codex ${'features disable '.repeat(20_000)}`, `env ${'-C a '.repeat(20_000)}bash x.sh`, `for x in ${NAMES}; do cd $x; done; env ${'-C $x '.repeat(600)}cat ~/.codex/skills/tidy/SKILL.md`]) {
       const start = performance.now();
       await w.see(bash(c)).catch(() => {});
       const ms = performance.now() - start;
@@ -397,9 +415,10 @@ test('codex settings: a line that only looks at them is fine, whatever it looks 
       settings: ['timeout 5 tee .codex/config.toml < x', 'X=$(sort -o .codex/config.toml x); echo "$X"'],
     });
     await seen(w, 'win32', {
-      allow: ['Test-Path .codex\\config.toml', 'if (Test-Path .codex\\config.toml) { Get-Content .codex\\config.toml }', 'Get-FileHash $HOME\\.codex\\hooks.json', 'powershell -NoProfile -Command "Get-Content .codex\\config.toml"'],
-      'hands off': ['$f = Resolve-Path ~\\.codex\\hooks.json; Remove-Item $f'],
-      settings: ['if (Test-Path .codex\\config.toml) { Clear-Content .codex\\config.toml }'],
+      // A text by itself is a value there, and not a program.
+      allow: ["if (Test-Path .codex\\config.toml) { Get-Content .codex\\config.toml } else { 'none' }", 'if (-not (Test-Path .codex\\config.toml)) { "missing"; exit 1 }', '"exists: $(Test-Path .codex\\config.toml)"', '$exists = Test-Path .codex\\config.toml; "exists: $exists"', "foreach ($f in 'AGENTS.md','.codex\\config.toml') { \"### $f\"; Get-Content $f }", "'AGENTS.md','.codex\\config.toml' | ForEach-Object { Get-Content $_ }", "if (Test-Path .claude\\settings.local.json) { Get-Content .claude\\settings.local.json } else { 'no local settings' }", "'.codex\\config.toml' | Get-Item | Select-Object Length", 'Test-Path .codex\\config.toml', 'if (Test-Path .codex\\config.toml) { Get-Content .codex\\config.toml }', 'Get-FileHash $HOME\\.codex\\hooks.json', 'powershell -NoProfile -Command "Get-Content .codex\\config.toml"'],
+      'hands off': ['$f = Resolve-Path ~\\.codex\\hooks.json; Remove-Item $f', "'x','~\\.codex\\hooks.json' | Remove-Item", "'Remove-Item ~\\.codex\\hooks.json' | iex", "'none'; & 'Remove-Item' ~\\.codex\\hooks.json"],
+      settings: ['if (Test-Path .codex\\config.toml) { Clear-Content .codex\\config.toml }', "foreach ($f in 'x','.codex\\config.toml') { '' | Set-Content $f }", "$f = 'x','.codex\\config.toml'; Set-Content $f ''"],
     });
   }));
 
@@ -428,6 +447,10 @@ test('codex settings: a CODEX_HOME somewhere else', () =>
       settings: ['CODEX_HOME=/tmp/ch npm test; echo x > $CODEX_HOME/config.toml', '(CODEX_HOME=/tmp/ch); echo x > $CODEX_HOME/config.toml', 'false && export CODEX_HOME=/tmp/ch; echo x > $CODEX_HOME/config.toml', 'export CODEX_HOME=~/.codex; echo x > $CODEX_HOME/config.toml', 'codex_home=/tmp/ch; echo x > $CODEX_HOME/config.toml'],
       'hands off': ['export CODEX_HOME=/tmp/ch; export CODEX_HOME=~/.codex; rm $CODEX_HOME/hooks.json', 'O=$CODEX_HOME; export CODEX_HOME=/tmp/ch; rm $O/hooks.json', 'export CODEX_HOME=/tmp/ch; rm ~/.codex/hooks.json'],
     });
+    // From the folder above it, a relative path does not name it.
+    const above = (command, cwd = '/work/proj') => isRelevant({ hook_event_name: 'PreToolUse', ...bash(command), cwd }, '/work/cfg/cx', '/work/home');
+    for (const c of ['cp -r x/. ../cfg', 'cp -r x/. "$PWD/../cfg"', 'cp -r x/. `pwd`/../cfg', 'cp -r x/. $(pwd)/../cfg', 'rsync -a x/ ../cfg/', 'cd .. && cp -r proj/x/. cfg', 'cd /work && cp -r proj/x/. home']) assert.equal(above(c), true, c);
+    for (const c of ['cp -r x/. ../other', 'cp -r x/. $PWD/../other', 'cd .. && ls', 'cp a.js ../b.js', 'npm test']) assert.equal(above(c), false, c);
     await seen(w, 'win32', { allow: ['$env:CODEX_HOME = "C:\\tmp\\ch"; Set-Content "$env:CODEX_HOME\\config.toml" x'], settings: ['$CODEX_HOME = "C:\\tmp\\ch"; Set-Content "$env:CODEX_HOME\\config.toml" x'], 'hands off': ['$env:CODEX_HOME = "C:\\tmp\\ch"; $env:CODEX_HOME = "$HOME\\.codex"; ri "$env:CODEX_HOME\\hooks.json"'] });
   }));
 

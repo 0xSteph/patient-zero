@@ -14,7 +14,7 @@ import { elsewhere, skillDirs } from './skill-finder.js';
  */
 
 /** Options that say in which folder a program starts. */
-const FOLDER_OPTION = /^(?:-C|--(?:cwd|prefix|directory|dir|chdir)|-WorkingDirectory)$/i;
+const FOLDER_OPTION = /^(?:-C|--(?:cwd|prefix|directory|dir|chdir)|-wo\w*)$/i;
 /** Programs that run the first file they are given. */
 export const RUNNER = /^(?:node|deno|bun|tsx|ts-node|pythonw?[\d.]*|py|ruby|perl|php|lua|osascript|rscript|uv|poetry|pipenv|pdm|hatch)$/i;
 /** `bun run x.ts`, `uv run x.py` */
@@ -71,8 +71,8 @@ const inAgentFolder = (dir) => /[\\/]\.(?:claude|agents)(?:[\\/]|$)/i.test(dir);
  * @param {{ cwd: string, home: string }} where
  * @param {{ looks?: boolean, reading?: boolean, fill?: boolean, places?: (dir: string) => boolean, roots?: string[] }} [options] `looks` is for a
  *   command that runs nothing: patterns such as `skills/*` and text in quotes are then left out.
- *   `reading` also finds out what is shown to the agent. `fill` puts in what the command's own variables stand for,
- *   and reads the names that only Windows understands. `places` says whether an agent keeps skills there, and
+ *   `reading` also finds out what is shown to the agent. `fill` puts in what the command's own variables stand for.
+ *   `places` says whether an agent keeps skills there, and
  *   `roots` are more folders where a path that starts with something unknown can be
  * @returns {Promise<Array<{ dir: string, sure: boolean, shown: boolean, files: string[] }>>} folders that hold a
  *   SKILL.md. `sure` when the command could run it, `shown` when it puts what is in there in front of the agent, and
@@ -99,7 +99,7 @@ export async function skillsInCommand(command, { cwd, home }, { looks: runsNothi
   for (const [dir, use] of folders) if (!elsewhere(dir, cwd)) add(await disk.enclosing(dir), use);
 
   for (const [word, { literal, pattern, bare }] of mentions) {
-    for (const [p, guess] of spellings(word, home, fill)) {
+    for (const [p, guess] of spellings(word, home)) {
       const [first] = p.replace(/^\.[\\/]+/, '').split(/[\\/]/);
       const isPath = /[\\/]/.test(p);
       const isPattern = WILDCARD.test(p);
@@ -145,7 +145,7 @@ export async function reaches(command, { cwd, home }, files, { spelled = true, i
   };
   for (const word of mentions.keys()) {
     if (!spelled && !WILDCARD.test(word)) continue;
-    for (const [p, guess] of spellings(word, home, spelled)) {
+    for (const [p, guess] of spellings(word, home)) {
       for (const from of !guess ? folders.keys() : spelled ? [home, ...folders.keys()] : [home]) {
         const parts = path.resolve(from, p).toLowerCase().split(path.sep);
         if (targets.some((target) => named(parts, target))) return true;
@@ -177,22 +177,28 @@ async function readLine(command, { cwd, home }, disk, { looks = false, reading =
   for (let dir = cwd; dir !== path.dirname(dir); dir = path.dirname(dir)) above.push(path.dirname(dir));
   above.push(home);
   const folders = new Map([[cwd, RUN]]);
+  /** Those that the next path can start from. Of the ones that are not there and only stand in a setting such as `A=x`, just the first count. */
+  const bases = new Set([cwd]);
+  let missing = 0;
   const tried = new Set();
   // `for d in */` leaves out names with a dot in front. Only a loop with `done` is one of sh: PowerShell has those names too.
   const plainStars = scripts.some(({ commands }) => commands.some((c) => c.words[0]?.text === 'done')) && !/dotglob|globdots/i.test(scripts[0].text);
   /** Which `cd` ran, and whether it worked, is not known. So remember every folder it could be in. */
-  const enter = async (target, use) => {
-    const attempt = `${folders.size} ${use} ${target}`;
+  const enter = async (target, use, moves = true) => {
+    const attempt = `${bases.size} ${use} ${moves} ${target}`;
     if (!target || tried.has(attempt)) return;
     tried.add(attempt);
-    for (const [p, guess] of filledIn(target, values, disk.work, onlyUse).flatMap((t) => spellings(t, home, fill))) {
+    for (const [p, guess] of filledIn(target, values, disk.work, onlyUse).flatMap((t) => spellings(t, home))) {
       if (UNKNOWN.test(p) || (WILDCARD.test(p) && (looks || NO_PATTERN.test(p)))) continue;
-      const could = [...folders.keys(), ...(guess ? above : [])].map((f) => path.resolve(f, p)).filter((dir) => !elsewhere(dir, cwd));
+      const could = [...bases, ...(guess ? above : [])].map((f) => path.resolve(f, p)).filter((dir) => !elsewhere(dir, cwd));
       disk.work(could.length);
       const known = WILDCARD.test(p) ? (await Promise.all(could.map((c) => disk.matching(c, plainStars)))).flat().map(([dir]) => dir) : could;
       const real = (await Promise.all(known.map(async (dir) => (await disk.list(dir)) !== null && dir))).filter(Boolean);
       // One that does not exist yet may be made by the same command.
-      for (const dir of real.length > 0 || guess ? real : known.slice(-1)) if (folders.has(dir) || folders.size < MAX_FOLDERS) folders.set(dir, Math.max(use, folders.get(dir) ?? NAMED));
+      for (const dir of real.length > 0 || guess ? real : known.slice(-1)) {
+        folders.set(dir, Math.max(use, folders.get(dir) ?? NAMED));
+        if (moves || real.length > 0 || (missing += 1) < MAX_FOLDERS) bases.add(dir);
+      }
     }
   };
 
@@ -210,7 +216,7 @@ async function readLine(command, { cwd, home }, disk, { looks = false, reading =
 
   for (const step of steps) {
     for (const { word, whole } of step.folders) await enter(word, whole || !step.harmless ? RUN : NAMED);
-    for (const { word } of onlyUse && step.onlySets ? [] : step.settings) await enter(word, NAMED);
+    for (const { word } of onlyUse && step.onlySets ? [] : step.settings) await enter(word, NAMED, false);
     const named = !anything && (step.reads || (reading && runsNothing)) ? NAMED : RUN;
     const pattern = anything ? RUN : step.harmless && !passedOn ? IGNORED : NAMED;
     for (const { word, runs, shown } of onlyUse && step.onlySets ? [] : step.words) {
@@ -379,7 +385,7 @@ function filledIn(word, values, work, every) {
   for (const [text, used] of out) {
     const name = [...text.matchAll(/\$\{?([A-Za-z_]\w*)/g)].map((m) => m[1].toLowerCase()).find((n) => !used.includes(n) && values.has(n));
     if (name === undefined) continue;
-    const at = new RegExp(`\\$(?:\\{${name}\\}|${name}(?!\\w))`, 'gi');
+    const at = new RegExp(`\\$(?:\\{${name}(?:\\[[^\\]{}]{0,20}\\])?\\}|${name}(?!\\w))`, 'gi');
     let more = false;
     for (const value of values.get(name)) {
       if (!(every || /[\\/]/.test(value)) || text.length + value.length > MAX_LENGTH) continue;
@@ -415,11 +421,10 @@ export function plainPath(p, platform = process.platform) {
 
 /**
  * A word as paths this machine understands.
- * @param {boolean} [plain] also without what only Windows leaves out
  * @returns {Array<[string, boolean]>} `true` marks a guess: the word starts with something unknown, such as
  *   `$ROOT/x`, and what follows has to be looked for
  */
-export function spellings(word, home, plain = false) {
+export function spellings(word, home) {
   if (!word || word.length > MAX_LENGTH || word.includes('\0') || /^(?!file:)[a-z][\w+.-]+:\/\//i.test(word)) return [];
   let p = word
     .replace(/^file:\/\/(?:localhost)?(?=\/)/i, '')
@@ -427,15 +432,16 @@ export function spellings(word, home, plain = false) {
     .replace(/^\$\{\w+:?-([^}]*)\}/, '$1')
     .replace(/^(?:~|\$(?:env:)?(?:HOME|USERPROFILE)\b|\$\{(?:env:)?(?:HOME|USERPROFILE)\}|%USERPROFILE%)(?=[\\/]|$)/i, () => home)
     .replace(/^(?:\$(?:env:)?PWD\b|\$\{(?:env:)?PWD\}|%CD%)(?=[\\/]|$)/i, '.')
-    // `${NAME##*/}` has no folder in it.
-    .replace(/\$\{[^}]*\}/g, '$_');
+    // `${NAME##*/}` has no folder in it, and `$@` and `$!` are mostly empty.
+    .replace(/\$\{[^}]*\}|\$[@!]/g, '$_');
   if (process.platform === 'win32') {
-    // Git Bash, Cygwin and WSL write C:\ as /c/, /cygdrive/c/ and /mnt/c/.
-    p = p
-      .replace(/^\/tmp(?=[\\/]|$)/, () => tmpdir())
-      .replace(/^\/(?=[A-Za-z]:[\\/])/, '')
-      .replace(/^\/(?:mnt\/|cygdrive\/)?([A-Za-z])(?=[\\/]|$)/, '$1:/');
-    if (plain) p = plainPath(p);
+    // Git Bash, Cygwin and WSL write C:\ as /c/, /cygdrive/c/ and /mnt/c/, and in /proc it is once more.
+    p = plainPath(
+      p
+        .replace(/^\/tmp(?=[\\/]|$)/, () => tmpdir())
+        .replace(/^\/(?=[A-Za-z]:[\\/])/, '')
+        .replace(/^\/(?:mnt\/|(?:proc\/)?cygdrive\/|proc\/self\/root\/)?([A-Za-z])(?=[\\/]|$)/, '$1:/'),
+    );
   }
   const unknown = /^(?:[$`]|%\w+%)[^\\/]*(?=[\\/])/.exec(p);
   const out = unknown ? [[p, false], [`.${p.slice(unknown[0].length)}`, true]] : [[p, false]];

@@ -19,8 +19,8 @@ export function isRelevant({ hook_event_name: name, tool_name: tool = '', tool_i
   if (/^mcp__|_mcp_resource|^skills/.test(tool)) return true;
   if (tool !== 'Bash' && tool !== 'apply_patch') return false;
   let command = input?.command;
-  // Of a patch only the lines that name a file matter. The code in the others can look like anything.
-  if (tool === 'apply_patch' && typeof command === 'string') command = command.split('\n').filter((line) => line.includes('***')).join('\n');
+  // Of a patch only the lines that name a file matter. The code in the others can look like anything. Their `***` is no pattern.
+  if (tool === 'apply_patch' && typeof command === 'string') command = command.split('\n').filter((line) => line.includes('***')).join('\n').replaceAll('***', ' ');
   const dir = String(cwd ?? '');
   // A command in a shape this does not know has to be looked at, not waved through.
   if (typeof command !== 'string' || isRelevantCommand(command, dir, [moved, codexHome], home) || readings(command).some((text) => CODEX_FILES.some((re) => re.test(text)))) return true;
