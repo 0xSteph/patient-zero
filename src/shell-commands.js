@@ -12,7 +12,7 @@ const RUNS_A_STRING = /^(?:eval|iex|Invoke-Expression)$/i;
 /** Programs that are given a command as one quoted word. */
 const TAKES_COMMANDS = /^(?:npx|npm|pnpm|yarn|bunx|su|script|watch|tmux|screen|ssh|wsl|parallel|concurrently|nodemon|entr|env|flock|hyperfine|expect|unbuffer|winpty|start|start-process)$/i;
 /** What follows these is the name of a test or a message, also when `npx` starts the program. */
-const TEXT_FOLLOWS = /^(?:-[tmg]|--(?:testNamePattern|grep|message|title|body))$/;
+export const TEXT_FOLLOWS = /^(?:-[tmg]|--(?:testNamePattern|grep|message|title|body))$/;
 /** Print what they are given, which a pipe can hand to a shell. */
 const PRINTS = /^(?:echo|printf|print|cat|tee|yes|write-output|write-host)$/i;
 const MAX_NESTING = 3;
@@ -39,7 +39,7 @@ const PLAIN = new Set('basename cat cmp cut diff dirname du echo file grep head 
 const STARTS_ANOTHER = /^(?:-(?:exec|execdir|ok|okdir|delete)$|--(?:pre|hostname-bin)(?:=|$)|--co(?:m|mp)?(?:=|$)|--compr)/;
 
 /** Git's own commands, so no alias. Left out: those made to run a command, and `config`, which can prepare one. */
-const GIT = new Set('add am apply archive blame branch cat-file check-ignore checkout cherry cherry-pick clean commit count-objects describe diff fetch for-each-ref fsck grep log ls-files ls-remote ls-tree merge merge-base mv name-rev notes pull push range-diff rebase reflog remote reset restore rev-list rev-parse revert rm shortlog show show-ref stash status switch symbolic-ref tag version whatchanged worktree'.split(' '));
+const GIT = new Set('add am apply archive blame branch cat-file check-attr check-ignore checkout cherry cherry-pick clean commit count-objects describe diff fetch for-each-ref fsck grep hash-object log ls-files ls-remote ls-tree merge merge-base mv name-rev notes pull push range-diff rebase reflog remote reset restore rev-list rev-parse revert rm shortlog show show-ref stash status switch symbolic-ref tag update-index version whatchanged worktree'.split(' '));
 const GIT_STARTS_ANOTHER = /^-[a-zA-Z]*[xO]|^--(?:exe|ext$|ext-|upl|rece|op|temp)/;
 /** Talk to GitHub. `gh` does not let an alias take the place of these. */
 const GH = /^(?:pr|issue|run|label|search|status)$/;
@@ -501,10 +501,13 @@ function runsNothing(name, args, command, words) {
 
 export const isGitCommand = (verb) => verb === undefined || GIT.has(verb);
 
+/** Settings for one git command that cannot start a program. */
+const GIT_SETTING = /^(?:(?:advice|color|column|i18n|status|user)\.[\w.-]+|core\.(?:abbrev|autocrlf|eol|filemode|ignorecase|longpaths|precomposeunicode|quotepath|safecrlf|whitespace)|diff\.(?:algorithm|colormoved|context|mnemonicprefix|noprefix|renamelimit|renames)|init\.defaultbranch|log\.(?:date|decorate)|pull\.(?:ff|rebase))(?:=|$)|^(?:core\.(?:pager|fsmonitor)|(?:commit|tag)\.gpgsign)=(?:cat|false)?$/i;
+
 /** Where git's own command is, after the options before it that are harmless. */
-function gitCommandAt(args) {
+export function gitCommandAt(args) {
   let at = 0;
-  while (/^(?:-C|--no-pager|-P|--no-optional-locks)$/.test(args[at])) at += args[at] === '-C' ? 2 : 1;
+  while (/^(?:-C|--no-pager|-P|--no-optional-locks|--(?:git-dir|work-tree)(?:=.*)?)$/s.test(args[at]) || (args[at] === '-c' && GIT_SETTING.test(args[at + 1] ?? ''))) at += /^(?:-[Cc]|--git-dir|--work-tree)$/.test(args[at]) ? 2 : 1;
   return at;
 }
 
@@ -635,14 +638,25 @@ export function onlyReads(command) {
 }
 
 /** Git's own commands that only show something, or only change what git itself keeps. */
-const GIT_LEAVES = /^(?:add|blame|branch|cat-file|check-ignore|commit|describe|diff|fetch|for-each-ref|grep|log|ls-files|ls-remote|ls-tree|merge-base|push|rev-list|rev-parse|shortlog|show|show-ref|status|tag|whatchanged)$/;
+const GIT_LEAVES = /^(?:add|archive|blame|branch|cat-file|check-attr|check-ignore|commit|describe|diff|fetch|for-each-ref|grep|hash-object|log|ls-files|ls-remote|ls-tree|merge-base|push|rev-list|rev-parse|shortlog|show|show-ref|status|tag|update-index|whatchanged)$/;
+/** Can this command of git leave the files in the folder as they are? `git rm --cached x` only changes what git remembers. */
+export function gitLeavesFiles(verb = '', args = []) {
+  // In `restore -s --staged` that is the name of a commit.
+  const options = args.slice(0, args.includes('--') ? args.indexOf('--') : args.length).filter((_, i) => !/^(?:-[a-zA-Z]*s|--so[a-z]*)$/.test(args[i - 1]));
+  const has = (re) => options.some((a) => re.test(a));
+  if (GIT_LEAVES.test(verb)) return true;
+  if (verb === 'reset') return !has(/^--(?:h|me|k)/);
+  // In `-sS` the S is what comes behind `-s`.
+  if (verb === 'restore') return has(/^(?:--staged|-[a-rt-zA-Z]*S[a-zA-Z]*)$/) && !has(/^(?:--(?:w|no-)|-[a-zA-Z]*W)/);
+  return verb === 'rm' && has(/^--cached$/) && !has(/^--no-/);
+}
 
 /** Does this one command leave every file as it is? */
 export function changesNothing(command) {
   const [name = '', ...args] = withoutKeywords(command).words.map((w) => w.text);
   if (/^(?:find|xargs|test|\[\[?|echo|printf|true|false)$/.test(name)) return isHarmless(command) && command.output.every((w) => NOWHERE.test(w.text));
   if (!onlyReads(command)) return false;
-  if (name === 'git') return GIT_LEAVES.test(args[gitCommandAt(args)] ?? '');
+  if (name === 'git') return gitLeavesFiles(args[gitCommandAt(args)], args.slice(gitCommandAt(args) + 1));
   if (name === 'sed') return !args.some((a) => /^(?:-[a-zA-Z]*i|--in-place)/.test(a));
   return name !== 'awk' || !args.some((a) => a.includes('>'));
 }

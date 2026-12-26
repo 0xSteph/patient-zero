@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { lstat, readFile, stat } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { stateDir } from './approvals.js';
 import { mentionOf, otherClaudeDir } from './claude-dir.js';
@@ -21,6 +22,14 @@ const LOADED = /[\\/](?:skills|dev-mods)(?:[\\/]|$)|[\\/]\.claude[\\/]plugins(?:
 const MAX_LENGTH = 4_096;
 /** Has a variable in it that nobody set here. */
 const NOT_KNOWN = /[$`]|%\w+%|\{\}/;
+/** Folders that every shell has a variable for. */
+const KNOWN_FOLDER = /^\$(?:\{(?:HOME|PWD)\}|(?:HOME|PWD)\b)/;
+/** The same for the one for files that are only needed for a while. It is not set everywhere. */
+const TEMP_FOLDER = [/^\$(?:TMPDIR|TMP|TEMP|RUNNER_TEMP|\{(?:TMPDIR|TMP|TEMP|RUNNER_TEMP)\})(?=[\\/]|$)/, /^(?:\$env:(?:TMP|TEMP|RUNNER_TEMP)|\$\{env:(?:TMP|TEMP|RUNNER_TEMP)\}|%(?:TMP|TEMP)%)(?=[\\/]|$)/i];
+/** Where that one is only read. */
+const USES_TEMP = /(?:\$(?:env:)?(?:TMPDIR|TMP|TEMP|RUNNER_TEMP)\b|\$\{(?:env:)?(?:TMPDIR|TMP|TEMP|RUNNER_TEMP)\}|%(?:TMP|TEMP)%)(?![ \t]*(?:,|[-+*/]?=))/gi;
+/** The name in any other place, which can give it a value: `TMP=x`, `read TMP`, `Set-Item env:temp x`. */
+const SETS_TEMP = [/(?<![\w.\\/-])(?:TMPDIR|TMP|TEMP|RUNNER_TEMP)(?![\w.\\/-])/, /\benv:(?!\w)|(?:\benv:|['"])(?:TMP|TEMP|RUNNER_TEMP)\b/i];
 /** Words that stand for what another command prints. variablesIn says which is which. */
 const FROM_COMMAND = /^\$\(\)$/;
 const FROM_PIPE = /^(?:\$_(?:\.\w+)?|\{\})$/;
@@ -88,6 +97,16 @@ function fits(part, name) {
   return !name.startsWith('.') && /^(?:[*?]|\[[^\]]*\]|\$\w*|\$\{[^}]*\}|\$\(\)|\{\})+$/.test(part) ? 1 : 0;
 }
 
+/** Does a pattern of `find -path` fit all of a path? A `*` also stands for a slash there. */
+function fitsPath(pattern, full) {
+  const [first, ...more] = pattern.split('*');
+  const last = more.pop();
+  if (last === undefined) return pattern === full;
+  let at = full.startsWith(first) ? first.length : -1;
+  for (const text of more) if (at !== -1) at = full.indexOf(text, at) === -1 ? -1 : full.indexOf(text, at) + text.length;
+  return at !== -1 && full.length - last.length >= at && full.endsWith(last);
+}
+
 /** The same for a file, where `$NAME.json` says nothing yet: only what is in front of the ending counts. */
 const spells = (part, name) => fits(part, name) === 2 && (part === name || isShortFor(part, name) || fits(part.replace(/\.json$/, ''), name.replace(/\.json$/, '')) === 2);
 
@@ -134,6 +153,8 @@ async function placesIn(command, { cwd, home, own }) {
     const [, name, value] = (/^(?:\+|-f)$/i.test(more[0]?.text) && /^(\w+)=([^]*)$/.exec(first.path)) || [];
     if (name) values.get(name)?.add(putTogether([{ text: value, path: value }, ...more])[0]);
   }
+  const said = [(command.text ?? command).replace(USES_TEMP, ''), ...values.keys()];
+  const setsTemp = said.some((t) => SETS_TEMP.some((re) => re.test(t))) || nestedCommands(command).some((s) => s.commands.some((c) => /^(?:source|\.)$/.test(c.words[0]?.text)));
   const links = new Map();
   const realFolder = (dir) => {
     if (!links.has(dir)) {
@@ -159,16 +180,23 @@ async function placesIn(command, { cwd, home, own }) {
   const made = [];
 
   /** A word as it could read once its variables are filled in. */
-  const readings = (word) => {
+  const readings = (word, moves = false) => {
     if (word.length > MAX_LENGTH) return [];
     disk.work(1 + word.length / 100);
     let texts = [word.replace(/^(?:[\w.]+[\\/])?FileSystem::/i, '').replace(CLAUDE_DIR, () => other ?? '~/.claude')];
+    const [temp] = (!setsTemp && TEMP_FOLDER.map((re) => re.exec(texts[0])).find(Boolean)) || [];
+    if (temp) {
+      const rest = texts[0].slice(temp.length);
+      // Where it is not set, `$TMP/home/x` is /home/x and `cd $TMP` leads home.
+      const other = /^[\\/][^\\/]+[\\/]./.test(rest) ? [rest] : moves && !rest ? texts : [];
+      texts = [tmpdir() + rest, ...other];
+    }
     for (let i = 0; i < 3 && texts.some((t) => t.includes('$')); i += 1) texts = [...new Set(texts.flatMap((t) => fillIn(t, values, (n) => disk.work(n / 100))))].slice(0, MAX_SPELLINGS);
     return texts.flatMap(withoutBraces).slice(0, MAX_SPELLINGS);
   };
   // In `cd /d x` the folder comes one word later. The `/d` lets cmd go to another drive.
   const later = nestedCommands(command).flatMap((s) => s.commands).filter(({ words }) => words.length > 2 && CHANGES_FOLDER.test(words[0].text) && /^\/d$/i.test(words[1].text)).map((c) => c.words[2].path);
-  const steps = walk(command, cwd, (from, to) => [to, ...(/^\/d$/i.test(to) ? later : [])].flatMap(readings).flatMap((t) => spellings(t, home).map(([p, unknown]) => path.resolve(unknown ? home : from, p))));
+  const steps = walk(command, cwd, (from, to) => [to, ...(/^\/d$/i.test(to) ? later : [])].flatMap((p) => readings(p, true)).flatMap((t) => spellings(t, home).map(([p, unknown]) => path.resolve(unknown ? home : from, p))));
 
   /** Folders whose `.claude` counts now. A `.claude` elsewhere is a backup or a template. */
   const live = new Set(homes.map((h) => h.join('/')));
@@ -325,8 +353,12 @@ export async function changesIn(command, { cwd, home, own }) {
     }
     const text = c.words.find((w) => asPath(w) === change.to)?.text ?? '';
     const whole = loops.some((w) => /[\\/]/.test(w.path)) ? [] : [`$${loop}`, `\${${loop}}`];
-    const name = [...whole, `\${${loop}##*/}`, `$(basename $${loop})`, `$(basename "$${loop}")`].find((n) => text.endsWith(n));
-    return name ? { ...change, to: `${text.slice(0, -name.length)}$()`, word: text } : change;
+    const ending = [...whole, `\${${loop}##*/}`, `$(basename $${loop})`, `$(basename "$${loop}")`].find((n) => text.endsWith(n));
+    if (!ending) return change;
+    const at = text.slice(0, -ending.length);
+    // A folder that is not known, such as `~/.cla$(echo ude)/`, can be any.
+    if (places.readings(at.replace(KNOWN_FOLDER, '')).some((t) => NOT_KNOWN.test(t))) return change;
+    return { ...change, to: `${at}$()`, word: text };
   };
 
   const copied = async ({ from, to, contents, deep, replaces, link, move, word }, folders) => {
@@ -345,7 +377,8 @@ export async function changesIn(command, { cwd, home, own }) {
         for (const file of files.length > 0 ? files : [null]) {
           const own = file ? path.basename(file) : name;
           const at = [];
-          if (contents) at.push(place);
+          const whole = contents === 'folder' && file ? await stat(file).then((s) => s.isDirectory(), () => false) : contents;
+          if (whole) at.push(place);
           // `for f in .*; do ln -s "$PWD/$f" ~/$f; done` keeps the names.
           else if (file && name === last && WILDCARD.test(last)) at.push(places.below(above(place), own));
           else if (file && word) at.push(places.below(above(place), last.replace('$()', () => own)));
@@ -374,14 +407,28 @@ export async function changesIn(command, { cwd, home, own }) {
     return false;
   };
 
+  /** Do the patterns behind `-path` leave out every file with settings below a folder? They are for the path as `find` writes it. */
+  const leavesOut = (from, paths, place) => {
+    const start = from.replace(/(?<=.)\/$/, '');
+    const below = places.claude(place) ? places.names : [...places.namesIn(place).flatMap((dir) => places.names.map((n) => `${dir}/${n}`)), ...(places.isHome(place) ? ['.claude.json'] : [])];
+    const files = places.settings(place) ? [start] : below.map((name) => `${start}/${name}`);
+    // Whether one fits is not certain when it has more than stars in it, or when the shell writes the folder in another way.
+    const plain = /^(?!.*\/\/)[\w./-]+$/.test(start);
+    const isOut = ({ not, pattern }, file) => (not ? !/[$`~]/.test(pattern) && fitsPath(pattern, file) : plain && !/[?[\\$`~]/.test(pattern) && !fitsPath(pattern, file));
+    return paths.length > 0 && files.length > 0 && files.every((file) => paths.some((p) => isOut(p, file)));
+  };
+
   /** `find a b -name x -delete` */
-  const foundBelow = async ({ from, names, removes }, folders) => {
+  const foundBelow = async ({ from, names, paths = [], removes }, folders) => {
     const hits = (list) => names.length === 0 || names.some((n) => list.some((x) => fits(n.toLowerCase(), x) === 2));
     const all = names.length === 0 || names.some((n) => /^[*?]+$/.test(n));
     for (const place of await places.of(from, folders)) {
       const [guard, claude] = [places.guard(place), places.claude(place)];
       if (guard === 'named' || (guard && names.length > 0 && hits(['.patient-zero', 'approvals.json']))) reachesGuard('changes');
       else if (guard && names.length === 0 && removes) reachesGuard('covers');
+      if (leavesOut(from, paths, place)) continue;
+      // It can also start at the file itself.
+      if (places.settings(place) && (all || hits([path.basename(place.full).toLowerCase()]))) inSettings(from);
       if (claude ? claude !== 'unknown' && (all || hits(places.names)) : names.length > 0 && (await foundInside(place, hits))) inSettings(from);
     }
   };
@@ -466,7 +513,7 @@ export async function changesIn(command, { cwd, home, own }) {
       else if (places.guard(place) === 'named') reachesGuard('changes');
       else if (how === 'unpack') {
         if (places.claude(place) || places.isHome(place)) inSettings(to, null);
-      } else if (places.settings(place) || (how === 'tree' && places.claude(place) && (await places.holdsSettings(place.full)))) inSettings(to);
+      } else if (places.settings(place) || (how === 'tree' && places.claude(place) && (await places.holdsSettings(place.full))) || (change.folder && /^(?:home|project)$/.test(places.claude(place)))) inSettings(to);
     }
   };
 
@@ -517,7 +564,8 @@ export async function changesIn(command, { cwd, home, own }) {
   };
 
   const written = new Map(nestedCommands(command).flatMap(({ commands }) => [...writtenBy(commands)]));
-  const patched = patchedBy(steps.map((s) => s.command));
+  const startsIn = new Map(steps.map((s) => [s.command, s.folders]));
+  const patched = patchedBy(steps.map((s) => s.command), (c) => startsIn.get(c));
   const inBrackets = nestedCommands(command).map(({ commands }) => changesInBrackets(commands));
   const all = [];
   for (const step of steps) {

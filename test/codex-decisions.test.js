@@ -354,6 +354,32 @@ test('codex settings: a copy, an archive, a link or a search changes them as wel
     });
   }));
 
+test('codex settings: of a program that is known only what it writes to counts, and with an odd option every word', () =>
+  world({ ...TREE, ...OTHERS, 'proj/templates/.codex/config.toml': '' }, async (w) => {
+    const diff = (program, file) => `${program} <<'EOF'\n--- a/${file}\n+++ b/${file}\n@@ -1 +1 @@\n-a\n+b\nEOF`;
+    const [hooks, config] = ['~/.codex/hooks.json', '~/.codex/config.toml'];
+    await seen(w, 'linux', {
+      'hands off': [
+        `cp --odd-option ${hooks} backup/`, `tar cf x.tar -g ${hooks} src`, `tar cvf x.tar --index-file=${hooks} src`, `rsync -a --write-batch=${hooks} a b`, `strace -o ${hooks} ls`, `npx eslint -f json -o ${hooks} src`, `xmllint --out ${hooks} x`, `sort --outp=${hooks} a`, 'cp --target=$HOME/.codex new/hooks.json', `uniq --skip-chars 1 a ${hooks}`,
+        `awk 'BEGIN{print "a;b" > ARGV[1]}' ${hooks}`, `find ${hooks} -delete`, `find ${hooks} -exec cp x.json {} \\;`, 'for f in new/*; do cp "$f" ~/.cod$(echo ex)/$(basename "$f"); done', `git restore -SW ${hooks}`, `git rm -f ${hooks}`,
+        diff('cd ~ && git apply', '.codex/hooks.json'), diff('cd ~/.codex && git apply', '.codex/hooks.json'), diff('git -C ~/.codex apply', 'hooks.json'), diff('patch -d ~/.codex', 'x/hooks.json'),
+      ],
+      settings: [`cp --odd=${config} a b`, 'git restore --staged --worktree .codex/config.toml', diff('patch -p2', 'templates/.codex/config.toml'), diff('git apply', '.codex/config.toml')],
+      'settings of Claude Code': ['cp x.json ~/.claude.json', 'cd ~ && echo {} > .claude.json', 'find .claude/settings.json -exec mv {} /tmp/x \\;', 'npm test -- -t "x" .claude/settings.json', diff('git apply', 'templates/.claude/settings.json')],
+      allow: [
+        'git rm --cached .codex/config.toml', 'git restore --staged .codex/config.toml', 'git reset -q HEAD -- .codex/config.toml', 'git update-index --skip-worktree .claude/settings.json', 'git check-attr -a .claude/settings.json', 'git hash-object .claude/settings.json', 'git -c color.ui=always diff .claude/settings.json', 'git archive HEAD .claude/settings.json | tar -tf -', 'git --git-dir=$HOME/.dotfiles --work-tree=$HOME add ~/.codex/config.toml',
+        'rsync -a .claude/settings.json dev@build:app/.claude/', "npm test -- --testNamePattern '.claude/settings.json is read'", 'echo {} > test/fixtures/home/.claude.json', 'find .claude/settings.json -exec cp {} /tmp/x \\;', 'cp -r .claude "$TMPDIR/claude-backup"', "find . -name '*.json' -not -path './.claude/*' -exec sed -i 's/a/b/' {} +",
+        diff('git apply', 'templates/.codex/config.toml'), diff('patch -p1', 'templates/.codex/config.toml'), diff('git apply --index', 'test/fixtures/home/.patient-zero/approvals.json'),
+      ],
+    });
+    await seen(w, 'win32', {
+      'hands off': ["'{}' | Out-File -Encoding utf8 -Width 200 $HOME\\.codex\\hooks.json", 'Copy-Item -Pat x.json $HOME\\.codex\\hooks.json', 'xcopy /y new\\hooks.json $HOME\\.codex\\', 'Copy-Item -PassThru new\\hooks.json $HOME\\.codex'],
+      settings: ["Set-Content -Value 'x' -WarningAction Ignore $HOME\\.codex\\config.toml", 'xcopy new\\config.toml $HOME\\.codex /y'],
+      'settings of Claude Code': ["Write-Output '.claude/settings.json' | Remove-Item"],
+      allow: ["Write-Output '.claude/settings.local.json' | Add-Content .gitignore", 'Copy-Item -Recurse .claude "$env:TEMP\\claude-backup"', 'xcopy /y README.md $HOME\\.codex\\'],
+    });
+  }));
+
 test('codex settings: a line that only looks at them is fine, whatever it looks with', () =>
   world({ ...TREE, ...OTHERS }, async (w) => {
     await seen(w, 'linux', {
@@ -439,8 +465,8 @@ test('codex path: what Windows leaves out of a name', () => {
 
 test('codex: a guard in a project is protected like the one of the user, and hooks of others are not', () =>
   world({ ...TREE, 'other/.codex/hooks.json': '{"hooks":{}}', 'proj/.codex/hooks.json': { hooks: { SessionStart: [{ hooks: [{ type: 'command', command: 'node guard.js --agent codex --patient-zero' }] }] } } }, async (w) => {
-    for (const event of [bash('rm .codex/hooks.json'), bash('rm -rf .codex'), bash('git checkout HEAD~1 -- .codex/hooks.json'), patch('*** Delete File: .codex/hooks.json')]) assert.equal(kindOf(await w.see(event)), 'hands off', event.tool_input.command);
-    for (const event of [bash('git add .codex/hooks.json'), bash('cat .codex/hooks.json')]) assert.equal((await w.see(event)).decision, 'allow', event.tool_input.command);
+    for (const event of [bash('rm .codex/hooks.json'), bash('rm -rf .codex'), bash('git checkout HEAD~1 -- .codex/hooks.json'), bash('Write-Output .codex/hooks.json | Remove-Item'), patch('*** Delete File: .codex/hooks.json')]) assert.equal(kindOf(await w.see(event)), 'hands off', event.tool_input.command);
+    for (const event of [bash('git add .codex/hooks.json'), bash('cat .codex/hooks.json'), bash('Write-Output .codex/hooks.json | Add-Content .gitignore')]) assert.equal((await w.see(event)).decision, 'allow', event.tool_input.command);
     const cwd = path.join(w.dir, 'other');
     for (const event of [bash('rm .codex/hooks.json'), patch('*** Delete File: .codex/hooks.json')]) assert.equal((await w.see({ ...event, cwd })).decision, 'allow', event.tool_input.command);
   }));
