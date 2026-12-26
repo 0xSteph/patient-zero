@@ -31,6 +31,7 @@ const PROGRAMS = {
   sort: 'bcCdfghiMmnrRsuVzk:o>S:t:T: batch-size: buffer-size: check? debug dictionary-order field-separator: files0-from: general-numeric-sort human-numeric-sort ignore-case ignore-leading-blanks ignore-nonprinting key: merge month-sort numeric-sort output> parallel: random-sort random-source: reverse sort: stable temporary-directory: unique version-sort zero-terminated',
   uniq: 'cdDiuzf:s:w: count repeated all-repeated? skip-fields: ignore-case skip-chars: unique zero-terminated check-chars: group?',
   base64: 'dDib:w:o> decode ignore-garbage wrap: break: input: output>',
+  jo: 'aBbDensphvVd:f:o>',
   tree: 'adfxlRqNQpsughDFiJXCASnUrtvcL:H:P:I:T:o> filelimit: charset: filesfirst dirsfirst sort: du prune matchdirs ignore-case inodes device timefmt: si gitignore gitfile: info infofile: fromfile metafirst noreport',
   less: 'aAcCeEfFgGiIJKLmMnNqQrRsSuUwWX~b:h:j:k:p:P:t:T:x:y:z:D:o>O> chop-long-lines line-numbers raw-control-chars quit-if-one-screen quit-at-eof ignore-case pattern: log-file> LOG-FILE> squeeze-blank-lines tabs: window: mouse',
   ncdu: 'xrqe012o>f:X: exclude: exclude-from: exclude-caches exclude-kernfs extended one-file-system apparent-size si color: follow-symlinks',
@@ -56,7 +57,7 @@ const PROGRAMS = {
   'markdownlint-cli2': 'h config: configPointer: globs',
   dprint: 'Vhc:L: allow-no-files config: config-discovery: excludes: incremental? list-different log-level: plugins: staged verbose',
   oxlint: 'hVqc:f:A:D:W: allow: config: deny: deny-warnings disable-nested-config format: ignore ignore-path: ignore-pattern: import-plugin jest-plugin jsx-a11y-plugin max-warnings: nextjs-plugin print-config promise-plugin quiet react-plugin rules silent threads: tsconfig: type-aware type-check vitest-plugin warn: with-nursery',
-  ruff: 'hVenqvso> add-noqa? cache-dir: check color: config: diff exclude: exit-non-zero-on-fix exit-zero extend-exclude: extend-fixable: extend-ignore: extend-per-file-ignores: extend-select: extension: fixable: force-exclude ignore: ignore-noqa isolated line-length: output-file> output-format: per-file-ignores: preview quiet range: respect-gitignore select: show-files show-fixes show-settings silent statistics stdin-filename: target-version: unfixable: verbose',
+  ruff: 'hVenqvso> cache-dir: check color: config: diff exclude: exit-non-zero-on-fix exit-zero extend-exclude: extend-fixable: extend-ignore: extend-per-file-ignores: extend-select: extension: fixable: force-exclude ignore: ignore-noqa isolated line-length: output-file> output-format: per-file-ignores: preview quiet range: respect-gitignore select: show-files show-fixes show-settings silent statistics stdin-filename: target-version: unfixable: verbose',
 };
 
 const COMMON = 'Verbose Debug ErrorAction: WarningAction: InformationAction: ProgressAction: ErrorVariable: WarningVariable: InformationVariable: OutVariable: OutBuffer: PipelineVariable: WhatIf Confirm vb db ea: wa: infa: ev: wv: iv: ov: ob: pv: wi cf';

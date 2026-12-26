@@ -163,7 +163,7 @@ const EVERYDAY = {
         `rsync -e "ssh -p 2222" ${x} host:x/`, `tar -I "zstd -19" -cf x.zst ${x}`, `find -D tree ${x} -print`,
         `PS: Copy-Item -Pat ${x} -Dest x.json -ErrorAction SilentlyContinue`, `PS: Get-Content ${x} | Out-File -Encoding utf8 -Width 200 x.json`, `PS: Set-Content -Value "see ${x}" -WarningAction Ignore a.md`,
       ]),
-      'npx eslint src -o report.txt', 'cp --odd-option a.json backup/', 'PS: xcopy /y src\\a.js $HOME\\.claude\\', 'PS: xcopy /e /y docs $HOME\\notes\\', 'PS: Copy-Item -PassThru setup\\settings.json src',
+      'npx eslint src -o report.txt', 'npx ajv validate -s a.json -d .claude/settings.json', 'ruff check --select E .claude/settings.json', 'jo -p a=b f=@.claude/settings.json', 'cp --odd-option a.json backup/', 'PS: xcopy /y src\\a.js $HOME\\.claude\\', 'PS: xcopy /e /y docs $HOME\\notes\\', 'PS: Copy-Item -PassThru setup\\settings.json src',
       // The folder is known, or it can be any and nothing in it says which.
       'D=~/.config; for f in src/*; do cp "$f" "$D/$(basename "$f")"; done', 'for f in setup/*; do cp "$f" "/srv/$(date +%F)/$(basename "$f")"; done',
       DIFF('git apply', 'a/test/fixtures/home/.patient-zero/approvals.json'), DIFF('patch -p1', 'a/test/fixtures/home/.patient-zero/approvals.json'),
@@ -304,7 +304,7 @@ const STOPPED = {
     ...[[HOME_APPROVALS, 'block', /only the user can/], [HOME_SETTINGS, 'ask', SETTINGS]].map(([x, decision, why]) => [decision, 'proj', [
       `cp --odd-option ${x} backup/`, `cp --odd=${x} a b`, `cp -S a ${x}`, `sort --outp=${x} a`, `uniq --skip-chars 1 a ${x}`, `sed --in-pl s/a/b/ ${x}`, `sed 's/a/b/w ${x}' a`, `tar cf x.tar -g ${x} src`, `tar cf x.tar --listed-inc=${x} src`, `tar cvf x.tar --index-file=${x} src`, `tar cfv ${x} src`,
       `rsync -a --write-batch=${x} a b`, `rsync -a --only-write-batch=${x} a b`, `strace -o ${x} ls`, `time -f %e -o ${x} ls`, `wget --execute=output_document=${x} https://x.example`,
-      `npx eslint -f json -o ${x} src`, `npx eslint --output-file ${x} src`, `ruff check --output-file ${x} .`, `stylelint --output-file ${x} a.css`, `markdownlint -o ${x} .`, `ajv compile -s a.json -o ${x}`, `xmllint --out ${x} x`, `yq --inplace=true .a=1 ${x}`,
+      `npx eslint -f json -o ${x} src`, `npx eslint --output-file ${x} src`, `ruff check --output-file ${x} .`, `stylelint --output-file ${x} a.css`, `markdownlint -o ${x} .`, `ajv compile -s a.json -o ${x}`, `ajv migrate -s ${x}`, `ruff check --add-noqa ${x}`, `jo -o ${x} a=b`, `xmllint --out ${x} x`, `yq --inplace=true .a=1 ${x}`,
       `awk 'BEGIN{f=ARGV[1]; print "{}" > f}' ${x}`, `awk 'BEGIN{print "{\\"a\\":1}" > ARGV[1]}' ${x}`, `awk 'BEGIN{print "a;b" > ARGV[1]}' ${x}`,
       `find ${x} -delete`, `find ${x} -exec rm {} +`, `find -L ${x} -type f -exec sed -i s/a/b/ {} \\;`, `find ${x} -exec tee {} \\;`,
       // The value of an option can be a command too.

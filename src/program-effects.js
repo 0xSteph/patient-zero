@@ -369,7 +369,7 @@ const BUILDS = /^(?:g?make|just|npm|pnpm|yarn|bun)$/;
 const BUILD_FILE = /^(?:(?:gnu)?makefile|.*\.mk|\.?justfile|package\.json)$/i;
 /** Only change files when they are told to. */
 const CHECKERS = new Set('prettier eslint biome stylelint jsonlint ajv check-jsonschema cspell markdownlint markdownlint-cli2 dprint oxlint ruff'.split(' '));
-const FIXES = /^(?:-w|-i|--(?:write|fix\S*|apply\S*|in-place|unsafe)|fmt|format)$/;
+const FIXES = /^(?:-w|-i|--(?:write|fix\S*|apply\S*|in-place|unsafe|add-noqa\S*)|fmt|format|migrate)$/;
 
 // In `--execute=output_document=x` the name comes two steps later.
 const given = (words, more) => [...new Set(words.flatMap((w) => piecesOf(w.path)).flatMap(piecesOf))].map((to) => ({ how: 'given', to, ...more }));
