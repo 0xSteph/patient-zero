@@ -6,7 +6,7 @@ patient-zero reads your MCP config files and compares them with a public indicat
 
 ## What patient-zero scans
 
-`src/scanners/mcp.js` reads the user-level configs of Claude Desktop, Claude Code (including per-project servers in `~/.claude.json`), Cursor, VS Code, Cline, Windsurf, Codex and Gemini, plus `.mcp.json`, `.cursor/mcp.json`, `.vscode/mcp.json` and `.codex/config.toml` in the scanned project. `src/components.js` finds the servers in plugins and in the headers of Claude Code agent files (`.claude/agents`).
+`src/scanners/mcp.js` reads the user-level configs of Claude Desktop, Claude Code (including per-project servers in `~/.claude.json`), Cursor, VS Code, Cline, Windsurf, Codex and Gemini, plus `.mcp.json`, `.cursor/mcp.json`, `.vscode/mcp.json` and `.codex/config.toml` in the scanned project. A `.mcp.json` can also be a plain map of servers, without `mcpServers` around it, as in some plugins. `src/components.js` finds the servers in plugins and in the headers of Claude Code agent files (`.claude/agents`).
 
 For each, it extracts the configured MCP server entries (name, command, args, url) and matches against IoC indicators of `type: "mcp"`. See [`docs/IOC-SCHEMA.md`](IOC-SCHEMA.md) for the per-field contract.
 
