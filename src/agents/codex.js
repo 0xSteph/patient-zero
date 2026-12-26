@@ -125,7 +125,14 @@ async function shell(raw, ctx, platform) {
   if (typeof raw !== 'string') return block('patient-zero could not read this command, so it was stopped. Codex may have changed how it describes commands. Tell the user to update patient-zero.');
   // Every shell is reported as Bash. On Windows it is PowerShell, where a backslash is part of a path.
   const inPowerShell = platform === 'win32';
-  const text = withHome(raw, ctx, inPowerShell);
+  for (const text of withHome(raw, ctx, inPowerShell)) {
+    const result = await commandLine(text, ctx, inPowerShell);
+    if (result.decision !== 'allow') return result;
+  }
+  return ALLOW;
+}
+
+async function commandLine(text, ctx, inPowerShell) {
   const command = parse(inPowerShell ? fromPowerShell(text) : text);
   const own = await ownSettings(command, ctx);
   if (own.decision === 'block') return own;
@@ -134,24 +141,50 @@ async function shell(raw, ctx, platform) {
   return result.decision === 'allow' ? namesOthers(command, ctx) : result;
 }
 
-const VALUE = String.raw`(?:"[^\s"'\`()]*"|'[^\s"'\`()]*'|[^\s"'\`();&|<>]+)`;
+/** Not with a backslash in sh, where that can take the meaning from what comes after it. In PowerShell it is part of a path. */
+const valueWithout = (more) => String.raw`(?:"[^\s"'\`()${more}]*"|'[^\s"'\`()${more}]*'|[^\s"'\`();&|<>${more}]+)`;
+const [VALUE, VALUE_WINDOWS] = [valueWithout(String.raw`\\`), valueWithout('')];
 /** Between two commands that both run. */
 const NEXT = String.raw`[ \t]*(?:;|&&|\n)\s*`;
 /** `export CODEX_HOME=x` with nothing but such lines before it, and `$CODEX_HOME` where it only stands for that folder. */
-const SETS_HOME = [new RegExp(String.raw`^\s*(?:(?:set -\w+(?: pipefail)?|(?:export[ \t]+)?\w+=${VALUE})${NEXT})*?(?:export[ \t]+)?CODEX_HOME=(${VALUE}|"?\$\(mktemp -d\)"?)${NEXT}`), /\$(?:CODEX_HOME\b|\{CODEX_HOME\})/g];
-const SETS_HOME_WINDOWS = [new RegExp(String.raw`^\s*(?:\$[\w:]+[ \t]*=[ \t]*${VALUE}${NEXT})*?\$env:CODEX_HOME[ \t]*=[ \t]*(${VALUE})${NEXT}`, 'i'), /\$(?:env:CODEX_HOME\b|\{env:CODEX_HOME\})(?![ \t]*[-+*/]?=)/gi];
+const SETS_HOME = [new RegExp(String.raw`^\s*(?:(?:set -\w+(?: pipefail)?|(?:export[ \t]+)?\w+=${VALUE})${NEXT})*?(?:export[ \t]+)?CODEX_HOME=(${VALUE}|"?\$\(mktemp -d\)"?)${NEXT}`), /(?<!\\)\$(?:CODEX_HOME\b|\{CODEX_HOME\})/g];
+const SETS_HOME_WINDOWS = [new RegExp(String.raw`^\s*(?:\$[\w:]+[ \t]*=[ \t]*${VALUE_WINDOWS}${NEXT})*?\$env:CODEX_HOME[ \t]*=[ \t]*(${VALUE_WINDOWS})${NEXT}`, 'i'), /(?<!`)\$(?:env:CODEX_HOME\b|\{env:CODEX_HOME\})(?![ \t]*[-+*/]?=)/gi];
 
-/** Write CODEX_HOME in a form that is understood wherever a path is. */
+/** What stands for its value, also `${CODEX_HOME:-x}`, which is x for whoever has not moved the folder. */
+const HOME_VALUE = /\$\{CODEX_HOME(?::?[-=]((?:\$\{\w+\}|[^}$]|\$(?!\{))*)|:?\?[^}]*|%\/)\}|\$(?:\{(?:env:)?CODEX_HOME\}|(?:env:)?CODEX_HOME\b)|%CODEX_HOME%/gi;
+/** The name without a sign that asks for its value: the line sets it, or hands it to something that can. */
+const SETS_NAME = /(?<!\$\{?env:|[$%{])\bCODEX_HOME|CODEX_HOME\}?\s*[-+*/]?=(?!=)/i;
+/** Runs what a file or a variable says. PowerShell can do that in a block, which looks like a part of the line. */
+const RUNS_MORE = /[$`]|^(?:\.(?:run)?|source|eval|iex|invoke-expression|import-module|ipmo|refreshenv|.*\.ps1|(?:.*[\\/])?(?:pwsh|powershell)(?:\.exe)?)$/i;
+
+/** Can something in this command set CODEX_HOME once more without its name? `$(CODEX_HOME)` stands where its value is asked for. */
+function setsMore(command) {
+  const first = withoutWrapper(command).words[0]?.text ?? '';
+  const has = (re) => command.words.some((w) => re.test(w.text));
+  // As in `export $(cat .env)`.
+  if (RUNS_MORE.test(first) || (/^(?:export|declare|typeset|local|readonly|read)$/.test(first) && has(/^[^=]*[$`]/)) || (first === 'printf' && has(/^-v/)) || has(/^env:[^=]*[$`]|SetEnvironmentVariable/i)) return true;
+  // In quotes it is left to another program, which can have a profile. What this shell fills in is not in `path`.
+  return [...command.words, ...command.input].some((w) => w.path.includes('$(CODEX_HOME)'));
+}
+
+/**
+ * Write CODEX_HOME in a form that is understood wherever a path is. Two readings when nobody can tell which folder it
+ * stands for: the one of Codex, and whatever the line says.
+ */
 function withHome(command, { home, codexHome }, inPowerShell) {
   const codex = path.resolve(codexHome) === path.join(path.resolve(home), '.codex') ? '$HOME/.codex' : codexHome.replace(/\\/g, '/');
   const [sets, uses] = inPowerShell ? SETS_HOME_WINDOWS : SETS_HOME;
   const [start, value] = sets.exec(command) ?? [];
+  const plain = command.replace(/["'`\\]/g, '');
+  const marked = command.replace(uses, () => '$(CODEX_HOME)');
   // Whatever else is done with that name could give it its old value back.
-  if (value && command.match(/CODEX_HOME/gi).length === 1 + (command.match(uses) ?? []).length) {
+  const isSure = value && plain.match(/CODEX_HOME/gi).length === 1 + (command.match(uses) ?? []).length;
+  if (isSure && !nestedCommands(inPowerShell ? fromPowerShell(marked) : marked).some((p) => p.commands.some(setsMore))) {
     const folder = value.replace(/^["']|["']$/g, '').replace(/^\$\(.*/, '/tmp/new').replace(/^~/, '$HOME').replace(uses, () => codex);
-    return start.replace(uses, () => codex) + command.slice(start.length).replace(uses, () => folder);
+    return [start.replace(uses, () => codex) + command.slice(start.length).replace(uses, () => folder)];
   }
-  return command.replace(/\$\{CODEX_HOME:?-(?:\$\{\w+\}|[^}$]|\$(?!\{))*\}|\$(?:\{(?:env:)?CODEX_HOME\}|(?:env:)?CODEX_HOME\b)|%CODEX_HOME%/gi, () => codex);
+  const said = (all, other) => other ?? (SETS_NAME.test(plain) ? all : codex);
+  return [...new Set([command.replace(HOME_VALUE, () => codex), command.replace(HOME_VALUE, said)])];
 }
 
 const MAX_PROFILES = 50;
@@ -254,11 +287,15 @@ async function ownSettings(command, ctx) {
   if (nestedCommands(command).some((p) => p.commands.some(switchesHooksOff))) return block(HANDS_OFF);
   if (onlyLooks(command)) return ALLOW;
   const folder = path.resolve(ctx.codexHome);
-  const program = /[\\/]node_modules[\\/]/.test(ctx.program) ? await withReal([ctx.program]) : [];
+  const program = await programFolder(ctx);
   // In one of these folders nothing has to name it, a moved one can have any name, and what is copied to the home folder can bring it.
   const [home, cwd] = [ctx.home, ctx.cwd].map((dir) => path.resolve(dir));
-  const isHome = (text) => /^~[\\/.]*$/.test(text) || path.resolve(cwd, text) === home;
-  if (folder === path.join(home, '.codex') && cwd !== home && !mayName(command, MAY_NAME_SETTINGS, isHome) && ![folder, ...program].some((dir) => within(dir, cwd))) return ALLOW;
+  const at = (text) => path.resolve(cwd, text.replace(/^~(?=[\\/]|$)/, () => home));
+  const isHome = (text) => /^~[\\/.]*$/.test(text) || at(text) === home;
+  // After `cd` to the home folder, or to the one above it, a copy names it in other ways. A bare `cd` leads home.
+  const leadsHome = ({ words: [first, ...to] }) => MOVES_TO.test(first?.text) && (to.every((w) => w.text.startsWith('-')) || to.some((w) => within(at(w.text), home)));
+  const goesHome = nestedCommands(command).some((p) => p.commands.some(leadsHome));
+  if (folder === path.join(home, '.codex') && cwd !== home && !goesHome && !mayName(command, MAY_NAME_SETTINGS, isHome) && ![folder, ...program].some((dir) => within(dir, cwd))) return ALLOW;
   if (onlyReads(command)) return ALLOW;
 
   const rest = changingPart(command);
@@ -311,16 +348,16 @@ async function guardFiles(ctx) {
   return withReal(out);
 }
 
+/** Where npm installed this program. Somebody who works on it changes its files all day. */
+const programFolder = async ({ program }) => (/[\\/]node_modules[\\/]/.test(program) ? withReal([program]) : []);
+
 const settingsFiles = async (ctx) => withReal([...(await ownConfigs(ctx)), path.join(ctx.codexHome, 'config.toml'), ...ancestors(ctx.cwd).map((dir) => path.join(dir, '.codex/config.toml')), ...['config.toml', 'requirements.toml', 'managed_config.toml'].map((f) => path.join(systemFolder(), f))]);
 
 /** Profiles are separate files next to config.toml. */
 const ownConfigs = async ({ codexHome }) => (await readdir(codexHome).catch(() => [])).filter((f) => f === 'config.toml' || f.endsWith('.config.toml')).sort().map((f) => path.join(codexHome, f));
 
-/** A folder can be a link, and a command can use either name. */
-const withReal = async (files) => [...new Set([...files, ...(await each(files, async (f) => path.join(await real(path.dirname(f)), path.basename(f))))])];
-
-/** The names a file goes by: as given, and with links followed on the way to it and at the end. */
-const namesFor = async (file) => [...new Set([...(await withReal([file])), await real(file)])];
+/** The names a file goes by: as given, and with links followed on the way to it and at the end. A command can use any of them. */
+const withReal = async (files) => [...new Set([...files, ...(await each(files, async (f) => [path.join(await real(path.dirname(f)), path.basename(f)), await real(f)])).flat()])];
 
 /** The parts of a patch, one for each file. Null when one starts with a blank, because such a line can also be text of the part before it. */
 function partsOf(text) {
@@ -341,52 +378,102 @@ function partsOf(text) {
 /** More work than any patch for a file with settings. */
 const MAX_COMPARED = 5_000_000;
 
-/** What codex-rs/apply-patch makes of a text, or null when that is not certain. */
+const BLANK = /\p{White_Space}/u;
+/** Without the blanks at the end. Rust counts other characters as blank than trimEnd() does. */
+function trimmed(line) {
+  let end = line.length;
+  while (end > 0 && BLANK.test(line[end - 1])) end -= 1;
+  return line.slice(0, end);
+}
+const trimmedBoth = (line) => trimmed(line).slice(line.search(/\P{White_Space}/u));
+const withPlainSigns = (line) => trimmedBoth(line).replace(/[\u2010-\u2015\u2212]/g, '-').replace(/[\u2018-\u201B]/g, "'").replace(/[\u201C-\u201F]/g, '"').replace(/[\u00A0\u2002-\u200A\u202F\u205F\u3000]/g, ' ');
+
+/** The parts that start with @@, as in streaming_parser.rs. A number in `now` stands for a line of `old` that stays. Null when Codex refuses them. */
+function chunksOf(lines) {
+  const chunks = [];
+  const isEmpty = (chunk) => chunk?.old.length === 0 && chunk.now.length === 0;
+  for (const line of lines) {
+    const last = chunks.at(-1);
+    const isBare = trimmed(line) === '@@';
+    if (isBare || line.startsWith('@@ ')) {
+      if (isEmpty(last)) return null;
+      chunks.push({ below: isBare ? null : line.slice(3), old: [], now: [], atEnd: false });
+    } else if (last?.atEnd) {
+      if (line !== '') return null;
+    } else if (trimmed(line) === '*** End of File') {
+      if (isEmpty(last)) return null;
+      if (last) last.atEnd = true;
+    } else if (/^(?:[ +-]|$)/.test(line)) {
+      // A blank line in front of the first @@ is a part of its own.
+      if (!last) chunks.push({ below: null, old: [], now: [], atEnd: false });
+      const { old, now } = chunks.at(-1);
+      if (line[0] !== '+') old.push(line.slice(1));
+      if (line[0] !== '-') now.push(line[0] === '+' ? line.slice(1) : old.length - 1);
+    } else return null;
+  }
+  return isEmpty(chunks.at(-1)) ? null : chunks;
+}
+
+/** What codex-rs/apply-patch makes of a text, or null when it refuses the patch or that is not certain. */
 function patched(text, { how, lines }) {
+  if (text === null) return null;
   const said = lines.filter((l) => l.trim());
   if (how === 'delete') return said.length === 0 ? '' : null;
   if (how === 'add') return said.every((l) => l.startsWith('+')) ? said.map((l) => `${l.slice(1)}\n`).join('') : null;
-  const file = text.replace(/\n$/, '').split('\n');
-  if (how !== 'update' || file.length * lines.length > MAX_COMPARED) return null;
-  const chunks = [];
-  for (const line of lines) {
-    if (/^@@(?: |$)/.test(line)) chunks.push({ below: line.slice(3), old: [], now: [] });
-    else if (/^\*{3} End of File/.test(line) && chunks.length > 0) chunks.at(-1).atEnd = true;
-    else if (/^(?:[ +-]|$)/.test(line)) {
-      if (chunks.length === 0) chunks.push({ old: [], now: [] });
-      if (line[0] !== '+') chunks.at(-1).old.push(line.slice(1));
-      if (line[0] !== '-') chunks.at(-1).now.push(line.slice(1));
-    } else return null;
-  }
-  /** It takes the first place that fits to the letter, then the first one that fits without the blanks at the end, and so on. */
-  const find = (part, from) => {
-    for (const as of [(l) => l, (l) => l.trimEnd(), (l) => l.trim()]) {
-      for (let at = from; at + part.length <= file.length; at += 1) if (part.every((l, i) => as(l) === as(file[at + i]))) return at;
+  if (how !== 'update') return null;
+  if (!text.startsWith('\uFEFF')) return updated(text, lines);
+  // The first line can be compared with its byte-order mark or without. Where only one of them fits, the other changes nothing.
+  const found = new Set([text.slice(1), text].map((t) => updated(t, lines)?.replace(/^\uFEFF/, '')).filter((t) => t !== undefined));
+  return found.size === 1 ? `\uFEFF${[...found][0]}` : null;
+}
+
+/** compute_replacements in file_update.rs. */
+function updated(text, lines) {
+  const file = text.split(/\r\n|[\r\n]/);
+  if (file.at(-1) === '') file.pop();
+  const chunks = Math.max(file.length, 1) * lines.length > MAX_COMPARED ? null : chunksOf(lines);
+  if (!chunks) return null;
+  /** It takes the first place that fits to the letter, then the first one that fits without the blanks at the end, and so on: seek_sequence.rs. */
+  const views = [(l) => l, trimmed, trimmedBoth, withPlainSigns].map((as) => ({ as, seen: null }));
+  const find = (part, from, atEnd = false) => {
+    if (part.length === 0) return from;
+    const end = file.length - part.length;
+    if (end < from) return -1;
+    for (const view of views) {
+      view.seen ??= file.map(view.as);
+      const wanted = part.map(view.as);
+      for (let at = atEnd ? end : from; at <= end; at += 1) if (wanted.every((l, i) => l === view.seen[at + i])) return at;
     }
     return -1;
   };
   const changes = [];
   let from = 0;
   for (const { below, old, now, atEnd } of chunks) {
-    if (below) from = find([below], from) + 1;
-    if (below && from === 0) return null;
+    if (below !== null) from = find([below], from) + 1;
+    if (below !== null && from === 0) return null;
     if (old.length === 0) {
       changes.push([file.length, 0, now]);
       continue;
     }
-    let at = find(old, atEnd && file.length >= old.length ? file.length - old.length : from);
-    if (at === -1 && old.at(-1) === '') at = find(old.slice(0, -1), from);
+    let at = find(old, from, atEnd);
+    if (at === -1 && old.at(-1) === '') {
+      const last = now.at(-1);
+      if ((typeof last === 'string' ? last : old[last]) === '') now.pop();
+      old.pop();
+      at = find(old, from, atEnd);
+    }
     if (at === -1) return null;
-    changes.push([at, old.length, now]);
+    // What stays keeps the text it has in the file.
+    changes.push([at, old.length, now.map((l) => (typeof l === 'string' ? l : l < old.length ? file[at + l] : ''))]);
     from = at + old.length;
   }
   for (const [at, length, now] of changes.sort((a, b) => a[0] - b[0]).reverse()) file.splice(at, length, ...now);
-  return file.join('\n');
+  return file.map((l) => `${l}\n`).join('');
 }
 
 /** What in a file with settings can keep Codex from running the guard: hooks as a whole, and what it remembers about each hook. */
 async function switchesIn(text) {
-  const doc = (await import('smol-toml')).parse(text);
+  const doc = (await import('smol-toml')).parse(text.replace(/^\uFEFF/, ''), { integersAsBigInt: 'asNeeded' });
   const off = [];
   const look = (table, at) => {
     for (const [name, value] of Object.entries(table)) {
@@ -398,35 +485,43 @@ async function switchesIn(text) {
   return { off, state: doc.hooks?.state };
 }
 
-/** The same for single lines, when the whole file cannot be compared. A letter can also be written as a number. */
-const NAMES_SWITCH = /(?<![\w-])(?:codex_)?hooks\b|\benabled\b|trusted_hash|(?<!\\)\\[ux]/i;
+/** Did the guard stop running between these two texts? Null when that cannot be told. */
+async function isOff(before, after) {
+  if (after === null) return null;
+  try {
+    const [was, is] = [await switchesIn(before), await switchesIn(after)];
+    return is.off.some((name) => !was.off.includes(name)) || !isDeepStrictEqual(was.state, is.state);
+  } catch {
+    return null;
+  }
+}
+
+/** The same for single lines, when the whole file cannot be compared. */
+const NAMES_SWITCH = /(?<![\w-])(?:codex_)?hooks\b|managed_hooks|\benabled\b|trusted_hash/i;
+const IN_QUOTES = String.raw`"(?:[^"\\]|\\.)*"|'[^']*'`;
+/** A line that says nothing about others: a comment, a complete setting with a plain name, or a part of a list. Not the start of a table. Three quotes can start or end a text of several lines wherever they are. */
+const ORDINARY = new RegExp(String.raw`^(?![^]*(?:\r|'''|""")).\s*(?:[\w.-]+\s*=\s*(?:${IN_QUOTES}|[\w.:+-]+|\[(?:${IN_QUOTES}|[\w.:+\s,-])*\])\s*|(?:${IN_QUOTES}|[\w.:+-]+)\s*(?:,\s*)?)?(?:#.*)?$`);
 
 /** Does a patch change one of these files so that the guard does not run any more? */
 async function switchesOff(text, settings, cwd) {
   const [before, after] = [new Map(), new Map()];
-  const lines = [];
-  let known = true;
-  const parts = partsOf(text) ?? [{ file: [...settings][0], how: /\*{3}\s*move/i.test(text) ? 'move' : null, lines: text.split('\n') }];
+  const parts = partsOf(text) ?? [{ file: [...settings][0], how: /\*{3}\s*move/i.test(text) ? 'move' : null, lines: text.split(/\r?\n/) }];
   for (const part of parts) {
-    const [from, to = from] = [part.file, part.to].filter(Boolean).map((f) => path.resolve(cwd, plainPath(f)));
-    if (!settings.has(from) && !settings.has(to)) continue;
-    lines.push(...part.lines.filter((l) => /^[+-]/.test(l)));
-    for (const f of [from, to]) if (!after.has(f)) after.set(f, before.set(f, elsewhere(f, cwd) ? '' : await readFile(f, 'utf8').catch(() => '')).get(f));
+    const names = [part.file, part.to].filter(Boolean).map((f) => path.resolve(cwd, plainPath(f)));
+    const [from, to = from] = await each(names, (f) => (elsewhere(f, cwd) ? f : real(f)));
+    // Another file can be moved here later on, with what the patch puts in it before.
+    for (const f of [from, to]) if (!after.has(f)) after.set(f, before.set(f, elsewhere(f, cwd) ? null : await readFile(f, 'utf8').catch(() => '')).get(f));
     const now = patched(after.get(from), part);
-    // Then a whole file comes from somewhere, and nobody knows what is in it.
-    if (now === null && (from !== to || part.how === 'move')) return true;
-    known &&= now !== null;
-    after.set(from, '').set(to, now ?? '');
+    after.set(to, now);
+    // The new file is written first and then the old one is removed, also when they are the same.
+    if (part.to) after.set(from, '');
+    const changed = [...new Set([from, to])].filter((f) => settings.has(f));
+    // Then it is about a whole file, and nobody knows what is in it.
+    if (changed.length > 0 && now === null && (part.to || /^(?:add|delete|move)$/.test(part.how))) return true;
+    // Codex writes one part after the other, and what it wrote stays when a later one fails.
+    for (const f of changed) if ((await isOff(before.get(f), after.get(f))) ?? part.lines.some((l) => /^[+-]/.test(l) && (NAMES_SWITCH.test(l) || !ORDINARY.test(l)))) return true;
   }
-  try {
-    for (const file of known ? [...after.keys()].filter((f) => settings.has(f)) : []) {
-      const [was, is] = [await switchesIn(before.get(file)), await switchesIn(after.get(file))];
-      if (is.off.some((name) => !was.off.includes(name)) || !isDeepStrictEqual(was.state, is.state)) return true;
-    }
-  } catch {
-    known = false;
-  }
-  return !known && lines.some((l) => NAMES_SWITCH.test(l));
+  return false;
 }
 
 /** Only the files a patch names matter here. Skills written this way are checked when they are used. */
@@ -438,13 +533,17 @@ async function patch(text, ctx) {
   const approvals = lower([await real(stateDir(ctx.home))])[0];
   const guard = lower(await guardFiles(ctx));
   const settings = lower(await settingsFiles(ctx));
+  const program = lower(await programFolder(ctx));
+  // A profile can be a new file.
+  const folders = lower(await withReal([path.join(ctx.codexHome, 'x')])).map((f) => path.dirname(f));
+  const isProfile = (f) => f.endsWith('.config.toml') && folders.includes(path.dirname(f));
   const system = lower([path.join(await real(path.join(ctx.codexHome, 'skills')), '.system')])[0];
   const changed = new Set();
   for (const file of new Set(files)) {
-    for (const target of lower(await namesFor(file))) {
-      if (within(approvals, target) || guard.includes(target)) return block(HANDS_OFF);
+    for (const target of lower(await withReal([file]))) {
+      if ([approvals, ...program].some((dir) => within(dir, target)) || guard.includes(target)) return block(HANDS_OFF);
       if (within(system, target)) return block(NOT_THERE);
-      if (settings.includes(target)) changed.add(file);
+      if (settings.includes(target) || isProfile(target)) changed.add(await real(file));
     }
   }
   return changed.size > 0 && (await switchesOff(text, changed, ctx.cwd)) ? block(HANDS_OFF) : ALLOW;
