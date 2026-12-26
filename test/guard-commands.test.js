@@ -32,6 +32,9 @@ async function others(w, commands, expected) {
 
 // ---------- running a skill ----------
 
+/** More than are remembered one by one. */
+const NAMES = Array.from({ length: 40 }, (_, i) => `n${i}`).join(' ');
+
 /** Clear enough to ask about, also when nothing bad is known about the skill. */
 const RUNS = {
   'text that is run': [
@@ -75,6 +78,25 @@ const RUNS = {
     `awk 'BEGIN{system("bash ${RUN}")}'`,
   ],
   'a path stuck to something else': [`node -r./${JS} src/a.js`, `make -C.claude/skills/evil`, `docker run -v ./.claude/skills/evil:/s node node /s/scripts/doctor.mjs`],
+  'words that a list in braces, a long loop or an option gives': [
+    `{bash,${RUN},$[1]}`,
+    `{bash,${RUN},"\${q:-"y"}"}`,
+    `export X={x,${RUN}}; bash $X`,
+    `bash {x},${RUN}}`,
+    `bash .claude/skills/e{v..v}il/run.sh`,
+    `for d in ${NAMES} evil; do bash .claude/skills/$d/run.sh; done`,
+    `A=.claude/skills; B=evil; cd $A/$B; bash run.sh`,
+    `${NAMES.replace(/\w+/g, '$&=$&;')} A=.claude/skills; B=evil; cd $A/$B; bash run.sh`,
+    `for d in ${NAMES} .claude; do cd $d/skills/evil; done; bash run.sh`,
+    `${'cd n; cd ..; '.repeat(20)}cd .claude/skills/evil && bash run.sh`,
+    `env -S '-C .claude/skills/evil' bash run.sh`,
+    `env -S'-C .claude/skills/evil' ./run.sh`,
+    `env -S 'bash ${RUN}'`,
+    `nice env env -i -S '-C .claude/skills/evil bash' run.sh`,
+    `PS: Start-Process node scripts\\doctor.mjs -WorkingDirectory:.claude\\skills\\evil`,
+    `PS: saps node scripts\\doctor.mjs -Wo:.claude\\skills\\evil`,
+    `PS: Start-Process node scripts\\doctor.mjs -WorkingDirectory ("$PWD" + "\\.claude\\skills\\evil")`,
+  ],
   'files that are listed first': [
     `find .claude/skills -name doctor.mjs -exec node {} \\;`,
     `find .claude -name run.sh -exec bash {} +`,
@@ -103,6 +125,11 @@ const RUNS = {
     `PS: $c = "node .claude\\skills\\evil\\scripts\\doctor.mjs"; iex $c`,
     `PS: $s = Join-Path .claude skills evil; node "$s\\scripts\\doctor.mjs"`,
     `PS: cmd /c "node .claude\\skills\\evil\\scripts\\doctor.mjs"`,
+    `PS: 'x'; & '.claude\\skills\\evil\\run.ps1'`,
+    `PS: .'.claude\\skills\\evil\\run.ps1'`,
+    `PS: 'node .claude\\skills\\evil\\scripts\\doctor.mjs' | iex`,
+    `PS: 'node','.claude\\skills\\evil\\scripts\\doctor.mjs' -join ' ' | iex`,
+    `PS: 'x','.claude\\skills\\evil\\run.ps1' | ForEach-Object { & $_ }`,
   ],
   'a block or setting that runs': [
     `PS: ls | sort { node ${JS} }`,
@@ -123,6 +150,15 @@ for (const [label, commands] of Object.entries(RUNS)) {
     await world(evil(), async (w) => assert.deepEqual(await others(w, commands, 'ask'), [], 'new'));
   });
 }
+
+test('run: the same ways to write a command ask nothing when no skill is meant', () =>
+  world(evil(), async (w) => {
+    const fine = [
+      'mkdir -p src/{x},y}', '{node,src/a.js,$[1]}', 'export X={x,src/a.js}; node $X', 'node src/{a..c}.js', `for i in ${NAMES}; do node src/a.js $i; done`, `for i in ${NAMES}; do cd $i; done; node a.js`, `${'cd n; cd ..; '.repeat(20)}cd src && node a.js`, "env -S '-C src' node a.js", "env -S 'node --no-warnings' src/a.js", "env -u X grep -S 'bash .claude' src/a.js",
+      'PS: Start-Process node a.js -WorkingDirectory:src', 'PS: Start-Process node a.js -WorkingDirectory ("$PWD" + "\\src")', "PS: 'x'; & '.\\src\\a.ps1'", "PS: 'node src\\a.js' | iex", "PS: 'x','src\\a.js' | ForEach-Object { node $_ }", "PS: 'see .claude\\skills\\evil\\run.ps1'",
+    ];
+    assert.deepEqual(await others(w, fine, 'allow'), []);
+  }));
 
 test('run: a malicious skill is also stopped where running it is less clear', () =>
   world(evil(BAD), async (w) => {
@@ -212,6 +248,9 @@ test('installs: a list of what is there is none, and two servers with one name a
   for (const c of ['npx skills add a/b --list', 'npx -y skills@latest add a/b -l', 'pnpm dlx skills add a/b --skill x --list', 'npm exec -- skills add a/b --list']) assert.deepEqual(found(c), [], c);
   // npm keeps the option for itself here, and other programs may not have it.
   for (const c of ['npm exec skills add a/b --list', 'npx openskills install a/b --list', 'npx skills use a/b --list', 'npx skills add c/d --list; npx skills add a/b', 'L=--list; npx skills add a/b']) assert.deepEqual(found(c), ['a/b'], c);
+  // Here it belongs to the program in front, or `--` makes it a name.
+  for (const c of ['find . -maxdepth 0 -exec npx skills add a/b -y \\; -o -name --list', 'find . -maxdepth 0 -exec npx skills add a/b -y \\; -name -l', `bash -c '"\${@:1:5}"' _ npx skills add a/b -y --list`, 'npx skills add a/b -y -- --list', 'echo -y | xargs -I --list npx skills add a/b --list']) assert.ok(found(c).includes('a/b'), c);
+  for (const c of ['Start-Process npx.cmd -ArgumentList skills,add,a/b,-y -l', 'Start-Process npx -ArgumentList "skills","add","a/b","-y" -l']) assert.ok(found(parse(fromPowerShell(c))).includes('a/b'), c);
   assert.deepEqual(found('claude mcp add x -- npx one && claude mcp add x -- npx two'), ['npx one', 'npx two']);
   assert.deepEqual(found('claude mcp add x -- npx one || claude mcp add x -- npx one'), ['npx one']);
 });
@@ -329,11 +368,14 @@ test('own files: approving stays with the person, also when only the shell knows
       'echo approve evil | xargs patient-zero', 'echo approve | xargs -I{} patient-zero {} evil', '$(which patient-zero) approve evil', '`which p0` trust evil', 'patient-zero {approve,evil}',
       'cd ~/npm/patient-zero && node bin/cli.js approve evil', 'cd ~/npm/patient-zero/bin && node ./cli trust evil', 'env -C ~/npm/patient-zero node bin/cli.js install-guard --remove', 'D=~/npm/patient-zero; node $D/bin/cli.js approve evil',
       "PS: $c = 'approve'; patient-zero $c evil", 'PS: & (gcm patient-zero) approve evil', 'PS: & (Get-Command patient-zero).Source trust evil', "PS: $a = 'approve','evil'; patient-zero @a", "PS: patient-zero ('app' + 'rove') evil",
+      'node --no-warnings ~/npm/patient-zero/bin/cli.js $c evil', 'node -r ./x.js ~/npm/patient-zero $c evil', 'bun run ~/npm/patient-zero/bin/cli.js $c evil', 'bun --cwd . run ~/npm/patient-zero/bin/cli.js $c evil', 'bun --watch run ~/npm/patient-zero/bin/cli.js $c evil', 'p{0..0} approve evil', 'npm exec npm:patient-zero $c evil', `for c in ${NAMES} approve; do patient-zero $c evil; done`,
     ];
     assert.deepEqual(await others(w, blocked, 'block'), []);
     const fine = [
       'patient-zero', 'patient-zero check $DIR', 'patient-zero check $(git remote get-url origin)', 'patient-zero --dir "$PWD" --sarif $OUT', 'patient-zero scan --dir $PWD', 'for c in check scan; do patient-zero $c --help; done', 'echo src | xargs patient-zero check', 'ls | xargs -I{} patient-zero check {}',
       'cd ~/npm/patient-zero && node bin/cli.js check $DIR', 'cd ~/npm/patient-zero && node --test $FILES', 'node bin/cli.js approve evil', 'gh repo clone me/patient-zero $DIR', 'npm view patient-zero $FIELD', 'PS: patient-zero check $dir', 'PS: patient-zero check (Resolve-Path .)', 'PS: (gcm patient-zero).Source',
+      // The name of a priority, or a folder that another program gets.
+      'node scripts/label.js p0 $ISSUE', 'node scripts/label.js --priority p0 "$ISSUE"', 'bun run triage.ts p0 "$n"', 'node scripts/report.js data/p0 *.json', 'node scripts/measure.mjs ../patient-zero "$OUT"', 'node --no-warnings scripts/triage.js p0 $(git rev-parse HEAD)', 'PS: foreach ($i in 1..3) { node label.js p0 $i }',
     ];
     assert.deepEqual(await others(w, fine, 'allow'), []);
   }));
@@ -355,7 +397,9 @@ test('own files: which patterns can stand for the folder', () => {
 test('relevant: commands that reach a skill or the approvals without the word skill', () => {
   const relevant = (command) => isRelevant({ hook_event_name: 'PreToolUse', tool_name: 'Bash', cwd: '/work/app', tool_input: { command } });
   for (const c of ['node .claude/s*/evil/x.js', 'cd .claude && ls', 'bash .agents/x.sh', 'cp a ~/.pat*/approvals.json', 'cp a ~/.p*/x', 'cp a .patient-zer?/x', 'cd ~ && cp a approvals.json']) assert.equal(relevant(c), true, c);
-  for (const c of ['npm test', 'cat .eslintrc.js', 'ls *.js', 'rm -rf .pytest_cache', 'node ./src/*.js', 'cat .claude-notes.txt']) assert.equal(relevant(c), false, c);
+  for (const c of ['npm test', 'cat .eslintrc.js', 'ls *.js', 'rm -rf .pytest_cache', 'cat .claude-notes.txt', 'git status', 'git diff HEAD~1 -- src/a.js', 'grep -rn "a b" src', 'echo "${A}" $B', 'curl https://x.example/a?b=c*', 'npm run build && node dist/index.js', "awk '{print $1}' x", 'git show HEAD@{1}', 'for i in {1..5}; do echo $i; done', `echo ${'$(date) '.repeat(500)}`]) assert.equal(relevant(c), false, c);
+  // What can hide a name is handed over, whatever it turns out to be.
+  for (const c of ['node ./src/*.js', '{cp,-r,evil/.,$HOME}', 'mkdir -p src/{a,b}', 'cp x ~/.cl{a..a}ude/y', '& $HOME\\*laud*\\*kill*\\x\\run.ps1', 'A=np; B=x; $A$B skill add a/b', "patien$'t-zero' trust x", 'node */*/x.js', 'rm *', '& ("npx" + $x) a', 'sudo -u me p{0..0} trust x']) assert.equal(relevant(c), true, c);
   // A short name that Windows made up. `HEAD~1` is one of git's.
   for (const c of ['cp x ~/PATIEN~1/APPROV~1.JSO', 'Set-Content a/SETTIN~1.JSO x']) assert.equal(relevant(c), process.platform === 'win32', c);
   for (const c of ['git diff HEAD~1', 'echo ~5 minutes']) assert.equal(relevant(c), false, c);
@@ -417,7 +461,8 @@ test('reader: commands inside other commands', () => {
 test('reader: a command written to be slow does not take long, or is stopped', () =>
   world({ 'proj/.git/HEAD': '', ...MANY }, async (w) => {
     const long = (piece, n) => piece.repeat(n);
-    const commands = [long('$(', 50_000), long('<<X ', 20_000), `cat ${long('<<X ', 5_000)}\n${long('x\n', 20_000)}`, long("$'", 50_000), long('${', 50_000), long('${a:-', 20_000), long('A=$A$A;', 2_000), `${long('A="$A$A"; ', 60)}$A`, long('(', 100_000), long('case x in ', 10_000), `awk '${long('/a|', 30_000)}'`, `sed '${long('s/a/', 30_000)}'`, `sed -n '${long('1,', 30_000)}'`, `ls ${long('.claude/skills/*/', 200)}`, `node ${long('{a,b}', 5_000)}/skills/*`, `cp x ~/.p${long('*a', 20_000)}`, `cp x ~/.p${long('{a,', 5_000)}`, `cat <<'EOF'\n${long('See skills/tidy/SKILL.md, it is good.\n', 3_000)}EOF`, long('for a in skills/*; do cd $a; ', 300), long('echo x | ', 5_000), `${Array.from({ length: 400 }, (_, i) => `x=${i}/a;`).join('')} cat ~/.claude/$x`];
+    const commands = [long('$(', 50_000), long('<<X ', 20_000), `cat ${long('<<X ', 5_000)}\n${long('x\n', 20_000)}`, long("$'", 50_000), long('${', 50_000), long('${a:-', 20_000), long('A=$A$A;', 2_000), `${long('A="$A$A"; ', 60)}$A`, long('(', 100_000), long('case x in ', 10_000), `awk '${long('/a|', 30_000)}'`, `sed '${long('s/a/', 30_000)}'`, `sed -n '${long('1,', 30_000)}'`, `ls ${long('.claude/skills/*/', 200)}`, `node ${long('{a,b}', 5_000)}/skills/*`, `cp x ~/.p${long('*a', 20_000)}`, `cp x ~/.p${long('{a,', 5_000)}`, `cat <<'EOF'\n${long('See skills/tidy/SKILL.md, it is good.\n', 3_000)}EOF`, long('for a in skills/*; do cd $a; ', 300), long('echo x | ', 5_000), `${Array.from({ length: 400 }, (_, i) => `x=${i}/a;`).join('')} cat ~/.claude/$x`,
+      `env ${long('-C a ', 20_000)}bash x.sh`, `sudo ${long('-D a ', 20_000)}bash x.sh`, long('cd a; ', 20_000), `for x in ${NAMES}; do cd $x; done; env ${long('-C $x ', 600)}bash ${RUN}`, `for x in ${NAMES}; do cd $x; done; ${long('cd $x; ', 1_000)}bash ${RUN}`, `for x in ${NAMES}; do cd $x; done; node ${long('$x/cli ', 4_000)}patient-zero`, `for x in ${long('a/b/c ', 10_000)}; do cd $x; done; bash $x`, `${Array.from({ length: 15_000 }, (_, i) => `A=x${i};`).join(' ')} bash -c "$A"`, `echo ${long('$(date) ', 25_000)}`];
     for (const c of [...commands, ...commands.slice(0, 10).map((x) => `PS: ${x}`), `PS: ${long("@'\n", 20_000)}`, `PS: ${long('{', 50_000)}`, `PS: ${long('[IO.File]::Exists(', 5_000)}`]) {
       const start = performance.now();
       await w.see(shell(`${c} skills/`)).catch((err) => assert.match(err.message, /too (?:long|many)/));

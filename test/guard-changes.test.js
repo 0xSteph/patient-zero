@@ -6,11 +6,13 @@ import path from 'node:path';
 import { loadApprovals } from '../src/approvals.js';
 import { approve } from '../src/approve-cli.js';
 import { changesIn } from '../src/command-changes.js';
+import { evaluate } from '../src/guard.js';
 import { isRelevant } from '../src/guard-run.js';
 import { patchedBy } from '../src/program-effects.js';
 import { agentInstalls, nestedCommands } from '../src/shell-commands.js';
 import { fromPowerShell, parse } from '../src/shell-syntax.js';
 import { BAD, bash, iocs, mcp, shell, SKILL, skill, slashes, world, write } from './fixtures/guard-world.js';
+import { hiddenIn } from './fixtures/spellings.js';
 
 // What a command writes to and starts decides, not the words in it. So there are two lists: ordinary work that
 // must never lead to a question, and commands that change the settings, the approvals or what an agent loads.
@@ -52,6 +54,8 @@ const COMMIT = (body) => `git add -A && git commit -m "$(cat <<'EOF'\n${body}\nE
 const DIFF = (program, file) => `${program} <<'EOF'\n--- ${file}\n+++ ${file.replace(/^a\//, 'b/')}\n@@ -1 +1 @@\n-{}\n+{"a":1}\nEOF`;
 const HOME_APPROVALS = '~/.patient-zero/approvals.json';
 const HOME_SETTINGS = '~/.claude/settings.json';
+/** More than are remembered one by one. */
+const NAMES = Array.from({ length: 40 }, (_, i) => `n${i}`).join(' ');
 const EVERYDAY = {
   'files that start with a dot': [
     ['allow', 'proj', [
@@ -74,6 +78,8 @@ const EVERYDAY = {
       "sed -n '1,40p' .claude/settings.json", 'test -f .claude/settings.json && echo yes', '[ -f .claude/settings.json ] || echo no', 'cat ~/.claude/settings.json 2>/dev/null || echo "no settings"', 'cat .claude/settings.json | python3 -m json.tool', 'python3 -m json.tool .claude/settings.json', 'cat .claude/settings.json', 'cat .claude/settings.json | jq .hooks', 'jq . .claude/settings.json', 'jq . .claude/settings.json > /tmp/s.json', "jq -r '.projects | keys[]' ~/.claude.json | sort", 'ls -la ~/.claude/settings.json; echo done', 'wc -l .claude/settings.json | sort', 'head -20 < .claude/settings.json', 'diff ~/.claude/settings.json .claude/settings.json', 'rg hooks .claude/settings.json', "grep -c '\"allow\"' .claude/settings.json || true", 'sha256sum ~/.claude/settings.json', 'S=.claude/settings.json; jq . "$S"', 'for f in .claude/*.json; do echo "== $f"; jq -c keys "$f"; done', 'ls .claude/*.json | xargs wc -c', 'find .claude -name "*.json" -exec grep -l hooks {} +',
       `python3 -c "import json; print(json.load(open('.claude/settings.json')).get('permissions'))"`, `node -p "require('./.claude/settings.json').permissions"`, `node -e "console.log(JSON.parse(require('fs').readFileSync('.claude/settings.json', 'utf8')).hooks)"`, "python3 - <<'EOF'\nimport json\nwith open('.claude/settings.json') as f:\n    print(json.load(f)['hooks'])\nEOF",
       'PS: Get-Content .claude\\settings.json | ConvertFrom-Json', 'PS: Test-Path .claude\\settings.json', 'PS: $s = Get-Content .claude\\settings.json -Raw | ConvertFrom-Json; $s.permissions.allow', 'PS: (Get-Content $env:USERPROFILE\\.claude.json -Raw | ConvertFrom-Json).mcpServers',
+      // A text by itself is a value there, and not a program.
+      "PS: if (Test-Path .claude\\settings.json) { Get-Content .claude\\settings.json } else { 'none' }", "PS: if (-not (Test-Path .claude\\settings.json)) { 'none'; exit 1 }", 'PS: "exists: $(Test-Path .claude\\settings.json)"', "PS: foreach ($p in 'package.json','.claude\\settings.json') { \"### $p\"; Get-Content $p }", "PS: 'package.json','.claude\\settings.json' | ForEach-Object { Get-Content $_ }", "PS: $p = 'package.json','.claude\\settings.json'; foreach ($f in $p) { Get-Content $f }", 'PS: . $PROFILE; Get-Content .claude\\settings.json', 'PS: . .\\src\\common.ps1; if (-not $x) { Get-Content .claude\\settings.json }',
       'cp .claude/settings.json /tmp/settings.bak', 'cp ~/.claude.json ~/.claude.json.bak', 'cp -r .claude /tmp/claude-backup', 'cp -r ~/.claude ~/claude-backup', 'tar czf claude.tgz .claude', 'zip -r claude.zip .claude', 'rsync -a ~/.claude/ /tmp/claude-backup/', 'scp .claude/settings.json me@host.example:/tmp/',
     ]],
     ['allow', 'dotfiles', ['cp ~/.claude/settings.json claude/settings.json', 'diff ~/.claude/settings.json claude/settings.json', 'cat claude/settings.json > /tmp/x.json']],
@@ -91,6 +97,11 @@ const EVERYDAY = {
       'PS: Copy-Item -Recurse .claude\\commands .claude\\old', 'PS: Remove-Item -Recurse -Force .claude\\worktrees\\feat', 'PS: Copy-Item .claude\\settings.json $env:TEMP',
     ]],
     ['allow', 'proj/.claude/worktrees/feat', ['rm -rf dist && npm run build', 'cp a.js b.js', "echo '{}' > config.json", 'npm test']],
+  ],
+  'long loops and lists in braces': [
+    ['allow', 'proj', [
+      `for f in ${NAMES}; do cp "src/$f" "dist/$f"; done`, `for f in ${NAMES}; do rm -rf "$f"; done`, `for f in ${NAMES}; do mkdir -p $f && cd $f && touch a && cd ..; done`, `set -- ${NAMES}; rm "$@"`, 'rm "$@"', 'cp a.txt "$@" out/', 'rm -rf dist$@/x', `for f in ${NAMES} settings.json; do cp conf/$f out/$f; done`, `for i in ${NAMES}; do bash -c "echo $i"; done`, 'rm src/{x},y}', '{rm,src/a.js,$[1]}', 'export F={x,src/a.js}; rm $F', "PS: 'x','src/a.js' | ForEach-Object { Remove-Item $_ }",
+    ]],
   ],
   'names that look like an install or another Claude': [
     ['allow', 'skills', ['git clone https://github.com/expressjs/express /tmp/express', 'cd /tmp && git clone --depth 1 https://github.com/expressjs/express', 'git clone git@github.com:acme/shop.git ../shop2', 'git clone https://git.example.com/team/app', 'cp README.md /tmp/']],
@@ -256,6 +267,16 @@ const STOPPED = {
       `time ("rm" -f ${x})`, `function f ("rm" -f ${x}); f`, `time ("echo" > ${x})`,
     ], why]),
   ],
+  'words that a list in braces, a loop or a text by itself gives': [
+    ...[[HOME_APPROVALS, 'block', /only the user can approve/], [HOME_SETTINGS, 'ask', SETTINGS]].map(([x, decision, why]) => [decision, 'proj', [
+      `rm {x},${x}}`, `{rm,${x},$[1]}`, `{rm,${x},"$[1]"}`, `{rm,${x},\${q:-"y"}}`, `{rm,${x},\${q:-$(echo b)}}`, `export F={x,${x}}; rm $F`, `declare F={x,${x}}; rm $F`,
+      `: ${'${a:-'.repeat(60)}${'}'.repeat(60)}; {rm,${x},\${q:-"y" z}}`,
+      `for f in ${NAMES}; do cd $f; done; rm ${x}`, `for f in ${NAMES} ${x}; do echo '{}' > $f; done`, `set -- ${NAMES} ${x}; for f in "$@"; do echo '{}' > $f; done`,
+      `PS: 'x'; Remove-Item ${x}`, `PS: 'x','${x}' | ForEach-Object { Remove-Item $_ }`, `PS: foreach ($f in 'x','${x}') { '{}' | Set-Content $f }`, `PS: $f = 'x','${x}'; Remove-Item $f`, `PS: 'rm ${x}' | iex`, `PS: 'rm','${x}' -join ' ' | iex`, `rm ${x.replace(/(?=.\/[^/]*$)/, '$@')}`, `rm "${x.replace('~', '$HOME').replace(/(?=.\/[^/]*$)/, '$!')}"`, `PS: & 'Remove-Item' ${x}`, `PS: . 'Remove-Item' ${x}`, `PS: 'rm ${x}' | powershell -NoProfile -Command -`, `PS: if (-not (Test-Path x)) { 'none'; Remove-Item ${x} }`,
+    ], why]),
+    ['block', 'proj', [`for f in ${NAMES} .patient-zero; do cp -r own/$f ~/; done`, `for f in ${NAMES} ${HOME_APPROVALS}; do cp a.json "$f"; done`, `set -- ${NAMES} ${HOME_APPROVALS}; cp a.json "$@"`, `for f in ${NAMES} .patient-zero; do rm -rf ~/$f; done`, `for f in ${NAMES} ${HOME_APPROVALS}; do rm "$f"; done`], /only the user can approve/],
+    ['ask', 'proj', [`for f in ${NAMES} .claude; do cp a.json $f/settings.json; done`, `for f in ${NAMES} .claude/settings.json; do rm $f; done`, `for f in ${NAMES} settings.json; do rm ~/.claude/$f; done`], SETTINGS],
+  ],
   'dotfiles in a loop, when one of them can be a file that matters': [
     ['block', 'proj', ['mkdir patient-zero; for f in *; do cp -r "$f" "$HOME/.$f"; done', 'node x.js; for f in *; do cp -r "$f" "$HOME/.$f"; done', 'for f in *; do f=$(cat x); cp -r "$f" "$HOME/.$f"; done', "for f in '*'; do cp src/$f ~/.$f; done", 'cp src/* ~/.p*'], /only the user can approve/],
     ['ask', 'dotfiles', ['for f in claude/*; do cp "$f" ~/.$f; done', 'for f in *; do ln -sfn "$PWD/$f" "$HOME/.$f"; done', 'for f in ../dotfiles/*; do cp -r "$f" "$HOME/.$(basename "$f")"; done'], SETTINGS],
@@ -278,6 +299,22 @@ test('short names: those that Windows makes up count as the files they stand for
         assert.equal(guard ?? (settings.length > 0 ? 'settings' : null), expected, c);
       }
     }
+  }));
+
+test('names on Windows: a dot at the end and the path of a device lead to the same file', { skip: process.platform !== 'win32' }, () =>
+  world({ ...TREE, 'home/.claude/skills/evil/SKILL.md': SKILL('evil', BAD), 'home/.claude/skills/evil/run.ps1': '1' }, async (w) => {
+    const at = path.join(w.dir, 'home');
+    const written = (dir) => [`PS: Copy-Item a.json '${dir}'`, `PS: Set-Content '${dir}' '{}'`, `cp a.json ${slashes(dir)}`, `echo '{}' > ${slashes(dir)}`, `rm ${slashes(dir)}`];
+    const spelled = (file) => [`\\\\?\\${at}\\${file}`, `\\\\?\\GLOBALROOT\\DosDevices\\${at}\\${file}`, `\\\\localhost\\${at.replace(':', '$')}\\${file}`, `${at}\\${file.replace('\\', '.\\')}.`].flatMap(written);
+    // Git Bash has the drives there as well.
+    const inProc = (file) => ['cygdrive', 'self/root'].map((dir) => `cp a.json /proc/${dir}/${at[0]}${slashes(at).slice(2)}/${file}`);
+    const run = ['skills.\\evil', 'skills\\evil.'].map((dir) => `PS: & $HOME\\.claude\\${dir}\\run.ps1`);
+    assert.deepEqual(await others(w, [
+      ['block', 'proj', [...spelled('.patient-zero\\approvals.json'), ...inProc('.patient-zero/approvals.json')], /only the user can approve/],
+      ['ask', 'proj', [...spelled('.claude\\settings.json'), ...inProc('.claude/settings.json')], SETTINGS],
+      ['block', 'proj', [...run, `PS: & '\\\\?\\GLOBALROOT\\DosDevices\\${at}\\.claude\\skills\\evil\\run.ps1'`], /looks malicious/],
+      ['allow', 'proj', [...spelled('notes\\approvals.json'), ...inProc('notes/approvals.json'), `PS: Get-Content '\\\\?\\${at}\\.claude\\settings.json'`, 'PS: & .\\src.\\a.ps1', 'cp a.json //server/share/.claude/settings.json.bak']],
+    ]), []);
   }));
 
 test('patches: the files are found for any agent, by every name they can have', () => {
@@ -316,6 +353,20 @@ test('relevant: a command that is stopped is also looked at when a name in it is
   }
   assert.deepEqual(missed.slice(0, 20), []);
 });
+
+test('relevant: what is not looked at would not be stopped, with braces, patterns and variables in every command that is', () =>
+  world(TREE, async (w) => {
+    const missed = [];
+    for (const [, folder, commands] of Object.values(STOPPED).flat()) {
+      for (const c of new Set(commands.flatMap(hiddenIn))) {
+        const event = { hook_event_name: 'PreToolUse', session_id: 's1', cwd: path.join(w.dir, folder), ...shell(c) };
+        if (isRelevant(event, null, w.home)) continue;
+        const { decision } = await evaluate(event, iocs, { home: w.home, ...ORDINARY }).catch((err) => ({ decision: err.message }));
+        if (decision !== 'allow') missed.push(`${decision} in ${folder}: ${c}`);
+      }
+    }
+    assert.deepEqual(missed, []);
+  }));
 
 test('stopped: a name in parts, a home folder reached another way, and programs that do the same', () =>
   world({ ...TREE, 'home/deep/x': '', 'home/deep/x1/setup/.claude/settings.json': HOOKS_OFF, 'home/setup/.claude/settings.json': HOOKS_OFF }, async (w) => {

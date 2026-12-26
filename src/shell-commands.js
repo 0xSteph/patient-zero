@@ -10,7 +10,7 @@ const POWERSHELL = /(?:pwsh|powershell)(?:\.exe)?$/i;
 const SHELL_FLAG = /^(?:-\w*c|-comm?a?n?d?|\/{1,2}[ck])$/i;
 const RUNS_A_STRING = /^(?:eval|iex|Invoke-Expression)$/i;
 /** Programs that are given a command as one quoted word. */
-const TAKES_COMMANDS = /^(?:npx|npm|pnpm|yarn|bunx|su|script|watch|tmux|screen|ssh|wsl|parallel|concurrently|nodemon|entr|env|flock|hyperfine|expect|unbuffer|winpty|start|start-process)$/i;
+const TAKES_COMMANDS = /^(?:npx|npm|pnpm|yarn|bunx|su|script|watch|tmux|screen|ssh|wsl|parallel|concurrently|nodemon|entr|env|flock|hyperfine|expect|unbuffer|winpty|start|start-process|saps)$/i;
 /** What follows these is the name of a test or a message, also when `npx` starts the program. */
 const TEXT_FOLLOWS = /^(?:-[tmg]|--(?:testNamePattern|grep|message|title|body))$/;
 /** Print what they are given, which a pipe can hand to a shell. */
@@ -18,11 +18,13 @@ const PRINTS = /^(?:echo|printf|print|cat|tee|yes|write-output|write-host)$/i;
 const MAX_NESTING = 3;
 /** Options between the name of a shell and its command. */
 const MAX_SHELL_OPTIONS = 30;
-/** How many values of one variable are tried: in text that is run, and in a path. */
-const MAX_VALUES = 4;
+/** How many values of one variable are tried in a path as they are. The others only count by their shape. */
 const MAX_PATHS = 32;
-/** Folders kept for one command. */
-const MAX_FOLDERS = 32;
+/** Commands that write to one through pipes. */
+const MAX_BEFORE = 32;
+/** What is counted for the folders of one command. Only one written to be slow needs more. */
+const MAX_WORK = 100_000;
+const TOO_MANY = 'it names too many places';
 /** Characters and words read for one command, everything nested included. */
 const MAX_READ = 5_000_000;
 const TOO_LONG = 'this command is too long to check';
@@ -50,7 +52,7 @@ const BEFORE = /^(?:if|then|else|elif|elseif|while|until|do|time|coproc|!|\{)$/i
 const ALONE = /^(?:done|fi|esac|\})$/;
 const ASSIGNS = /^([A-Za-z_]\w*)\+?=([\s\S]*)$/;
 /** Start other programs with the rest of their words. */
-const WRAPS = /^(?:sudo|doas|env|command|builtin|exec|nohup|nice|ionice|time|timeout|stdbuf|setsid|chronic|caffeinate|unbuffer|winpty|strace|busybox|start|start-process|xargs|cross-env)$/i;
+const WRAPS = /^(?:sudo|doas|env|command|builtin|exec|nohup|nice|ionice|time|timeout|stdbuf|setsid|chronic|caffeinate|unbuffer|winpty|strace|busybox|start|start-process|saps|xargs|cross-env)$/i;
 /** A variable may already be one that other programs obey, and then a new value reaches them. */
 const OBEYED = /^(?:PATH|HOME|SHELL|ENV|PS\d|VISUAL|TMPDIR|USERPROFILE)$|LESS|GIT|LD_|DYLD|XDG|BASH|GREP|AWK|PAGER|EDITOR|PROMPT|OPT|CONFIG|SSH|PYTHON|NODE/;
 /** A value with options in it, which can turn a harmless command into another one. */
@@ -61,6 +63,8 @@ const HARMLESS_SETTING = /^(?:LC_\w+|LANG|LANGUAGE|TZ|IFS|COLUMNS|LINES|TERM|NO_
 const WRAPPER_VALUES = { sudo: /^(?:-[ABbEeHiKklNnPSsVv]*[ugUCDhpRrtT]|--(?:user|group|other-user|close-from|chdir|host|prompt|chroot|role|type|command-timeout))$/, doas: /^-[uC]$/, env: /^(?:-[i0v]*[uC]|--(?:unset|chdir))$/, timeout: /^(?:-[ks]|--(?:kill-after|signal))$/, xargs: /^(?:-[aEILnPsdJRS]|--(?:arg-file|delimiter|max-args|max-procs|max-lines|max-chars))$/, exec: /^-a$/, strace: /^-[oepaEus]$/, time: /^-[fo]$/, ionice: /^-[cnp]$/, stdbuf: /^-[ioe]$/ };
 /** Options of those that name the folder in which the command starts, with that folder in the same word or in the next one. */
 const WRAPPER_FOLDER = { sudo: /^(?:-[ABbEeHiKklNnPSsVv]*D|--chdi?r?(?:=|$))/, env: /^(?:-[i0v]*C|--ch?d?i?r?(?:=|$))/ };
+/** `env -S 'node x'`, also with the text in the same word. */
+const ENV_SPLITS = /^(?:-[i0v]*S|--s[a-z-]*(?:=|$))/;
 const VALUE_FLAGS = /^(?:-a|--agent|-s|--skill|--scope|--pin|--dir|-d|-t|--transport|-e|--env|-H|--header|--ref|-b|--branch|--depth|--marketplace)$/;
 
 /** @typedef {import('./shell-syntax.js').Script} Script */
@@ -90,6 +94,32 @@ export function withoutKeywords({ words }) {
     else if (set.length > 0 || !BEFORE.test(words[at].text)) break;
   }
   return { set, words: words.slice(at) };
+}
+
+/** Where `env` is given its words as one text, or -1. */
+function envSplitsAt(words) {
+  let options = false;
+  for (let i = 0; i < words.length; i += 1) {
+    const { text } = words[i];
+    if (fileName(text) === 'env') options = true;
+    else if (options && ENV_SPLITS.test(text)) return i;
+    else if (options && WRAPPER_VALUES.env.test(text)) i += 1;
+    else if (!text.startsWith('-')) options = false;
+  }
+  return -1;
+}
+
+/** `env -S '-C x node' y` as `env -C x node y`, which is how `env` reads it. */
+function withEnvSplit(c) {
+  let { words } = c;
+  for (let [at, left] = [envSplitsAt(words), MAX_WRAPPERS]; at !== -1; at = envSplitsAt(words), left -= 1) {
+    if (left === 0) throw new Error(TOO_LONG);
+    const here = words[at].text.replace(ENV_SPLITS, '');
+    const text = here || words[at + 1]?.text || '';
+    // There, `\_` is a space.
+    words = [...words.slice(0, at), ...parse(text.replaceAll('\\_', ' ')).commands.flatMap((x) => x.words), ...words.slice(at + (here ? 1 : 2))];
+  }
+  return words === c.words ? c : { ...c, words };
 }
 
 // ---------- commands inside commands ----------
@@ -127,9 +157,11 @@ export function nestedCommands(command) {
   };
   const runWindows = (text, shell, level) => run(CMD.test(shell) ? text.replace(/\^(?=.)/g, '').replace(/\\/g, '/').replace(/#/g, '_') : POWERSHELL.test(shell) ? fromPowerShell(text) : text, level);
 
-  function visit(script, level) {
-    out.push(script);
-    const { commands } = script;
+  function visit(asWritten, level) {
+    // Each with a command in it is looked at like one of its own, however short it is.
+    if (asWritten.commands.some((c) => c.words.length > 0)) use(2_000);
+    const commands = asWritten.commands.map(withEnvSplit);
+    out.push(commands.some((c, i) => c !== asWritten.commands[i]) ? { ...asWritten, commands } : asWritten);
     for (const c of commands) for (const w of c.words) remember(values, w.text);
     for (const c of commands) for (const w of loopValues(c)) remember(values, w);
     for (const c of commands) {
@@ -211,31 +243,43 @@ export function valuesIn(scripts) {
   return values;
 }
 
-function remember(values, text, max = MAX_VALUES) {
+function remember(values, text, max = Infinity) {
   const m = ASSIGNS.exec(text);
-  if (!m) return;
-  if (!values.has(m[1])) values.set(m[1], new Set());
-  if (values.get(m[1]).size < max) values.get(m[1]).add(m[2]);
+  if (m) keepValue(values, m[1], m[2], max);
+}
+
+/** Files that the guard is about. There are never many of them in one command. */
+const MATTERS = /(?:settings(?:\.local)?|managed-\w+|approvals|hooks|\.claude)\.json|config\.toml|\.patient-zero/i;
+
+/** From `max` on, any other value is only kept by its shape: `.github/a.yml` as `.*` with a `/*` behind it. */
+function keepValue(values, name, value, max) {
+  if (!values.has(name)) values.set(name, new Set());
+  const known = values.get(name);
+  if (known.size >= max && !known.has(value) && !MATTERS.test(value)) value = value.replace(/[^\\/]+/g, (part) => (/[$`~]|^\.\.?$|^[a-z]:$/i.test(part) ? part : part.startsWith('.') ? '.*' : '*'));
+  known.add(value);
+  if (known.size > 2 * max) throw new Error(TOO_MANY);
 }
 
 /** `for c in "a b" "c d"` as `c=a b` and `c=c d`. */
-function loopValues(c, max = MAX_VALUES, as = 'text') {
+function loopValues(c, as = 'text') {
   const [first, name, , ...values] = c.words;
-  return first?.text === 'for' && name ? values.slice(0, max).map((v) => `${name.text}=${v[as]}`) : [];
+  return first?.text === 'for' && name ? values.map((v) => `${name.text}=${v[as]}`) : [];
 }
 
 /** The text once for every value its variables had. `use` is told how much was filled in. */
 export function fillIn(text, values, use = () => {}) {
   const known = [...new Set([...text.matchAll(/\$\{?(\w+|[@*])/g)].map((m) => m[1]))].filter((n) => values.has(n));
   if (known.length === 0) return [text];
-  return Array.from({ length: Math.max(...known.map((n) => values.get(n).size)) }, (_, i) =>
-    text.replace(/\$(?:\{(\w+|[@*])(?:\[[^\]{}]{0,20}\])?\}|(\w+|[@*]))/g, (all, a, b) => {
-      const options = [...(values.get(a ?? b) ?? [all])];
-      const value = options[Math.min(i, options.length - 1)];
+  const options = new Map(known.map((n) => [n, [...values.get(n)]]));
+  return Array.from({ length: Math.max(...known.map((n) => options.get(n).length)) }, (_, i) => {
+    use(text.length);
+    return text.replace(/\$(?:\{(\w+|[@*])(?:\[[^\]{}]{0,20}\])?\}|(\w+|[@*]))/g, (all, a, b) => {
+      const list = options.get(a ?? b) ?? [all];
+      const value = list[Math.min(i, list.length - 1)];
       use(value.length);
       return value;
-    }),
-  );
+    });
+  });
 }
 
 /**
@@ -250,24 +294,23 @@ export function variablesIn(command) {
   const given = (c) => c.input.filter((w) => w.given).map((w) => w.text.trim());
   for (const { commands } of nestedCommands(command)) {
     // `while read x; do ...; done <<< y`: what a loop is given stands at its end.
-    const toLoops = commands.filter((c) => c.words[0]?.text === 'done').flatMap(given).slice(0, MAX_PATHS);
+    const toLoops = commands.filter((c) => c.words[0]?.text === 'done').flatMap(given);
     for (const [i, c] of commands.entries()) {
       const words = c.words.map((w) => ({ ...w, path: asPath(w) }));
       // `x=(a b)`
       const list = c.op === '(' && /^\w+=$/.exec(words.at(-1)?.text ?? '')?.[0];
       if (list) for (const w of commands[i + 1]?.words ?? []) keep(list + asPath(w));
       for (const w of words) keep(w.path);
-      for (const v of loopValues({ words }, MAX_PATHS, 'path')) keep(v);
+      for (const v of loopValues({ words }, 'path')) keep(v);
       // `${x:=y}` keeps a value too.
       for (const w of words) keep(w.path.replace(/^\$\{(\w+):?=([^{}]*)\}$/, '$1=$2'));
       const [first, ...names] = withoutKeywords({ words }).words.map((w) => w.path);
       if (/^(?:read|mapfile|readarray)$/.test(first)) {
-        const parts = [...given(c), ...toLoops].flatMap((t) => [t, ...t.split(names.length > 1 ? /\s+/ : /\n/, MAX_PATHS)]);
-        for (const n of names) for (const text of ['{}', ...parts.slice(0, MAX_PATHS)]) keep(`${n}=${text}`);
+        const parts = [...given(c), ...toLoops].flatMap((t) => [t, ...t.split(names.length > 1 ? /\s+/ : /\n/)]);
+        for (const n of names) for (const text of ['{}', ...parts]) keep(`${n}=${text}`);
       }
       if (first === 'set' && names[0] === '--') {
-        const all = names.slice(1, MAX_PATHS);
-        for (const [n, v] of [...all.map((v, at) => [`${at + 1}`, v]), ...all.flatMap((v) => [['@', v], ['*', v]])]) values.set(n, new Set([...(values.get(n) ?? []), v]));
+        for (const [at, v] of names.slice(1).entries()) for (const n of [`${at + 1}`, '@', '*']) keepValue(values, n, v, MAX_PATHS);
       }
     }
   }
@@ -290,6 +333,19 @@ export const asPath = (w) => (w.inner?.length > 0 ? w.path.replace(/\$_/g, () =>
 export function walk(command, cwd, go) {
   const out = [];
   const seen = new Set([cwd]);
+  const enough = counter();
+  /** Where `cd to` leads from any of these, each once. */
+  const reached = (from, to) => {
+    const all = new Set();
+    for (const f of from) {
+      for (const t of go(f, to)) {
+        enough(1 + t.length / 100);
+        all.add(t);
+      }
+    }
+    for (const t of all) seen.add(t);
+    return [...all];
+  };
   nestedCommands(command).forEach(({ commands }, n) => {
     let folders = [...seen];
     let before = [];
@@ -297,18 +353,16 @@ export function walk(command, cwd, go) {
     commands.forEach((c, i) => {
       const last = commands[i - 1] ?? null;
       // After a loop or brackets, that is everything in there.
-      before = !last || !/^\|&?$/.test(last.op) ? [] : /^(?:done|fi|esac|\})?$/.test(last.words[0]?.text ?? '') ? commands.slice(Math.max(0, i - MAX_FOLDERS), i) : [...before, last].slice(-MAX_FOLDERS);
-      const own = withoutWrapper(c).folders.reduce((from, to) => from.flatMap((f) => go(f, to)).slice(0, MAX_FOLDERS), folders);
-      for (const f of own) if (seen.size < MAX_FOLDERS) seen.add(f);
+      before = !last || !/^\|&?$/.test(last.op) ? [] : /^(?:done|fi|esac|\})?$/.test(last.words[0]?.text ?? '') ? commands.slice(Math.max(0, i - MAX_BEFORE), i) : [...before, last].slice(-MAX_BEFORE);
+      const own = withoutWrapper(c).folders.reduce(reached, folders);
+      // Whoever asks looks at each command in each folder.
+      enough(own.length / 20);
       out.push({ command: c, before, last, inner: n > 0, folders: own });
       const { words } = withoutKeywords(c);
       const name = words[0]?.text ?? '';
       const to = words.slice(1, 5).find((w) => !/^-./.test(w.text))?.path;
       if (/^popd$/i.test(name) || (CHANGES_FOLDER.test(name) && to === '-')) folders = [...seen];
-      else if (CHANGES_FOLDER.test(name)) {
-        folders = [...new Set(folders.flatMap((from) => go(from, to ?? '~')))].slice(0, MAX_FOLDERS);
-        for (const f of folders) if (seen.size < MAX_FOLDERS) seen.add(f);
-      }
+      else if (CHANGES_FOLDER.test(name)) folders = reached(folders, to ?? '~');
       if (c.op === '(') outside.push(folders);
       else if (c.op === ')') folders = outside.pop() ?? folders;
     });
@@ -316,15 +370,25 @@ export function walk(command, cwd, go) {
   return out;
 }
 
+/** Counts the paths that are made for one command: each word can be one in each folder. */
+function counter() {
+  let left = MAX_WORK;
+  return (n) => {
+    left -= n;
+    if (left < 0) throw new Error(TOO_MANY);
+  };
+}
+
 /** A command after `timeout 5`, `sudo -u me` and the like. `folders` are those that `env -C` and the like start it in, one inside the other. */
 export function withoutWrapper(command) {
   let { set, words } = withoutKeywords(command);
   const folders = [];
   // The words after `Start-Process cp -ArgumentList` are those of `cp`.
-  if (/^(?:start|start-process)$/i.test(fileName(words[0]?.text ?? ''))) {
+  if (/^(?:start|start-process|saps)$/i.test(fileName(words[0]?.text ?? ''))) {
     words = words.filter((w) => !/^-(?:arg\w*|filep\w*)$/i.test(w.text));
-    const at = words.findIndex((w) => /^-wo\w*$/i.test(w.text));
-    if (at !== -1) folders.push(...words.splice(at, 2).slice(1).map((w) => w.path));
+    const at = words.findIndex((w) => /^-wo\w*(?::|$)/i.test(w.path));
+    const here = words[at]?.path.replace(/^[^:]*:?/, '');
+    if (at !== -1) folders.push(...[here, ...words.splice(at, here ? 1 : 2).slice(1).map((w) => w.path)].filter(Boolean));
   }
   for (let left = MAX_WRAPPERS; words.length > 1 && WRAPS.test(fileName(words[0].text)); left -= 1) {
     if (left === 0) throw new Error(TOO_LONG);
@@ -389,7 +453,7 @@ function readsCommands(c) {
   const [first, ...rest] = withoutWrapper(c).words.map((w) => w.text);
   if (first === undefined) return false;
   if (/^(?:at|batch|crontab)$/.test(first)) return true;
-  return (SHELL.test(first) && rest.every((w) => /^-|^\/dev\/stdin$/.test(w) && !SHELL_FLAG.test(w))) || (/^(?:iex|Invoke-Expression)$/i.test(first) && rest.length === 0) || (/^(?:source|\.)$/.test(first) && rest[0] === '/dev/stdin') || (SHELL.test(first) && rest[0] === '-s');
+  return (SHELL.test(first) && rest.every((w) => /^-|^\/dev\/stdin$/.test(w) && !SHELL_FLAG.test(w))) || (/^(?:iex|Invoke-Expression)$/i.test(first) && rest.length === 0) || (/^(?:source|\.)$/.test(first) && rest[0] === '/dev/stdin') || (SHELL.test(first) && rest[0] === '-s') || (POWERSHELL.test(first) && rest.at(-1) === '-');
 }
 
 /** Text that these commands print. */
@@ -397,8 +461,8 @@ export function printed(commands) {
   const out = [];
   for (const c of commands) {
     const [first, ...rest] = wordsOf(c);
-    if (first !== undefined && PRINTS.test(first)) out.push(rest.join(' ').replace(/\\n/g, '\n'));
-    // In PowerShell a text by itself is printed.
+    // In PowerShell a text by itself is printed. The parser puts a `:` in front of it.
+    if (first !== undefined && (PRINTS.test(first) || first === ':')) out.push(rest.join(' ').replace(/\\n/g, '\n'));
     for (const w of c.words) if (/\s/.test(w.text)) out.push(w.text.replace(/\\n/g, '\n'));
     for (const w of c.input) if (w.given) out.push(w.text);
   }
@@ -650,9 +714,26 @@ export function changesNothing(command) {
 // ---------- patient-zero itself ----------
 
 /** `patient-zero@latest`, `p0.cmd` or `.../patient-zero/bin/cli.js`. */
-const isOwnName = (word) => /^(?:patient-zero|p0)(?:\.(?:cmd|exe|ps1))?(?:@.*)?$/i.test(word.slice(Math.max(word.lastIndexOf('/'), word.lastIndexOf('\\')) + 1)) || (/bin[\\/]cli(?:\.js)?$/i.test(word) && /(?:^|[\\/])patient-zero[\\/]/i.test(word));
+const isOwnName = (word) => /^(?:npm:)?(?:patient-zero|p0)(?:\.(?:cmd|exe|ps1))?(?:@.*)?$/i.test(word.slice(Math.max(word.lastIndexOf('/'), word.lastIndexOf('\\')) + 1)) || (/bin[\\/]cli(?:\.js)?$/i.test(word) && /(?:^|[\\/])patient-zero[\\/]/i.test(word));
 /** In a word that only the shell knows the text of. */
 const UNKNOWN_WORD = /[$`*?[{(%]|^@/;
+/** Options of `node`, `bun` and `deno` with nothing behind them that belongs to them. */
+const ALONE_OPTION = /=|^-A$|^--(?:watch|test|check|hot|smol|bun|quiet|inspect.*|no-.*|enable-.*|expose.*|allow-.*|trace-.*|unstable.*|experimental-(?!loader|config).*)$/;
+/** Their code comes from the next word, so no word after it is a script. */
+const HAS_CODE = /^(?:-[ep]+|--eval|--print)$/;
+
+/** What `node` and the like may start: the first word that is no option. If that can belong to the option before it, the next one as well. */
+function scriptsOf(words) {
+  const out = [];
+  for (let i = 1; i < words.length && !HAS_CODE.test(words[i].text); i += 1) {
+    const { text } = words[i];
+    if (text.startsWith('-') || text === 'run') continue;
+    out.push(i);
+    const before = words[i - 1].text;
+    if (!before.startsWith('-') || ALONE_OPTION.test(before)) break;
+  }
+  return out;
+}
 
 /**
  * The patient-zero commands this would run, such as `approve`, whatever starts patient-zero. It is `?` when only the
@@ -673,7 +754,7 @@ export function guardCommands(command, cwd = '') {
     }
     const isOwn = (w) => fillIn(w.path, values).some((t) => isOwnName(t) || (/cli(?:\.js)?$/i.test(t) && folders.some((from) => go(from, t).some(isOwnName)))) || w.inner.some((s) => s.commands.some((x) => x.words.some((y) => isOwnName(y.text))));
     const started = startedBy(c);
-    const at = /^(?:node|bun|deno)$/.test(programName(started[0]?.text ?? '')) ? started.findIndex(isOwn) : started.length > 0 && isOwn(started[0]) ? 0 : -1;
+    const at = (/^(?:node|bun|deno)$/.test(programName(started[0]?.text ?? '')) ? scriptsOf(started) : started.length > 0 ? [0] : []).find((n) => isOwn(started[n])) ?? -1;
     // `& (gcm patient-zero) approve x`
     const byBrackets = all[i - 2]?.command.words[0]?.text === '.run' && all[i - 1].command.op === ')' && all[i - 1].command.words.some(isOwn);
     if (at === -1 && !byBrackets) return;
@@ -686,7 +767,11 @@ export function guardCommands(command, cwd = '') {
 }
 
 /** Where a `cd` leads, for `walk`, with the variables of the command filled in. */
-const leadsTo = (values) => (from, to) => fillIn(to, values).map((t) => (ABSOLUTE.test(t) ? t : posix.normalize(`${from}/${t}`)));
+const leadsTo = (values, enough = counter()) => (from, to) => fillIn(to, values).map((t) => {
+  const all = ABSOLUTE.test(t) ? t : `${from}/${t}`;
+  enough(1 + all.length / 100);
+  return all === t ? t : posix.normalize(all);
+});
 
 /** Options of Claude Code that are followed by one or more paths. */
 const CLAUDE_PATHS = /^--(?:add-dir|mcp-config|plugin-dir|settings|system-prompt-file|append-system-prompt-file|debug-file)$/;
@@ -810,9 +895,12 @@ function sourcesIn(command) {
     if (m[1] !== 'add-skill') {
       while (words[at]?.startsWith('-')) at += 1;
       if (!/^(?:add|a|install|i|use)$/.test(words[at] ?? '')) continue;
-      // `--list` only shows what is there. Behind `npm exec` without a `--` it is an option of npm itself.
+      // `--list` only shows what is there. Behind `npm exec` without a `--` it is an option of npm itself. In `find -exec`
+      // and the like it can be one of the program in front, those of `Start-Process` can stand anywhere, and `xargs -I --list` puts something else there.
       const runners = words.slice(from, i);
-      if (m[1] === 'skills' && words[at] !== 'use' && words.slice(at).some((w) => /^(?:-l|--list)$/.test(w)) && (runners.includes('--') || !runners.some((w) => programName(w) === 'npm'))) break;
+      const given = words.slice(at, words.includes('--', at) ? words.indexOf('--', at) : undefined);
+      const direct = from === 0 && !command.words.some((w) => /^(?:start|start-process|saps|xargs)$/i.test(fileName(w.text)));
+      if (m[1] === 'skills' && words[at] !== 'use' && direct && given.some((w) => /^(?:-l|--list)$/.test(w)) && (runners.includes('--') || !runners.some((w) => programName(w) === 'npm'))) break;
       at += 1;
     }
     for (; at < words.length; at += 1) {
