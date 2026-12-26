@@ -48,7 +48,8 @@ export async function inMainCheckout(location) {
   // Only looking at a folder on another computer can already send a login there.
   if (!main || elsewhere(entry, project)) return null;
   const back = (await text(path.join(entry, 'gitdir'))).trim();
-  if (!back || elsewhere(back, project) || (await realPath(path.resolve(entry, back))) !== (await realPath(pointer))) return null;
+  // The folder it is in counts, not the file: a .git that is a link to one of a real worktree leads there as well.
+  if (!back || elsewhere(back, project) || (await realPath(path.dirname(path.resolve(entry, back)))) !== (await realPath(project))) return null;
   return path.join(main, relativeTo(project, location));
 }
 

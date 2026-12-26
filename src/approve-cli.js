@@ -12,7 +12,7 @@ import { facts, inspect, isTrusted, malicious, modWarning, oddities, record } fr
 import { judgePlugin } from './judge.js';
 import { checkServerPackage, commandsOf, describeServer, pluginServers, serverKey, serverName, serverParts, serversOnDisk } from './mcp-servers.js';
 import { within } from './mods.js';
-import { relativeTo } from './paths.js';
+import { describeUnread, relativeTo } from './paths.js';
 import { installedPlugins } from './plugin-finder.js';
 import { ENTRY } from './plugin-source.js';
 import { filesUnder, STARTS, startsPrint } from './repo-check.js';
@@ -123,8 +123,14 @@ async function pluginEntry(plugin, iocs, how, agents) {
     const { relFiles } = starts.includes(file) ? await inspect({ kind: 'command', path: file }, iocs) : { relFiles: { [path.basename(file)]: sha } };
     records[keyFor('command', file)] = record({ relFiles, capabilities: result.capabilities }, { path: file });
   }
-  for (const s of await pluginServers(plugin, how.home)) Object.assign(records, await serverRecord(s));
-  return { label: `plugin ${plugin.path}`, key, records, ...verdictOn(result, clean(plugin.name), agents) };
+  const unread = [];
+  for (const s of await pluginServers(plugin, how.home, { onUnread: (u) => unread.push(u) })) Object.assign(records, await serverRecord(s));
+  // Codex starts such a plugin anyway, and stopping its servers for good would stop all others with them. So the person decides.
+  const isTold = agents.every((a) => a === EXISTING.codex.name);
+  const told = isTold ? unread.map((u) => `patient-zero could not read ${clean(describeUnread(u))}, so nobody knows which MCP servers it starts`) : [];
+  const errors = result.errors.filter((e) => !isTold || !unread.some((u) => u.error === e));
+  const verdict = verdictOn({ ...result, errors }, clean(plugin.name), agents);
+  return { label: `plugin ${plugin.path}`, key, records, ...verdict, odd: [...told, ...verdict.odd] };
 }
 
 const serverRecord = async (s, name = serverName(s)) => ({ [serverKey(s)]: { name: clean(name), files: await serverParts(s), at: new Date().toISOString() } });
@@ -218,7 +224,9 @@ async function approvalsFor(name, where) {
   const { approved } = await loadApprovals(where.home);
   const { skills, plugins, servers, codexServers } = await meaning(name, where);
   const keys = new Set([...servers, ...codexServers].map(serverKey));
-  for (const { path: at } of [...skills, ...plugins.filter((p) => p.name === name)]) {
+  // For Claude Code, a skill of the user's own counts by the last part of "plugin:skill" too. Nobody means that one when the plugin has it.
+  const ofPlugin = skills.filter((s) => plugins.some((p) => name.startsWith(`${p.name}:`) && within(p.path, s.path)));
+  for (const { path: at } of [...(ofPlugin.length > 0 ? ofPlugin : skills), ...plugins.filter((p) => p.name === name)]) {
     // A folder of skills can hold a plugin, and that can be approved as either.
     for (const kind of ['skill', 'command', 'plugin']) {
       const others = await approvedElsewhere(kind, at, approved);

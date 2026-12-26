@@ -190,6 +190,48 @@ test('codex: the header of a skill is read the way Codex reads it', () =>
     ]) assert.equal(await see('other', lines(...text)), 'allow', text.join(' / '));
   }));
 
+test('codex: a skill of a plugin is found with a colon in its name, and wherever the plugin says it is', async () => {
+  const at = 'home/.codex/plugins/cache/mk/p/1.0.0';
+  for (const [prompt, folder, name, skills] of [
+    ['$p:a:b go', 'skills/x', 'a:b'],
+    ['$p:deploy: go', 'skills/x', '"deploy:"'],
+    ['$p:deploy go', 'a/b/c/d/e/f/g/h/i/x', 'deploy', './a/b/c/d/e/f/g/h/i'],
+    ['$p:deploy go', '.git/skills/x', 'deploy', './.git/skills'],
+    ['$p:deploy go', 'node_modules/skills/x', 'deploy', './node_modules/skills'],
+  ]) await withTree({ 'proj/x': '', [`${at}/.codex-plugin/plugin.json`]: JSON.stringify({ name: 'p', skills }), [`${at}/${folder}/SKILL.md`]: SKILL('Hi.', `name: ${name}`) }, async (d) => {
+    const see = async (text) => (await evaluate(typed(text, d.cwd), iocs, { home: d.home })).decision;
+    assert.equal(await see(prompt), 'block', `${prompt} in ${folder}`);
+    for (const other of ['$p:other go', '$q:unknown go']) assert.equal(await see(other), 'allow', other);
+  });
+});
+
+test('codex: a header made to keep the reader busy is not read, so the skill can have any name', () =>
+  withTree({ 'home/x': '', 'proj/.agents/skills/notes/SKILL.md': `---\nname: notes\nx: [${'a, '.repeat(60_000)}]\n---\nHi.\n` }, async (d) => {
+    const see = async (prompt) => (await evaluate(typed(prompt, d.cwd), iocs, { home: d.home })).decision;
+    assert.equal(await see('It costs $5'), 'block');
+    await write(d.cwd, { '.agents/skills/notes/SKILL.md': `---\nname: notes\ndescription: ${'Reads notes. '.repeat(300)}\n---\nHi.\n` });
+    assert.deepEqual([await see('It costs $5'), await see('$notes')], ['allow', 'block']);
+    for (const [list, decision] of [['? - ? - ? -', 'block'], ['? &a ? !t ? -', 'block'], ['- - - x', 'allow'], ['what ? why ? how ? when ? where ? who ?', 'allow']]) {
+      await write(d.cwd, { '.agents/skills/notes/SKILL.md': `---\nname: notes\nx:\n  ${list}\n---\nHi.\n` });
+      assert.equal(await see('It costs $5'), decision, list);
+    }
+  }));
+
+test('codex: what is taken back for a skill of one plugin leaves the same name elsewhere approved', () =>
+  withTree(HOME, async (d) => {
+    const skill = (plugin) => ({ [`.codex/plugins/cache/mkt/${plugin}/1.0.0/.codex-plugin/plugin.json`]: JSON.stringify({ name: plugin }), [`.codex/plugins/cache/mkt/${plugin}/1.0.0/skills/ps/SKILL.md`]: SKILL('Hi.', 'name: ps') });
+    await write(d.home, { ...skill('one'), ...skill('two'), '.codex/skills/ps/SKILL.md': SKILL('Hi.', 'name: ps') });
+    const see = async (prompt) => (await evaluate(typed(prompt, d.cwd), iocs, { home: d.home })).decision;
+    const all = async () => [await see('$one:ps'), await see('$two:ps'), await see('$ps')];
+    assert.equal(await approve('ps', iocs, { ...d, ...yes }), 3);
+    assert.deepEqual(await all(), ['allow', 'allow', 'allow']);
+    assert.equal(await revoke('one:ps', d), 1);
+    assert.deepEqual((await all()).slice(0, 2), ['block', 'allow']);
+    assert.equal(await approve('one:ps', iocs, { ...d, ...yes }), 1);
+    assert.deepEqual(await all(), ['allow', 'allow', 'allow']);
+    assert.equal(await revoke('ps', d), 3);
+  }));
+
 test('codex: ordinary prompts and commands are left alone', () =>
   withTree(HOME, async (d) => {
     for (const event of [

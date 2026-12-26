@@ -136,7 +136,13 @@ export async function checkStarted(trees, iocs, { online = false, fetchFn, serve
   ]);
   // Only files that were read for servers. One that was read for its hooks can have servers as well.
   const known = new Set(trees.flatMap((tree) => (tree.mcp ?? []).map(({ rel }) => where(tree, rel).path)));
-  for (const { config, server } of servers) if (!known.has(config)) launches.push({ path: config, file: config, what: `The MCP server "${clean(server.name)}"`, words: [server.command, ...server.args], server: { ...server, bases: server.bases ?? [path.dirname(config)] } });
+  for (const { config, server } of servers) {
+    if (known.has(config)) continue;
+    const at = { path: config, file: config, what: `The MCP server "${clean(server.name)}"`, server: { ...server, bases: server.bases ?? [path.dirname(config)] } };
+    launches.push({ ...at, words: [server.command, ...server.args] });
+    // In a tree this one is among the commands that run by themselves.
+    if (server.headersHelper) launches.push({ ...at, line: server.headersHelper });
+  }
   const result = await checkLaunches(launches, iocs, { online, fetchFn });
   result.findings.push(...trees.flatMap((tree) => (tree.mcp ?? []).flatMap(({ rel, server }) => match(server, where(tree, rel).path))));
   return result;

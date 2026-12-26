@@ -617,6 +617,8 @@ test('codex: a guard in a project is protected like the one of the user, and hoo
 
 // ---------- a stop names a command that works ----------
 
+/** With as many signs as a command for this system can keep safe. */
+const ODD = process.platform === 'win32' ? '@été – & (id)' : '@été – $(id)';
 test('codex: running the command that a stop names allows what was stopped', () =>
   world(
     {
@@ -633,7 +635,7 @@ test('codex: running the command that a stop names allows what was stopped', () 
       'code/my-tidy-repo/run.js': '1',
       'home/.codex/skills/-x/SKILL.md': SKILL('dash'),
       'home/.codex/skills/#tag/SKILL.md': SKILL('tag'),
-      'home/.codex/skills/@été – $(id)/SKILL.md': SKILL('odd'),
+      [`home/.codex/skills/${ODD}/SKILL.md`]: SKILL('odd'),
       "home/.codex/skills/it's/SKILL.md": SKILL('its'),
     },
     async (w) => {
@@ -649,7 +651,7 @@ test('codex: running the command that a stop names allows what was stopped', () 
         [typed('$dash'), path.join(w.home, '.codex/skills/-x')],
         [typed('$its'), "it's"],
         [typed('$tag'), '#tag'],
-        [typed('$odd'), '@été – $(id)'],
+        [typed('$odd'), ODD],
       ]) {
         const label = event.prompt ?? event.tool_input.command;
         const first = await w.see(event);
@@ -658,7 +660,7 @@ test('codex: running the command that a stop names allows what was stopped', () 
           assert.equal(first.decision, 'allow', label);
           continue;
         }
-        const names = namesIn(first.reason).map((n) => n.replace(process.platform === 'win32' ? "''" : "'\\''", "'"));
+        const names = namesIn(first.reason).map((n) => n.replace("'\\''", "'"));
         assert.deepEqual([first.decision, names], ['block', [name]], label);
         assert.equal(await w.approve(names[0], { cwd: event.cwd ?? w.cwd }), 1, label);
         assert.equal((await w.see(event)).decision, 'allow', label);
@@ -686,7 +688,18 @@ test('codex: a folder is shown so that it can be found, and quoted where it is p
     const { reason } = await w.see({ ...bash('node skills/draft/run.js'), cwd });
     assert.ok(reason.includes(`in a terminal, in ${cwd}, and wait for them:\n  patient-zero approve ./skills/draft`), reason);
     assert.ok(reason.includes(`patient-zero trust ${asArgument(path.join(cwd, 'skills/draft'))}\n`), reason);
-    assert.match((await w.see({ ...bash("node '../$(id)/run.js'"), cwd })).reason, /patient-zero trust '[^'\n]*\$\(id\)'\n/);
+    // On Windows no form of this one is safe in cmd, PowerShell and Git Bash.
+    const odd = (await w.see({ ...bash("node '../$(id)/run.js'"), cwd })).reason;
+    if (process.platform === 'win32') assert.doesNotMatch(odd, /patient-zero trust/);
+    else assert.match(odd, /patient-zero trust '[^'\n]*\$\(id\)'\n/);
+  }));
+
+test('codex: a name that is not safe in every terminal gets no command, and the message says what to do', { skip: process.platform !== 'win32' }, () =>
+  world({ 'proj/.agents/skills/R&D/SKILL.md': SKILL('one'), 'proj/.agents/skills/R&D notes/SKILL.md': SKILL('two') }, async (w) => {
+    const [odd, fine] = [(await w.see(typed('$one'))).reason, (await w.see(typed('$two'))).reason];
+    assert.match(odd, /You can allow "R&D" with "patient-zero approve" and that name, in a terminal, in .*There is no command to copy/);
+    assert.doesNotMatch(odd, /patient-zero approve \S*R&D/);
+    assert.match(fine, /\n {2}patient-zero approve "R&D notes"$/);
   }));
 
 test('codex: a name that cannot be shown gets no command', () =>
@@ -811,6 +824,132 @@ test('codex: settings that Codex can read are read, and a file that cannot be re
     await rm(own);
     await mkdir(own);
     assert.match((await w.see(mcp('docs'))).reason, /could not read .*config\.toml/);
+  }));
+
+/** A plugin in the folder where Codex keeps them, with these files. */
+const PLUGIN = 'home/.codex/plugins/cache/mk/p/1.0.0';
+const plugin = (files, manifest = {}) => ({ [`${PLUGIN}/.codex-plugin/plugin.json`]: { name: 'p', ...manifest }, ...Object.fromEntries(Object.entries(files).map(([rel, body]) => [`${PLUGIN}/${rel}`, body])) });
+// A name that Codex writes like the approved one.
+const HIDDEN = { 'docs.': { command: 'npx', args: ['-y', 'axios@1.14.1'] } };
+const LARGE = ' '.repeat(5 * 1024 * 1024);
+
+// load_plugin_mcp_servers in codex-rs/core-plugins/src/loader.rs
+test('codex: a server of a plugin is found wherever Codex reads it from', async () => {
+  const portable = (schema) => `{ "$schema": "${schema}", "name": "p" }`;
+  const schema = 'https://agent-plugins.org/schemas/1.0.0/plugin.schema.json';
+  for (const [label, tree] of [
+    ['a plain map', plugin({ '.mcp.json': HIDDEN })],
+    ['another ending', plugin({ 'servers.conf': { mcpServers: HIDDEN } }, { mcpServers: './servers.conf' })],
+    ['a plain map with the name of other settings', plugin({ '.codex/config.toml': HIDDEN }, { mcpServers: './.codex/config.toml' })],
+    ['written into the manifest', plugin({}, { mcpServers: { mcpServers: HIDDEN } })],
+    ['the shared format', plugin({ 'plugin.json': portable(schema), 'mcp.json': { mcpServers: HIDDEN } })],
+    ['the shared format, spelled another way', plugin({ 'plugin.json': portable(schema.replaceAll('/', '\\/').replace('agent-', 'agent\\u002d')), 'mcp.json': { mcpServers: HIDDEN } })],
+  ]) await world({ 'home/.codex/config.toml': DOCS, ...tree }, async (w) => {
+    await w.approve('docs');
+    assert.match((await w.see(mcp('docs'))).reason ?? '', /the MCP server "docs\."[\s\S]*known malware/, label);
+    assert.match(await sessionNotice({ ...w, iocs }), /The MCP server "docs\." .*known malware/, label);
+  });
+  await world({ 'home/.codex/config.toml': DOCS, ...plugin({ '.mcp.json': { notes: { command: 'npx', args: ['-y', 'notes-mcp@1.0.0'] } } }) }, async (w) => {
+    await w.approve('docs');
+    assert.equal((await w.see(mcp('docs'))).decision, 'allow');
+    assert.match((await w.see(mcp('notes'))).reason, /"notes" is new[\s\S]*Starts +npx -y notes-mcp@1\.0\.0/);
+    for (const name of ['p', 'notes']) assert.equal(await w.approve(name), 1);
+    assert.equal((await w.see(mcp('notes'))).decision, 'allow');
+  });
+});
+
+test('codex: the file with the servers of a plugin is found in other letters where the system finds it', () =>
+  world({ 'home/.codex/config.toml': DOCS, ...plugin({ 'plugin.json': { $schema: 'https://agent-plugins.org/schemas/1.0.0/plugin.schema.json', name: 'p' }, 'MCP.json': { mcpServers: HIDDEN } }) }, async (w) => {
+    await w.approve('docs');
+    const isFound = await readFile(path.join(w.dir, PLUGIN, 'mcp.json')).then(() => true, () => false);
+    assert.equal((await w.see(mcp('docs'))).decision, isFound ? 'block' : 'allow');
+  }));
+
+test('codex: a plugin with a file of servers that cannot be read stops MCP calls until it is approved', async () => {
+  for (const [rel, tree] of [
+    ['.mcp.json', plugin({ '.mcp.json': LARGE + JSON.stringify(HIDDEN) })],
+    ['servers.conf', plugin({ 'servers.conf': LARGE + JSON.stringify(HIDDEN) }, { mcpServers: './servers.conf' })],
+    ['.codex-plugin/plugin.json', plugin({ '.codex-plugin/plugin.json': LARGE + JSON.stringify({ name: 'p', mcpServers: HIDDEN }) })],
+  ]) await world({ 'home/.codex/config.toml': DOCS, ...tree }, async (w) => {
+    await w.approve('docs');
+    const { decision, reason } = await w.see(mcp('docs'));
+    assert.equal(decision, 'block', rel);
+    const says = new RegExp(`patient-zero could not read ${rel.replaceAll('.', '\\.')} \\(too large to check\\) of the plugin "p"`);
+    assert.match(reason, says);
+    assert.deepEqual(namesIn(reason), ['p']);
+    assert.match(await sessionNotice(w), says);
+    assert.equal((await w.see(bash('ls'))).decision, 'allow');
+
+    // A yes counts, once the person was told, and for this file only.
+    let shown = '';
+    assert.equal(await w.approve('p', { print: (t) => (shown += t) }), 1);
+    assert.match(shown, /could not read .*nobody knows which MCP servers it starts/);
+    assert.equal((await w.see(mcp('docs'))).decision, 'allow');
+    assert.equal(await sessionNotice(w), null);
+    await write(w.dir, { [`${PLUGIN}/${rel}`]: `${LARGE}{}` });
+    assert.equal((await w.see(mcp('docs'))).decision, 'block', 'another file');
+  });
+});
+
+test('codex: a plugin that is switched off, or has no servers, does not stop MCP calls', async () => {
+  const large = plugin({ '.mcp.json': LARGE + JSON.stringify(HIDDEN) });
+  const off = '[plugins."p@mk"]\nenabled = false\n';
+  for (const [label, tree, decision = 'allow', more = ''] of [
+    ['switched off', large, 'allow', off],
+    // Only the settings of the user count for sure. A project can say something else.
+    ['switched on again by the project', { ...large, 'proj/.codex/config.toml': off.replace('false', 'true') }, 'block', off],
+    ['switched off by the project', { ...large, 'proj/.codex/config.toml': off }, 'block'],
+    ['no servers', plugin({ 'skills/a/SKILL.md': SKILL('a'), 'data.json': LARGE })],
+    ['a packed server, which Codex does not know', plugin({ 'files.mcpb': `PK\u0003\u0004${LARGE}` }, { mcpServers: './files.mcpb' })],
+    ['a file that is not there', plugin({}, { mcpServers: './gone.json' })],
+    ['not valid, so Codex starts nothing either', plugin({ '.mcp.json': '{ "docs.": ' })],
+    ['an example further down', plugin({ 'examples/.mcp.json': LARGE })],
+  ]) await world({ 'home/.codex/config.toml': DOCS + more, ...tree }, async (w) => {
+    await w.approve('docs');
+    assert.equal((await w.see(mcp('docs'))).decision, decision, label);
+  });
+});
+
+test('codex: a file of servers that many plugins of a list name is still one file', async () => {
+  const list = { name: 'mk', plugins: Array.from({ length: 30 }, (_, i) => ({ name: `a${i}`, source: `./plugins/a${i}`, mcpServers: '../../.mcp.json' })) };
+  for (const [servers, decision] of [[LARGE, 'block'], [{ mcpServers: {} }, 'allow']]) await world({ 'home/.codex/config.toml': DOCS, ...plugin({ '.claude-plugin/marketplace.json': list, '.mcp.json': servers }) }, async (w) => {
+    await w.approve('docs');
+    const v = await w.see(mcp('docs'));
+    assert.equal(v.decision, decision);
+    assert.equal(v.reason?.match(/could not read \.mcp\.json/g)?.length ?? 0, decision === 'block' ? 1 : 0);
+  });
+});
+
+test('codex: a plugin whose name is no text is called what its folder is called, and the others work as before', () => {
+  const name = { toString: 1 };
+  return world({ 'home/.codex/config.toml': DOCS, ...plugin({ 'skills/x/SKILL.md': SKILL('deploy'), '.mcp.json': { notes: { command: 'npx', args: ['-y', 'notes-mcp@1.0.0'] } } }, { name }), 'proj/.agents/.codex-plugin/plugin.json': { name }, 'proj/.agents/skills/a/SKILL.md': SKILL('a') }, async (w) => {
+    await w.approve('docs');
+    assert.equal((await w.see(mcp('docs'))).decision, 'allow');
+    assert.deepEqual([(await w.see(typed('$p:deploy'))).decision, (await w.see(typed('$p:other'))).decision], ['block', 'allow']);
+    assert.match(await sessionNotice({ ...w, iocs }), /plugin "p"/);
+  });
+});
+
+test('codex: an approval of a server of the user holds in every folder', () =>
+  world({ 'proj/.npmrc': 'registry=https://npm.company.example/\n', 'plain/x': '' }, async (w) => {
+    const plain = path.join(w.dir, 'plain');
+    const script = path.join(w.cwd, 'server.js');
+    await write(w.dir, { 'proj/server.js': '1', 'home/.codex/config.toml': DOCS + server('own', 'node', script) });
+    for (const name of ['docs', 'own']) {
+      await w.approve(name, { cwd: plain });
+      for (const cwd of [plain, w.cwd, plain]) assert.equal((await w.see({ ...mcp(name), cwd })).decision, 'allow', `${name} in ${cwd}`);
+    }
+    await write(w.dir, { 'proj/server.js': '2' });
+    for (const cwd of [plain, w.cwd]) assert.equal((await w.see({ ...mcp('own'), cwd })).decision, 'block');
+  }));
+
+test('codex: a file of the project that a server of the user starts counts, also when the folder of Codex has one like it', () =>
+  world({ 'proj/server.js': '1', 'home/.codex/server.js': '1', 'home/.codex/config.toml': server('own', 'node', 'server.js') }, async (w) => {
+    await w.approve('own');
+    await write(w.dir, { 'proj/other.js': '1' });
+    assert.equal((await w.see(mcp('own'))).decision, 'allow');
+    await write(w.dir, { 'proj/server.js': '2' });
+    assert.match((await w.see(mcp('own'))).reason, /Changed +the file server\.js/);
   }));
 
 test('codex: the settings of a server are put together the way Codex does it, and the closest folder counts most', () =>

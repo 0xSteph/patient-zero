@@ -8,6 +8,8 @@ import { mentionOf, useClaudeDir } from './claude-dir.js';
  */
 
 export const DEADLINE_MS = 150_000;
+/** At the start of a session, both agents wait 30 seconds, as the installers ask. Starting this program is part of that. */
+export const NOTICE_MS = 20_000;
 const RELEVANT_COMMAND = /skill|plugin|dev-mods|\bmcp\b|claw(?:d)?hub|patient-zero|\bp0\b|managed-(?:settings|[*?[{$])|disableAllHooks/i;
 /** Only looked for in the command, since a worktree can lie below .claude. The folder of the machine-wide settings is called claude-code. */
 const RELEVANT_HERE = /\.(?:claude|agents)(?![\w-])|CLAUDE_CONFIG_DIR|approvals\.json|(?:etc|files|support)[\\/]+claude-?code(?![\w-])/i;
@@ -201,9 +203,10 @@ export async function runGuard(args = []) {
     const guard = await import('./guard.js');
     const lists = { offline, ignoreEnv: true, cacheDir: path.join(home, '.patient-zero/cache') };
     if (name === 'SessionStart') {
+      const timeUp = new Promise((resolve) => setTimeout(resolve, NOTICE_MS));
       // Whatever list is here already. A new session does not wait for a newer one.
       const { iocs } = await (await import('./ioc-loader.js')).loadIocs({ ...lists, fetchFn: async () => Promise.reject(new Error('not now')) });
-      const notice = await guard.sessionNotice({ home, cwd: event.cwd ?? process.cwd(), sessionId: event.session_id, env: process.env, iocs, transcript: event.transcript_path }).catch(() => null);
+      const notice = await guard.sessionNotice({ home, cwd: event.cwd ?? process.cwd(), sessionId: event.session_id, env: process.env, iocs, transcript: event.transcript_path, timeUp: () => timeUp }).catch(() => null);
       return finish(0, process.stdout, notice && JSON.stringify({ systemMessage: notice }));
     }
     const needsRules = !name.startsWith('PostToolUse');

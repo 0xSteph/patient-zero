@@ -817,43 +817,65 @@ export async function checkServer(s, { approved, trusted }, ctx) {
  * from being shown, so silence proves nothing about one that is already running.
  *
  * Known malware is named whatever was approved or trusted before, since a package can be found out later.
- * @param {{ home: string, cwd: string, sessionId?: string, env?: Object, iocs?: Object, transcript?: string }} session
- *   `transcript` is the file Claude Code keeps the session in
+ * @param {{ home: string, cwd: string, sessionId?: string, env?: Object, iocs?: Object, transcript?: string, timeUp?: () => Promise<*> }} session
+ *   `transcript` is the file Claude Code keeps the session in. For `timeUp` see `inTime`
  */
-export async function sessionNotice({ home, cwd, sessionId, env, iocs, transcript }) {
+export async function sessionNotice({ home, cwd, sessionId, env, iocs, transcript, timeUp }) {
   const { approved, trusted } = await loadApprovals(home);
   const names = new Set();
   const mods = [];
-  const plugins = await installedPlugins(home, { cwd, sessionId, env });
-  // Side by side, because most of the time goes into waiting for the disk.
-  const seen = await Promise.all(plugins.map(async (plugin) => {
-    // One plugin that cannot be read must not hide the others.
-    const parts = await collect(plugin.path, { depth: 4 }).catch(() => null);
-    // A marketplace can add hooks to a plugin. Those are in none of its files, so look there as well.
-    const added = await addedByMarketplace(plugin, home);
-    const found = { plugin, parts, added };
-    const hasMod = parts?.mods.length > 0;
-    if (!hasMod && (await isTrusted(plugin.path, trusted, home))) return found;
-    const unread = !parts || parts.errors.some((e) => /\.json\b/i.test(e));
-    // Reading every file takes time, so only do it for a plugin that starts something.
-    if (!hasMod && !unread && !added && parts.autoruns.length + parts.mcp.filter(ofPlugin).length === 0) return found;
-    return { ...found, hasMod, state: await pluginStatus(plugin, approved, added) };
-  }));
-  for (const { plugin, hasMod, state } of seen.filter((s) => s.state && s.state !== 'approved')) {
-    const label = `plugin "${clean(plugin.name)}"${state === 'changed' ? ' (changed since you approved it)' : ''}`;
-    if (hasMod) mods.push(`${label} in ${clean(plugin.path)}`);
-    else names.add(label);
-  }
-  const servers = await serversOnDisk({ home, cwd, plugins });
-  const malware = iocs ? await knownMalware(iocs, seen, servers, home).catch(() => []) : [];
-  for (const s of servers) {
-    if (s.plugin || (await isTrusted(s.file, trusted, home))) continue;
-    const { before, changed } = await serverStatus(s, approved);
-    if (!before || changed?.length !== 0) names.add(`MCP server "${clean(s.name)}"`);
-  }
+  let [seen, servers, malware] = [[], [], []];
+  const late = await inTime([async () => {
+    const plugins = await installedPlugins(home, { cwd, sessionId, env });
+    // Side by side, because most of the time goes into waiting for the disk.
+    seen = await Promise.all(plugins.map(async (plugin) => {
+      // One plugin that cannot be read must not hide the others.
+      const parts = await collect(plugin.path, { depth: 4 }).catch(() => null);
+      // A marketplace can add hooks to a plugin. Those are in none of its files, so look there as well.
+      return { plugin, parts, added: await addedByMarketplace(plugin, home) };
+    }));
+    servers = await serversOnDisk({ home, cwd, plugins });
+    if (iocs) malware = await knownMalware(iocs, seen, servers, home).catch(() => []);
+  }, async () => {
+    const states = await Promise.all(seen.map(async ({ plugin, parts, added }) => {
+      const hasMod = parts?.mods.length > 0;
+      if (!hasMod && (await isTrusted(plugin.path, trusted, home))) return {};
+      const unread = !parts || parts.errors.some((e) => /\.json\b/i.test(e));
+      // Reading every file takes time, so only do it for a plugin that starts something.
+      if (!hasMod && !unread && !added && parts.autoruns.length + parts.mcp.filter(ofPlugin).length === 0) return {};
+      return { plugin, hasMod, state: await pluginStatus(plugin, approved, added) };
+    }));
+    for (const { plugin, hasMod, state } of states.filter((s) => s.state && s.state !== 'approved')) {
+      const label = `plugin "${clean(plugin.name)}"${state === 'changed' ? ' (changed since you approved it)' : ''}`;
+      if (hasMod) mods.push(`${label} in ${clean(plugin.path)}`);
+      else names.add(label);
+    }
+  }, async () => {
+    for (const s of servers) {
+      if (s.plugin || (await isTrusted(s.file, trusted, home))) continue;
+      const { before, changed } = await serverStatus(s, approved);
+      if (!before || changed?.length !== 0) names.add(`MCP server "${clean(s.name)}"`);
+    }
+  }], timeUp);
   const other = await otherAccount(transcript, home);
   const about = other ? `patient-zero: this session has its settings, skills and plugins in ${clean(other)}, but the guard looks in ${clean(claudeDir(home))}, so it cannot check them well. To change that, open a terminal where CLAUDE_CONFIG_DIR names the first of these (or is not set, for ~/.claude), and run "patient-zero install-guard" with the options you used before.` : null;
-  return [about, atStart({ names, mods, malware })].filter(Boolean).join('\n') || null;
+  return [about, atStart({ names, mods, malware }), late].filter(Boolean).join('\n') || null;
+}
+
+/**
+ * An agent does not wait long for what is said at the start of a session and then shows nothing. A project can have
+ * settings that take long to look at, so what matters most comes first, and what is known when time runs out is said.
+ * @param {Array<() => Promise<void>>} steps each adds to what is known
+ * @param {() => Promise<*>} [timeUp] gives a promise that settles when there is no time left
+ * @returns {Promise<string|null>} what to say when not every step was finished
+ */
+export async function inTime(steps, timeUp = () => new Promise(() => {})) {
+  for (const [i, step] of steps.entries()) {
+    const isOver = await Promise.race([step().then(() => false), timeUp().then(() => true)]);
+    // The first one looks for malware.
+    if (isOver) return `patient-zero ran out of time looking through your plugins and MCP servers, so there can be more that you have not approved${i === 0 ? ', and known malware among them' : ''}.`;
+  }
+  return null;
 }
 
 /**

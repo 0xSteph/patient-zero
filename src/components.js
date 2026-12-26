@@ -1,11 +1,11 @@
-import { readdir, readFile, realpath, stat } from 'node:fs/promises';
+import { open, readdir, readFile, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { allowedRules } from './allowed-rules.js';
 import { parseJsonc } from './jsonc.js';
 import { modFiles, modulesIn } from './mods.js';
 import { loadsExtraCode } from './patterns.js';
-import { follow, isLink, leaves, leftOut, lookInside, onDisk, within } from './paths.js';
-import { clean, frontmatter, maskKeys } from './text.js';
+import { follow, isLink, leaves, leftOut, lookInside, onDisk, relativeTo, within } from './paths.js';
+import { clean, frontmatter, isSlowHeader, maskKeys } from './text.js';
 
 /**
  * Finds the parts of a repo, plugin or skill that a coding agent acts on without being asked:
@@ -36,6 +36,11 @@ const CODEX_CONFIG = /(?:^|\/)\.codex\/config\.toml$/i;
 const CODEX_FOLDER = /(?:^|\/)\.codex(?:-plugin)?\//i;
 const CLAUDE_FOLDER = /(?:^|\/)\.claude\//i;
 const MCP_FILES = /(?:^|\/)\.mcp\.json$|(?:^|\/)\.cursor\/mcp\.json$|(?:^|\/)\.vscode\/mcp\.json$|(?:^|\/)\.gemini\/settings\.json$|(?:^|\/)\.codex\/config\.toml$/i;
+const SERVERS = /(?:^|\/)\.mcp\.json$/i;
+/** Those of the MCP_FILES that hold other settings too. In the rest, a server can stand without a key above it. */
+const MIXED = /(?:^|\/)settings\.json$|\.toml$/i;
+/** What decides which servers a plugin has. */
+const SERVERS_FROM = ['.mcp.json', 'plugin.json', '.codex-plugin/plugin.json', '.claude-plugin/plugin.json', '.cursor-plugin/plugin.json'];
 const MONITORS = /(?:^|\/)monitors\/monitors\.json$/i;
 const LSP = /(?:^|\/)\.lsp\.json$/i;
 const TASKS = /(?:^|\/)\.vscode\/tasks\.json$/i;
@@ -74,18 +79,23 @@ const NAMES_KEY = /^[ \t]*(?:(?:\?|[!&]\S*(?=\s))[ \t]*)*(?:\{|"[^"\n]*\\|<<[ \t
  *   programs: string[], skillFolders: string[], plugins: string[], elsewhere: number,
  *   marketplaces: Array<{ rel: string, from: string, updates: boolean }>, enabled: Array<{ rel: string, name: string }>,
  *   unread: Array<{ rel: string, why?: string }>, errors: string[], codexErrors: string[],
+ *   unreadServers: Array<{ rel: string, why: string, base: string|null, error?: string }>,
  *   listed: string[], walked: Set<string>, closed: Set<string>,
  * }>} Paths are relative to root. `inline` is instructions written into a manifest or a hook, `programs` files an agent
  *   runs because of where they are, `plugins` the folders of plugins, `elsewhere` the number of plugins a
  *   marketplace takes from other repositories, `marketplaces` those that settings add and `enabled` the plugins they
  *   turn on, `unread` what is named here but could not be opened. `agent` is set for a setting that means nothing
  *   to other agents, and `codexErrors` are those of the `errors` that are about files only Codex reads.
+ *   `unreadServers` are files that can set up MCP servers for the plugin in the folder `base` and could not be read.
+ *   `error` is what `errors` says about it.
  *   `listed` has every file in the folders of `walked`, and `closed` the links and folders in them that were left alone.
  */
 export async function collect(folder, { depth = 8, installScripts = false, only, settings = [], agents = [], prose = true } = {}) {
   const out = { ...nothingYet(), agents };
   const root = await realpath(folder).catch(() => folder);
   const files = only ?? (await listFiles(root, depth, out));
+  // The list was cut off, and none of these may be missing from it.
+  if (files.length >= MAX_ENTRIES) for (const rel of SERVERS_FROM) if (!files.includes(rel) && (await isFileIn(root, rel))) files.push(rel);
   out.listed = files;
   const jobs = new Map();
   for (const rel of files) {
@@ -103,13 +113,17 @@ export async function collect(folder, { depth = 8, installScripts = false, only,
     if (MCP_FILES.test(rel)) await readMcp(root, rel, out);
     if (SHARED_MANIFEST.test(rel) && !MANIFEST.test(rel) && (await isSharedFormat(root, rel))) {
       jobs.set(rel, readSharedManifest);
-      const servers = path.posix.join(path.posix.dirname(rel), 'mcp.json');
-      if (files.includes(servers)) await forCodex(out, () => readMcp(root, servers, out));
+      const base = path.posix.dirname(rel);
+      // Where letter case makes no difference, Codex finds MCP.json as well. It is read under the name it has.
+      const servers = await lookInside(root, path.posix.join(base, 'mcp.json'));
+      if (servers?.info.isFile()) await forCodex(out, () => readMcp(root, relativeTo(root, servers.target), out, base));
     }
   }
   for (const [rel, read] of jobs) {
+    const base = read === readManifest ? '../..' : read === readSharedManifest ? '..' : null;
+    const onUnread = (why, error) => base && out.unreadServers.push({ rel, why, base: path.posix.join(rel, base), error });
     const readIt = async () => {
-      const doc = await readJson(root, rel, out.errors);
+      const doc = await readJson(root, rel, out.errors, onUnread);
       if (doc && typeof doc === 'object') await read(doc, rel, out, { root, files, prose });
     };
     if (read === readSharedManifest || CODEX_MARKETPLACE.test(rel)) await forCodex(out, readIt);
@@ -119,7 +133,7 @@ export async function collect(folder, { depth = 8, installScripts = false, only,
   return out;
 }
 
-const nothingYet = () => ({ autoruns: [], settings: [], mods: [], mcp: [], preapproved: [], instructions: [], inline: [], programs: [], skillFolders: [], plugins: [], elsewhere: 0, marketplaces: [], enabled: [], unread: [], errors: [], codexErrors: [], listed: [], walked: new Set(), closed: new Set() });
+const nothingYet = () => ({ autoruns: [], settings: [], mods: [], mcp: [], preapproved: [], instructions: [], inline: [], programs: [], skillFolders: [], plugins: [], elsewhere: 0, marketplaces: [], enabled: [], unread: [], errors: [], codexErrors: [], unreadServers: [], listed: [], walked: new Set(), closed: new Set() });
 
 /**
  * What an entry in a marketplace adds to the plugin in `folder`, read like the plugin's own manifest.
@@ -139,7 +153,7 @@ async function forCodex(out, read) {
 }
 
 /** Every file below `start`, without the folders that hold downloaded or generated files. */
-async function listFiles(root, depth, { errors, unread, walked = new Set(), closed = new Set() }, start = '') {
+async function listFiles(root, depth, { errors, unread, unreadServers = [], walked = new Set(), closed = new Set() }, start = '') {
   const out = [];
   const followed = new Set();
   async function walk(dir, level) {
@@ -168,8 +182,10 @@ async function listFiles(root, depth, { errors, unread, walked = new Set(), clos
     const asFolder = NAMED_FOLDER.test(rel);
     if (!asFile && !asFolder) return;
     const { target, info, why } = await follow(root, rel);
+    const error = why === 'secret' ? `${rel} is a link to a file that can hold secrets` : undefined;
+    if (why && why !== 'missing' && SERVERS.test(rel)) unreadServers.push({ rel, why, base: path.posix.dirname(rel), error });
     // What starts by itself has no honest reason to be there, and it would only be listed as not read.
-    if (why === 'secret') return void errors.push(`${rel} is a link to a file that can hold secrets`);
+    if (error) return void errors.push(error);
     if (why) return void unread.push({ rel, why });
     if (info.isFile()) {
       if (asFile) out.push(rel);
@@ -192,12 +208,27 @@ async function readText(root, rel) {
   return readFile(full, 'utf8');
 }
 
-async function readJson(root, rel, errors) {
+/** `onUnread` is told about a file that could not be opened or is too large, since an agent can use it all the same. One that is not valid helps no agent. */
+async function readJson(root, rel, errors, onUnread) {
   try {
     return parseJsonc(await readText(root, rel));
   } catch (err) {
-    errors.push(`could not read ${rel}: ${err.message}`);
+    const error = `could not read ${rel}: ${err.message}`;
+    errors.push(error);
+    if (!(err instanceof SyntaxError)) onUnread?.(err.message, error);
     return null;
+  }
+}
+
+/** Can this be a file with servers? What Claude Code calls a packed server is an archive, and Codex does not know those. */
+async function startsAsJson(root, rel) {
+  const handle = await open(onDisk(root, rel)).catch(() => null);
+  if (!handle) return true;
+  try {
+    const { buffer, bytesRead } = await handle.read(Buffer.alloc(1024), 0, 1024, 0);
+    return /^\s*(?:\{|$)/.test(buffer.toString('utf8', 0, bytesRead));
+  } finally {
+    await handle.close();
   }
 }
 
@@ -295,21 +326,23 @@ const addTo = (list, value) => list.includes(value) || list.push(value);
  */
 async function readManifest(doc, rel, out, { root, files, prose = true }, base = path.posix.dirname(path.posix.dirname(rel))) {
   /** The file or folder a path in the manifest names. One that is not there may be left over, which is no reason to block an honest plugin. */
-  const named = async (p) => {
+  const named = async (p, onUnread) => {
     if (base === null) return null;
     const target = path.posix.normalize(path.posix.join(base, p.replace(/\\/g, '/'))).replace(/\/$/, '');
     const online = /^\w+:\/\//.test(p);
     const { info, why } = online || leaves(target) ? { why: 'missing' } : await follow(root, target);
-    if (why === 'secret') out.errors.push(`${target} is a link to a file that can hold secrets`);
+    const error = why === 'secret' ? `${target} is a link to a file that can hold secrets` : undefined;
+    if (why && why !== 'missing') onUnread?.({ rel: target, why, base, error });
+    if (error) out.errors.push(error);
     else if (info) return { target, isFile: info.isFile() };
     else out.unread.push({ rel: p, why: online ? 'downloaded when the plugin is used' : why === 'missing' ? `named in ${path.posix.basename(rel)}, but not there` : why });
     return null;
   };
   /** One field: paths, something written out, or a list of both. */
-  const each = async (value, onPath, onObject) => {
+  const each = async (value, onPath, onObject, onUnread) => {
     for (const v of [value].flat()) {
       if (v && typeof v === 'object') await onObject?.(v);
-      const found = typeof v === 'string' ? await named(v) : null;
+      const found = typeof v === 'string' ? await named(v, onUnread) : null;
       if (found) await onPath(found.target, found.isFile);
     }
   };
@@ -326,10 +359,16 @@ async function readManifest(doc, rel, out, { root, files, prose = true }, base =
 
   if (base !== null) addTo(out.plugins, base);
   await each(doc.hooks, (target, isFile) => alone(target, HOOK_FILES) || json(target, isFile, (file) => readHooksFile(file.hooks || file.modules ? file : { hooks: file }, target, out, { root, files }, base)), (hooks) => readHooks({ hooks }, rel, out));
-  await each(doc.mcpServers, (target, isFile) => {
-    if (alone(target, MCP_FILES) || !isFile) return null;
-    return /\.json$/i.test(target) ? readMcp(root, target, out) : out.unread.push({ rel: target, why: 'a packed MCP server' });
-  }, (mcpServers) => addServers({ mcpServers }, rel, out));
+  await each(doc.mcpServers, async (target, isFile) => {
+    if (!isFile) return;
+    // Codex takes a file with any name, and reads it as JSON.
+    const isRead = alone(target, MCP_FILES) && !MIXED.test(target);
+    const known = isRead && out.unreadServers.find((u) => u.rel === target);
+    // One note for each plugin, however many name the same file.
+    if (known && !out.unreadServers.some((u) => u.rel === target && u.base === base)) out.unreadServers.push({ ...known, base });
+    if (!isRead && !/\.json$/i.test(target) && !(await startsAsJson(root, target))) out.unread.push({ rel: target, why: 'a packed MCP server' });
+    else if (!isRead) await readMcp(root, target, out, base);
+  }, (mcpServers) => addServers(mcpServers.mcpServers && typeof mcpServers.mcpServers === 'object' ? mcpServers : { mcpServers }, rel, out, { plain: true }), (u) => out.unreadServers.push(u));
   await each(doc.lspServers, (target, isFile) => alone(target, LSP) || json(target, isFile, (file) => readLsp(file, target, out)), (servers) => readLsp(servers, rel, out));
   const monitors = doc.experimental?.monitors ?? doc.monitors;
   if (Array.isArray(monitors)) readMonitors(monitors, rel, out);
@@ -352,7 +391,16 @@ async function readManifest(doc, rel, out, { root, files, prose = true }, base =
   if (base !== null) out.programs.push(...files.filter((f) => f.startsWith(own) && /^(?:bin\/[^/]+|workflows\/[^/]+\.[cm]?js)$/i.test(f.slice(own.length))));
 }
 
-const isSharedFormat = (root, rel) => readText(root, rel).then((text) => /agent-plugins\.org/.test(text), () => false);
+async function isSharedFormat(root, rel) {
+  // Codex has no limit, so one that is too large here can be anything.
+  const text = await readText(root, rel).catch(() => null);
+  if (text === null) return true;
+  try {
+    return /^https:\/\/agent-plugins\.org\//.test(parseJsonc(text)?.$schema);
+  } catch {
+    return /agent-plugins\.org/.test(text);
+  }
+}
 
 /** In the shared format only what is meant for one agent can name hooks. Skills and servers have a fixed place. */
 async function readSharedManifest(doc, rel, out, at) {
@@ -511,7 +559,7 @@ async function readBody(text, rel, out, label = rel) {
   let doc;
   try {
     // Claude Code does read this one, so nothing may be left out because of the way it is written.
-    if (header.length > MAX_HEADER) return void out.errors.push(`could not read the header of ${label}`);
+    if (isSlowHeader(header, MAX_HEADER)) return void out.errors.push(`could not read the header of ${label}`);
     doc = (await import('yaml')).parse(header, { merge: true });
   } catch {
     // Claude Code then loads the file without any of it. Say so where it matters, instead of guessing.
@@ -527,14 +575,19 @@ async function readBody(text, rel, out, label = rel) {
   for (const servers of [doc.mcpServers].flat()) if (servers && typeof servers === 'object') await addServers({ mcpServers: servers }, rel, out);
 }
 
-async function readMcp(root, rel, out) {
+/** @param {string|null} [base] the folder of the plugin that this file is for */
+async function readMcp(root, rel, out, base = SERVERS.test(rel) ? path.posix.dirname(rel) : null) {
+  // Whatever a manifest names is read as JSON.
+  const isToml = base === null && rel.endsWith('.toml');
   try {
     const raw = await readText(root, rel);
-    const doc = rel.endsWith('.toml') ? (await import('smol-toml')).parse(raw) : parseJsonc(raw);
-    await addServers(doc, rel, out);
-    if (CODEX_CONFIG.test(rel)) readCodexSettings(doc, rel, out);
+    const doc = isToml ? (await import('smol-toml')).parse(raw) : parseJsonc(raw);
+    await addServers(doc, rel, out, { plain: base !== null || !MIXED.test(rel) });
+    if (isToml && CODEX_CONFIG.test(rel)) readCodexSettings(doc, rel, out);
   } catch (err) {
-    out.errors.push(`could not read ${rel}: ${err.message}`);
+    const error = `could not read ${rel}: ${err.message}`;
+    out.errors.push(error);
+    if (!(err instanceof SyntaxError)) out.unreadServers.push({ rel, why: err.message, base, error });
   }
 }
 
@@ -544,10 +597,10 @@ function readCodexSettings(doc, rel, out) {
   for (const key of ['hooks', 'codex_hooks']) if (doc.features?.[key] === false) out.settings.push({ rel, rule: 'hooks-disabled', evidence: `features.${key} = false`, agent: 'Codex' });
 }
 
-/** Every MCP server in a settings file, whichever tool it is for. */
-export async function addServers(doc, rel, out) {
+/** Every MCP server in a settings file, whichever tool it is for. `plain` when the file can be nothing but servers. */
+export async function addServers(doc, rel, out, { plain = false } = {}) {
   const { extractMcpServers } = await import('./scanners/mcp.js');
-  for (const s of extractMcpServers(doc)) {
+  for (const s of extractMcpServers(doc, { plain })) {
     out.mcp.push({ rel, name: String(s.name ?? '(unnamed)'), command: [s.command, ...s.args].filter(Boolean).join(' '), url: typeof s.url === 'string' ? s.url : undefined, server: s });
     if (s.headersHelper) out.autoruns.push({ rel, when: 'when an MCP server connects', command: s.headersHelper });
     const [key, value] = Object.entries(s.env ?? {}).find(([k, v]) => loadsExtraCode(k, v)) ?? [];
