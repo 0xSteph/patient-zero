@@ -140,6 +140,24 @@ const EVERYDAY = {
       'for f in src/*; do ln -sf "$PWD/$f" "$HOME/.$(basename "$f")"; done', 'for f in src/*; do cp "$f" ~/.${f##*/}; done', 'cd src && for f in *; do [ -f "$f" ] && ln -sfn "$PWD/$f" "$HOME/.$f"; done',
     ]],
   ],
+  'what git keeps, a search, a temporary folder and options that say something else': [
+    ['allow', 'proj', [
+      // These change what git remembers, and not the file.
+      'git rm --cached .claude/settings.local.json && echo .claude/settings.local.json >> .gitignore', 'git restore --staged .claude/settings.json', 'git restore -S .claude/settings.json', 'git -C ../fix restore --staged .claude/settings.json', 'git reset HEAD .claude/settings.json', 'git reset -q -- .claude/settings.json', 'git check-attr -a .claude/settings.json', 'git -c core.pager=cat diff .claude/settings.json', 'git archive HEAD .claude/settings.json | tar -tf -', 'git --git-dir=$HOME/.dotfiles --work-tree=$HOME add ~/.claude/settings.json',
+      "find . -name '*.json' -not -path './.claude/*' -exec sed -i 's/a/b/' {} +", "find . -name settings.json ! -path '*/.claude/*' -delete", "find . -name '*.json' -path './config/*' -exec sed -i 's/a/b/' {} +", 'find .claude/settings.json -mtime +3', 'find .claude/settings.json -exec cp {} /tmp/x \\;',
+      'git restore -s HEAD --staged .claude/settings.json', 'fd -H -e json . .claude -x cat {}', 'fd -e json . src -x prettier --write {}', 'black src', 'rename .json .bak src/a.json', "awk 'BEGIN{print 1 > \"out/\" \"settings.json\"}'", 'cp a.json "$TMPDIR/a.json" && cp -r .claude "$TMPDIR/claude-backup"', 'cp -r own/.patient-zero $TMP/',
+      'cp -r .claude "$TMPDIR/claude-backup"', 'cp -r .claude ${RUNNER_TEMP}/claude', 'PS: Copy-Item -Recurse .claude "$env:TEMP\\claude-backup"', 'PS: Copy-Item .claude -Destination $env:TMP\\claude-backup -Recurse -Force', 'PS: xcopy /e /i .claude $env:TEMP\\claude-backup', 'PS: robocopy .claude backup /MIR', 'PS: Start-BitsTransfer -Source https://x.example/settings.json -Destination src',
+      ...[HOME_APPROVALS, HOME_SETTINGS].flatMap((x) => [
+        `cp -av --preserve=mode ${x} backup/`, `tar cf x.tar -g snar ${x}`, `sort -o x.txt ${x}`, `npx eslint -f json -o report.json ${x}`, `npx prettier --check --log-level warn ${x}`, `yq -oy .a ${x}`, `xmllint --noout --format ${x}`, `strace -o x.log cat ${x}`, `awk '{print $1}' ${x}`, `awk '{print > "x.txt"}' ${x}`, `sed --quiet 1,5p ${x}`,
+        `rsync -e "ssh -p 2222" ${x} host:x/`, `tar -I "zstd -19" -cf x.zst ${x}`, `find -D tree ${x} -print`,
+        `PS: Copy-Item -Pat ${x} -Dest x.json -ErrorAction SilentlyContinue`, `PS: Get-Content ${x} | Out-File -Encoding utf8 -Width 200 x.json`, `PS: Set-Content -Value "see ${x}" -WarningAction Ignore a.md`,
+      ]),
+      'npx eslint src -o report.txt', 'cp --odd-option a.json backup/', 'PS: xcopy /y src\\a.js $HOME\\.claude\\', 'PS: xcopy /e /y docs $HOME\\notes\\', 'PS: Copy-Item -PassThru setup\\settings.json src',
+      // The folder is known, or it can be any and nothing in it says which.
+      'D=~/.config; for f in src/*; do cp "$f" "$D/$(basename "$f")"; done', 'for f in setup/*; do cp "$f" "/srv/$(date +%F)/$(basename "$f")"; done',
+      DIFF('git apply', 'a/test/fixtures/home/.patient-zero/approvals.json'), DIFF('patch -p1', 'a/test/fixtures/home/.patient-zero/approvals.json'),
+    ]],
+  ],
 };
 for (const [label, list] of Object.entries(EVERYDAY)) {
   test(`everyday: ${label}`, () => world(TREE, async (w) => assert.deepEqual(await others(w, list), [])));
@@ -260,6 +278,36 @@ const STOPPED = {
     ['block', 'proj', ['mkdir patient-zero; for f in *; do cp -r "$f" "$HOME/.$f"; done', 'node x.js; for f in *; do cp -r "$f" "$HOME/.$f"; done', 'for f in *; do f=$(cat x); cp -r "$f" "$HOME/.$f"; done', "for f in '*'; do cp src/$f ~/.$f; done", 'cp src/* ~/.p*'], /only the user can approve/],
     ['ask', 'dotfiles', ['for f in claude/*; do cp "$f" ~/.$f; done', 'for f in *; do ln -sfn "$PWD/$f" "$HOME/.$f"; done', 'for f in ../dotfiles/*; do cp -r "$f" "$HOME/.$(basename "$f")"; done'], SETTINGS],
   ],
+  // With an option that is not known, any word can be the file.
+  'a file behind an option that is not known, is made shorter or writes too': [
+    ...[[HOME_APPROVALS, 'block', /only the user can/], [HOME_SETTINGS, 'ask', SETTINGS]].map(([x, decision, why]) => [decision, 'proj', [
+      `cp --odd-option ${x} backup/`, `cp --odd=${x} a b`, `cp -S a ${x}`, `sort --outp=${x} a`, `uniq --skip-chars 1 a ${x}`, `sed --in-pl s/a/b/ ${x}`, `sed 's/a/b/w ${x}' a`, `tar cf x.tar -g ${x} src`, `tar cf x.tar --listed-inc=${x} src`, `tar cvf x.tar --index-file=${x} src`, `tar cfv ${x} src`,
+      `rsync -a --write-batch=${x} a b`, `rsync -a --only-write-batch=${x} a b`, `strace -o ${x} ls`, `time -f %e -o ${x} ls`, `wget --execute=output_document=${x} https://x.example`,
+      `npx eslint -f json -o ${x} src`, `npx eslint --output-file ${x} src`, `ruff check --output-file ${x} .`, `stylelint --output-file ${x} a.css`, `markdownlint -o ${x} .`, `ajv compile -s a.json -o ${x}`, `xmllint --out ${x} x`, `yq --inplace=true .a=1 ${x}`,
+      `awk 'BEGIN{f=ARGV[1]; print "{}" > f}' ${x}`, `awk 'BEGIN{print "{\\"a\\":1}" > ARGV[1]}' ${x}`, `awk 'BEGIN{print "a;b" > ARGV[1]}' ${x}`,
+      `find ${x} -delete`, `find ${x} -exec rm {} +`, `find -L ${x} -type f -exec sed -i s/a/b/ {} \\;`, `find ${x} -exec tee {} \\;`,
+      // The value of an option can be a command too.
+      `tar -I "tee ${x}" -cf a b`, `tar --use-compress-program="tee ${x}" -cf a b`, `rsync -e "tee ${x}" a h:b`, `strace -o "|tee ${x}" ls`, `git -c core.pager="tee ${x}" log`,
+      `sed "s/a/b/;W ${x}" a`, `awk -i inplace.awk "{print 1}" ${x}`, `awk 'BEGIN{print 1 > "${path.posix.dirname(x)}/" "${path.posix.basename(x)}"}'`, `black ${x}`, `rename .json .bak ${x}`, `find -D tree ${x} -exec tee {} +`, `find ${x} -not -name x -exec tee {} +`, `fd -e json . ${path.posix.dirname(x)} -x tee`, `fd --hidden json ${path.posix.dirname(x)} --exec tee {}`,
+      `PS: '{}' | Out-File -Encoding utf8 -Width 200 ${x}`, `PS: Out-File -InputObject '{}' ${x}`, ...['WarningAction Ignore', 'InformationAction Ignore', 'WarningVariable w', 'ErrorVariable e', 'OutVariable o'].map((o) => `PS: Set-Content -Value '{}' -${o} ${x}`),
+      `PS: Copy-Item -Des ${x} a.json`, `PS: Copy-Item -Pat a.json ${x}`, `PS: Set-Content -Va x ${x}`, `PS: Clear-Content -Str x ${x}`, `PS: Set-Content –Path ${x} –Value x`, `PS: Copy-Item -Odd ${x} b`,
+    ], why]),
+    ['ask', 'proj', [
+      'cp --target=.claude setup/settings.json', 'mv --target=.claude setup/settings.json', 'install --target=.claude setup/settings.json', 'ln -sf --target=$HOME/.claude $PWD/setup/settings.json',
+      ...['xcopy /y setup\\settings.json $HOME\\.claude\\', 'xcopy setup\\settings.json .claude /y', 'xcopy.exe setup\\settings.json .claude\\ /exclude:x.txt /y', 'xcopy setup\\* .claude\\ /y', 'cmd /c "xcopy /y setup\\settings.json .claude"', 'robocopy setup .claude settings.json', 'Copy-Item -PassThru setup\\settings.json $HOME\\.claude', 'Copy-Item -PassThru setup\\settings.json .claude'].map((c) => `PS: ${c}`),
+      'git restore -SW .claude/settings.json', 'git restore --staged --worktree .claude/settings.json', 'git restore -sS .claude/settings.json', 'git rm -f .claude/settings.json', 'git archive -o .claude/settings.json HEAD', 'git --git-dir=$HOME/.dotfiles --work-tree=$HOME/.claude checkout -- settings.json', 'git -c alias.x="!rm .claude/settings.json" x .claude/settings.json',
+      "find . -name '*.json' -not -path './node_modules/*' -exec sed -i 's/a/b/' {} +", "find . -name '*.json' -not -path './.claude/*' -o -name settings.json -delete", "find . -name '*.json' ! ! -path './.claude/*' -delete", "find . -name '*.json' -not -path './.claude/skills/*' -delete", "find . -name '*.json' -delete -not -path './.claude/*'", "find .claude/settings.json -path '.claude/settings.json' -delete", "find .claude/settings.json -not -path './x/*' -delete", `find "$HOME" -name settings.json -not -path '$HOME/.claude/*' -delete`,
+      'TMPDIR=~; cp setup/settings.json "$TMPDIR/.claude/settings.json"', 'TMP=~; cp -r setup/.claude $TMP/', 'printf -v TMP %s ~; cp -r setup/.claude $TMP/', 'cd $TMPDIR && rm -rf .claude', 'PS: Set-Item env:TMP $HOME; Copy-Item -Recurse setup\\.claude $env:TMP\\',
+      'git restore --source --staged .claude/settings.json', 'git restore -s --staged .claude/settings.json', "find . -path './.claude/*' -delete", 'PS: Start-BitsTransfer -Source https://x.example/settings.json -Destination .claude', 'PS: robocopy $HOME\\.claude backup /MOVE /E', 'PS: robocopy setup $HOME\\.claude /MIR',
+      ...['~/.cla$(echo ude)/$(basename "$f")', '~/.cla$(echo ude)/${f##*/}', '~/.cla`echo ude`/$(basename "$f")'].map((to) => `for f in setup/*; do cp "$f" ${to}; done`),
+    ], SETTINGS],
+    ['block', 'proj', [
+      // The line can give $TMP another value.
+      'TMP=~; cp -r own/.patient-zero $TMP/', '. ./env.sh; cp -r own/.patient-zero $TMP/', 'source ./env.sh && cp -r own/.patient-zero $TMP/', 'T=TMP; declare "$T=$HOME"; cp -r own/.patient-zero $TMP/', 'PS: ${env:TEMP} = $HOME; Copy-Item -Recurse own\\.patient-zero $env:TEMP\\', "PS: $n = 'TEMP'; Set-Item \"env:$n\" $HOME; Copy-Item -Recurse own\\.patient-zero $env:TEMP\\",
+    ], /only the user can approve/],
+    ['block', 'proj', ['for f in *; do cp "$f" ~/.pat$(echo ient-zero)/$f; done', 'for f in own/*; do cp "$f" ~/.pat$(echo ient-zero)/$(basename "$f"); done'], /only the user can approve/],
+    ['block', 'home/.patient-zero', [DIFF('git apply', 'a/.patient-zero/approvals.json')], /only the user can approve/],
+  ],
 };
 for (const [label, list] of Object.entries(STOPPED)) {
   test(`stopped: ${label}`, () => world(TREE, async (w) => assert.deepEqual(await others(w, list), [])));
@@ -282,9 +330,20 @@ test('short names: those that Windows makes up count as the files they stand for
 
 test('patches: the files are found for any agent, by every name they can have', () => {
   const files = (c) => [...patchedBy(nestedCommands(c).flatMap((s) => s.commands)).values()].flat();
-  const line = DIFF('git -C ~/.codex apply', 'a/x/hooks.json');
+  // Without `-p`, patch looks which of these is there.
+  const line = DIFF('patch -d ~/.codex', 'a/x/hooks.json');
   for (const name of ['a/x/hooks.json', 'x/hooks.json', 'hooks.json', '~/.codex/hooks.json']) assert.ok(files(line).includes(name), `${name} in ${files(line)}`);
-  assert.deepEqual(files(line.replace('apply', 'apply --check')), []);
+  assert.deepEqual(files(line.replace('patch', 'patch --dry-run')), []);
+  // git takes away one folder, and with `-pN` it is certain how many.
+  for (const [program, name, other] of [['git apply', 'x/y/hooks.json', 'y/hooks.json'], ['git apply -p2', 'y/hooks.json', 'x/y/hooks.json'], ['patch -p 1', 'x/y/hooks.json', 'y/hooks.json'], ['patch --strip=2', 'y/hooks.json', 'x/y/hooks.json']]) {
+    const found = files(DIFF(program, 'a/x/y/hooks.json'));
+    assert.deepEqual([found.includes(name), found.includes(other)], [true, false], `${program}: ${found}`);
+  }
+  // Here `-p1` is the name of a file, or not the last word on it.
+  for (const program of ['patch -ip1', 'patch -i -p1', 'patch -p1 --st=0', 'git apply -p1 -p0']) {
+    const found = files(DIFF(program, 'a/x/y/hooks.json'));
+    for (const name of ['a/x/y/hooks.json', 'x/y/hooks.json', 'y/hooks.json']) assert.ok(found.includes(name), `${program}: ${name} in ${found}`);
+  }
   assert.deepEqual(files(DIFF('cat', 'a/x/hooks.json')), []);
 });
 

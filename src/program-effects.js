@@ -1,5 +1,6 @@
-import { piecesOf, RUNNER, whatItRuns, withoutBraces } from './command-paths.js';
-import { ABSOLUTE, asPath, clonedBy, handsOver, isGitCommand, isHarmless, nestedCommands, NOWHERE, printed, programName, SHELL, startedBy } from './shell-commands.js';
+import { piecesOf, RUNNER, whatItRuns, WILDCARD, withoutBraces } from './command-paths.js';
+import { readOptions } from './program-options.js';
+import { ABSOLUTE, asPath, clonedBy, gitLeavesFiles, handsOver, isGitCommand, isHarmless, nestedCommands, NOWHERE, printed, programName, SHELL, startedBy } from './shell-commands.js';
 
 /**
  * Knows which files common programs write to, delete or copy. Words in the text of a command say nothing about that.
@@ -10,28 +11,31 @@ import { ABSOLUTE, asPath, clonedBy, handsOver, isGitCommand, isHarmless, nested
  * One thing a command does. `how` says what:
  *   write, remove: the file or folder `to`
  *   tree: `to` gets the content it has somewhere else, with everything in it
- *   copy: `from` goes to `to`. `contents` puts it there and not in there, `deep` takes folders along, and
+ *   copy: `from` goes to `to`. `contents` puts it there and not in there, which is `'folder'` when that is so for a folder
+ *     and not for a file, `deep` takes folders along, and
  *     `replaces` takes the place of a link that is there
  *   unpack: files that nobody has seen go into the folder `to`
- *   given: `to` is an argument of a program that is not known
- *   found: files below `from`, with one of these `names` if there are any
+ *   given: `to` is an argument of a program that is not known. With `folder` it is one of a program that can write, with
+ *     an option that is not known, so that a folder counts as well
+ *   found: files below `from`, with one of these `names` if there are any, and only those whose path fits `paths`: a list
+ *     of patterns, each with `not` when it is for what is left out
  *   listed: whatever was printed before it
  *   code: a program in another language, as text
  *   runs: starts something that is not known, in the folder it is in
  *   updates: gives files in the folder `to` other content, such as `git pull`
  *   unclear: has options that are not known here, and one of them could write to a file
- * @typedef {{ how: string, to?: string, from?: string|null, contents?: boolean, deep?: boolean, replaces?: boolean, link?: boolean, move?: boolean, names?: string[], removes?: boolean, text?: string }} Change
+ * @typedef {{ how: string, to?: string, from?: string|null, contents?: boolean|'folder', deep?: boolean, replaces?: boolean, link?: boolean, move?: boolean, names?: string[], paths?: Array<{ not: boolean, pattern: string }>, removes?: boolean, text?: string, folder?: boolean }} Change
  */
 
 // ---------- what programs do ----------
 
-/** Options of PowerShell with a value. It also takes the start of a name. */
-const PS_VALUES = 'path|pspath|lit\\w*|filep\\w*|dest\\w*|val\\w*|enc\\w*|filter|incl\\w*|excl\\w*|cred\\w*|name|newn\\w*|item\\w*|type|target|stream|errora\\w*|ea|outf\\w*';
-const ps = (more = '') => new RegExp(`^(?:-(?:${PS_VALUES})${more ? `|${more}` : ''})$`, 'i');
-const PS = ps();
-const PS_PATH = /^-(?:path|pspath|lit\w*|filep\w*)$/i;
+/** Options of PowerShell with a value, for a program that program-options.js does not have. */
+const PS = /^-(?:path|pspath|lit\w*|filep\w*|dest\w*|val\w*|enc\w*|filter|incl\w*|excl\w*|cred\w*|name|newn\w*|item\w*|type|target|stream|errora\w*|ea|outf\w*)$/i;
+const PS_PATH = /^-(?:path|pspath|lp|lit\w*|filep\w*)$/i;
 /** `copy /Y a b` */
 const CMD_OPTION = /^\/{1,2}(?:-?[a-z]|mir|purge|move|mov|copyall|xo|xd|xf|np|nfl|ndl|njh|njs|(?:r|w|mt|copy|dcopy):\w+)$/i;
+/** The same for programs that only Windows has, such as `/exclude:x`. */
+const WINDOWS_OPTION = /^\/{1,2}-?[a-z]+(?:\+?:.*)?$/is;
 /** `host:/path` */
 const REMOTE = /^(?:[\w.-]+@)?[\w.-]{2,}:(?!\/\/)/;
 
@@ -42,12 +46,13 @@ const GLUED = /^(-[A-Za-z]+?)(?::|(?=[.~$\\/]))(?=.)/;
 function sorted(words, takes = PS) {
   const [flags, values, rest] = [[], [], []];
   for (let i = 0; i < words.length; i += 1) {
-    const { text, path: p } = words[i];
+    // program-options.js has said it for a program that it knows.
+    const { text, path: p, takes: hasValue = takes.test(text) } = words[i];
     if (text === '--') {
       rest.push(...words.slice(i + 1).map((w) => w.path));
       break;
     }
-    if (takes.test(text)) values.push([text, words[(i += 1)]?.path]);
+    if (hasValue) values.push([text, words[(i += 1)]?.path]);
     else if (/^-./.test(text)) {
       flags.push(text);
       const [start, name] = GLUED.exec(text) ?? [];
@@ -55,7 +60,8 @@ function sorted(words, takes = PS) {
       else if (text.includes('=')) values.push([text.slice(0, text.indexOf('=')), p.slice(p.indexOf('=') + 1)]);
     } else if (text) rest.push(p);
   }
-  return { flags, rest, value: (re) => values.find(([n, v]) => v !== undefined && re.test(n))?.[1], has: (re) => flags.some((f) => re.test(f)) };
+  const all = (re) => values.filter(([n, v]) => v !== undefined && re.test(n)).map(([, v]) => v);
+  return { rest, all, value: (re) => all(re)[0], has: (re) => flags.some((f) => re.test(f)) };
 }
 
 const write = (paths) => paths.filter(Boolean).map((to) => ({ how: 'write', to }));
@@ -65,39 +71,34 @@ const lastPart = (p) => p.replace(/[?#].*$/, '').replace(/[\\/]+$/, '').replace(
 const join = (dir, p) => (dir ? `${dir}/${p}` : p);
 const withoutCmdOptions = (words) => words.filter((w) => !CMD_OPTION.test(w.text));
 
-/** `-t` has a value and `-T` has not, but PowerShell takes both kinds of letters. */
-const COPY_VALUES = { test: (text) => PS.test(text) || /^(?:-[a-zA-Z]*t|--target-directory|--suffix)$/.test(text) };
 /** `cp`, `mv`, `ln` and the like: everything but the last goes to the last, or to where an option says. */
-function copies(words, { takes = COPY_VALUES, into = /^(?:-[a-zA-Z]*t|--target-directory|-[Dd][Ee][Ss][Tt]\w*)$/, contents = () => false, ...kind } = {}) {
-  const { rest, value, has } = sorted(words, takes);
+function copies(words, { into = /^(?:-t|--target-directory|-dest\w*)$/, contents = () => false, ...kind } = {}) {
+  const { rest, value, has } = sorted(words);
   const named = value(PS_PATH);
   // `cp a{.bak,}` is `cp a.bak a`.
   const from = named ? [named, ...rest] : rest.length === 1 ? withoutBraces(rest[0]).reverse() : rest;
   // `xargs cp` may get both from the pipe.
   const to = value(into) ?? (from.length > 1 ? from.pop() : from[0] === '{}' ? '{}' : '.');
-  const deep = kind.deep || kind.move || kind.link || has(/^-[a-z]*[ra]|^--(?:recursive|archive)/i) || words.some((w) => /^-[a-zA-Z]*[rRa][a-zA-Z]*t$/.test(w.text));
-  const exact = has(/^(?:-[a-zA-Z]*T[a-zA-Z]*|--no-target-directory)$/);
+  const deep = kind.deep || kind.move || kind.link || has(/^-[a-z]*[ra]|^--(?:recursive|archive)/i);
+  const exact = has(/^(?:-T|--no-target-directory)$/);
   const replaces = kind.link && has(/^(?:-[a-zA-Z]*[nh][a-zA-Z]*|--no-dereference)$/);
   return [...(kind.move && from.length === 0 ? remove([]) : []), ...from.map((f) => ({ how: 'copy', to, ...kind, deep, replaces, from: f, contents: exact || contents(f) || /[\\/]\.$/.test(f) })), ...(from.length === 0 ? [{ how: 'copy', to, from: null, deep: true }] : [])];
 }
 
 function rsync(words) {
-  const takes = /^(?:-[efTBM]|--(?:rsh|exclude|include|filter|exclude-from|include-from|files-from|log-file|backup-dir|suffix|partial-dir|temp-dir|link-dest|compare-dest|copy-dest|port|password-file|out-format|max-size|min-size|timeout|chmod|chown|info|debug|rsync-path))$/;
-  const { has, value } = sorted(words, takes);
-  if (has(/^(?:-[a-z]*n[a-z]*|--dry-run)$/i)) return [];
-  const all = copies(words, { takes, into: /^$/, deep: true, contents: (f) => /[\\/]$/.test(f) }).filter((c) => !REMOTE.test(c.to));
+  const { has } = sorted(words);
+  if (has(/^(?:-n|--dry-run)$/)) return [];
+  const all = copies(words, { into: /^$/, deep: true, contents: (f) => /[\\/]$/.test(f) }).filter((c) => !REMOTE.test(c.to));
   const cleared = [...(has(/^--del/) ? all.slice(0, 1).map((c) => `${c.to}/*`) : []), ...(has(/^--remove-s/) ? all.map((c) => c.from).filter((f) => f && !REMOTE.test(f)) : [])];
-  return [...all.map((c) => (REMOTE.test(c.from ?? '') ? { ...c, from: null } : c)), ...gone(cleared), ...write([/^--log-file$/, /^--backup-dir$/, /^--partial-dir$/, /^--temp-dir$/].map((name) => value(name)))];
+  return [...all.map((c) => (REMOTE.test(c.from ?? '') ? { ...c, from: null } : c)), ...gone(cleared)];
 }
 
 function tar(words) {
-  // `tar xzf a.tgz` is `tar -xzf a.tgz`.
-  const all = /^[a-zA-Z]+$/.test(words[0]?.text ?? '') ? [{ ...words[0], text: `-${words[0].text}`, path: `-${words[0].text}` }, ...words.slice(1)] : words;
-  const { value, has, flags, rest } = sorted(all, /^(?:-[a-zA-Z]*[fCTXbI]|--(?:file|directory|exclude|exclude-from|files-from|transform|strip-components|one-top-level|use-compress-program))$/);
-  const mode = [...flags, ...all.map((w) => w.text).filter((t) => /^-[a-zA-Z]*[fCTXbI]$/.test(t))];
-  if (mode.some((f) => /^-[a-zA-Z]*x|^--(?:extract|get)$/.test(f))) return has(/^(?:-[a-zA-Z]*O|--to-stdout)$/) ? [] : [{ how: 'unpack', to: value(/^(?:-[a-zA-Z]*C|--directory)$/) ?? '.' }];
-  if (mode.some((f) => /^-[a-zA-Z]*t|^--list$/.test(f))) return [];
-  return [...write([value(/^(?:-[a-zA-Z]*f|--file)$/)]), ...(has(/^--remove-files$/) ? gone(rest.map((f) => under(value(/C$|^--directory$/) ?? '.', f))) : [])];
+  const { value, all, has, rest } = sorted(words);
+  const dir = all(/^(?:-C|--directory)$/).reduce(under, '.');
+  if (has(/^(?:-x|--extract|--get)$/)) return has(/^(?:-O|--to-stdout)$/) ? [] : [{ how: 'unpack', to: dir }];
+  if (has(/^(?:-t|--list)$/)) return [];
+  return [...write([value(/^(?:-f|--file)$/)]), ...(has(/^--remove-files$/) ? gone(rest.map((f) => under(dir, f))) : [])];
 }
 
 function sevenZip(words) {
@@ -108,52 +109,39 @@ function sevenZip(words) {
 }
 
 /** Where a download goes: the file it says, or the name at the end of the address. */
-function download(words, { file, dir, named, takes, logs = /^(?!)()/ }) {
-  const out = [];
-  const more = [];
-  let folder;
-  let byName = named === undefined;
-  const urls = [];
-  for (let i = 0; i < words.length; i += 1) {
-    const { text, path: p } = words[i];
-    const [, glued] = file.exec(text) ?? [];
-    const [, inDir] = dir.exec(text) ?? [];
-    const [, log] = logs.exec(text) ?? [];
-    const value = (g) => (g === '' ? words[(i += 1)]?.path : p.slice(-g.length));
-    if (inDir !== undefined) folder = value(inDir);
-    else if (log !== undefined) more.push(value(log));
-    else if (glued !== undefined) {
-      out.push(value(glued));
-      byName = false;
-    }
-    else if (named?.test(text)) byName = true;
-    else if (takes.test(text)) i += 1;
-    else if (/:\/\//.test(text)) urls.push(p);
-  }
-  if (byName) out.push(...urls.map(lastPart));
-  return write([...out.filter((o) => o && o !== '-').map((o) => join(folder, o)), ...more.filter((o) => o !== '-')]);
+function download(words, { file, dir, named }) {
+  const { rest, all, value, has } = sorted(words);
+  const files = all(file);
+  const urls = [...rest, ...all(/^--url$/)].filter((p) => /:\/\//.test(p));
+  if (named ? has(named) : files.length === 0) files.push(...urls.map(lastPart));
+  return write(files.filter((o) => o && o !== '-').map((o) => join(value(dir), o)));
 }
 
-const CURL = { file: /^(?:-[fgikjlLnNqsSvO#\d]*o|--output=?)(.*)$/, logs: /^(?:-[fgikjlLnNqsSvO#\d]*[cD]|--(?:cookie-jar|dump-header|trace(?:-ascii)?|stderr|etag-save|hsts|alt-svc)=?)(.*)$/, dir: /^--output-dir=?(.*)$/, named: /^(?:-[a-zA-Z#]*O|--remote-name(?:-all)?)$/, takes: /^(?:-[HXdFuAebTKxmwrCyYzEP]|--(?:header|request|data\S*|form\S*|user|user-agent|referer|cookie|upload-file|config|proxy|max-time|write-out|range|url|retry\S*|connect-timeout|cert|key|cacert|json))$/ };
-const WGET = { file: /^(?:-[a-zA-Z]*?O|--output-document=?)(.*)$/, logs: /^(?:-[qcNvbSdxE]*[oa]|--(?:output-file|append-output|save-cookies|warc-file)=?)(.*)$/, dir: /^(?:-P|--directory-prefix=?)(.*)$/, takes: /^(?:-[ietTQUwAR]|--(?:header|user-agent|user|password|tries|timeout|post-data|input-file))$/ };
-const ARIA = { file: /^(?:-o|--out=?)(.*)$/, dir: /^(?:-d|--dir=?)(.*)$/, takes: /^-[xsjkiU]$/ };
+const CURL = { file: /^(?:-o|--output)$/, dir: /^--output-dir$/, named: /^(?:-O|--remote-name(?:-all)?)$/ };
+const WGET = { file: /^(?:-O|--output-document)$/, dir: /^(?:-P|--directory-prefix)$/ };
+const ARIA = { file: /^(?:-o|--out)$/, dir: /^(?:-d|--dir)$/ };
 
 function sed(words, command) {
-  const { rest, flags, value } = sorted(words, /^(?:-[nErsuzi]*[ef]|--(?:expression|file))$/);
+  const { rest, value, has } = sorted(words);
   const hasProgram = value(/e$|^--expression$|f$|^--file$/) !== undefined;
   const files = hasProgram ? rest : rest.slice(1);
-  // Its `w` step writes to a file as well.
-  const own = harmless(command) ? [] : words.flatMap((w) => [...w.path.matchAll(/w[ \t]+([^\s;}]+)/g)].map((m) => m[1]));
+  // Its `w` step writes to a file as well. GNU sed also takes `w./x`.
+  const own = harmless(command) ? [] : words.flatMap((w) => [...w.path.matchAll(/w(?:[ \t]+|(?=[.$/]|[a-z]:[\\/]))([^\s;}]+)/gi)].map((m) => m[1]));
   // Its `e` step runs a command.
   const runs = harmless(command) ? [] : words.filter((w) => /(?:^|[;{}\n\d$/])[ \t]{0,9}e[ \t]+\S/.test(w.path)).map((w) => ({ how: 'code', text: w.path }));
-  return [...runs, ...write([...(flags.some((f) => /^(?:-[nErsuz]*i|--in-place)/.test(f)) || words.some((w) => /^-[nErsuz]*i[nErsuz]*e$/.test(w.text)) ? files : []), ...own])];
+  return [...runs, ...write([...(has(/^(?:-i|--in-place)/) ? files : []), ...own])];
 }
 
+/** A `>` in awk with a name behind it that is not just one text. A number or a `=` is for comparing. */
+const PRINTS_TO = />[ \t]*(?:[^"\s>=\d]|"[^"\n]*"[ \t]*[^\s;}#])/;
+
 function awk(words, command) {
-  // `print > f`, where `f` can be any of its other words
-  if (words.some((w, i) => (w.text === '-i' && words[i + 1]?.text === 'inplace') || /\bprintf?\b[^;}\n>]{0,200}>>?[ \t]{0,9}[^"\s>]/.test(w.text))) return given(words);
+  // `print > "a/" "b"` writes to a/b.
+  const files = write(words.flatMap((w) => [...w.path.replace(/"[ \t]+"/g, '').matchAll(/>[ \t]*"([^"]+)"/g)].map((m) => m[1])));
+  // `print > f`, where `f` can be any of its other words. What is printed can have every sign in it, so all behind it counts.
+  if (words.some((w, i) => (/^(?:-i|--include)$/.test(w.text) && /^inplace(?:\.awk)?$/.test(words[i + 1]?.text)) || PRINTS_TO.test(w.text.slice(w.text.search(/\bprintf?\b|$/))))) return [...files, ...given(words)];
   const code = harmless(command) ? [] : [{ how: 'code', text: words.map((w) => w.path).join('\n') }];
-  return [...write(words.flatMap((w) => [...w.path.matchAll(/>[ \t]*"([^"]+)"/g)].map((m) => m[1]))), ...code];
+  return [...files, ...code];
 }
 
 /** A `*` at the start stands for a dot too here, unlike in a shell. */
@@ -161,26 +149,56 @@ const WITH_DOT = (all, sign) => (sign === '*' ? '{*,.*}' : '{?,.}');
 /** More than anybody writes of `find -exec find -exec`. */
 const MAX_FINDS = 5;
 
-/** What `find` and `fd` do with what they find, also when they hand that to another program. */
+/** What `find` does with what it finds, also when it hands that to another program. */
 function find(words, { finds = 0 }) {
   const texts = words.map((w) => w.text);
-  const at = texts.findIndex((t) => /^-(?:delete|exec|execdir|ok|okdir|x|X|-exec|-exec-batch)$/.test(t));
+  const at = texts.findIndex((t) => /^-(?:delete|exec|execdir|ok|okdir)$/.test(t));
   const out = write(words.filter((_, i) => /^-(?:fprint0?|fprintf|fls)$/.test(texts[i - 1])).map((w) => w.path));
   if (at === -1 || texts.includes('-empty')) return out;
-  const first = texts.findIndex((t) => /^[-(!]/.test(t));
-  const from = words.slice(0, first === -1 ? 0 : first).map((w) => w.path);
-  const names = words.filter((_, i) => /^-i?(?:name|path|wholename)$/.test(texts[i - 1])).map((w) => lastPart(w.path).replace(/^([*?])(?=[*?]*[^*?])/, WITH_DOT));
+  // `find -L x`, `find -D tree x` and, on a Mac, `find -f x`
+  const start = texts.findIndex((t, i) => !/^-(?:[DEHLPXdfsx]+|O\d)$/.test(t) && texts[i - 1] !== '-D');
+  const first = texts.findIndex((t, i) => i >= start && /^[-(!]/.test(t));
+  const from = words.slice(start, first === -1 ? start : first).map((w) => w.path);
+  const tests = texts.slice(first, at);
+  const nots = (i) => {
+    let n = 0;
+    while (/^(?:!|-not)$/.test(texts[i - 1 - n])) n += 1;
+    return n;
+  };
+  // With one of these in it, a condition says nothing about the whole.
+  const paths = tests.some((t) => /^(?:-o|-or|,|-prune|\\?[()])$/.test(t)) ? [] : words.slice(0, at).flatMap((w, i) => {
+    if (!/^-(?:path|wholename)$/.test(texts[i - 1])) return [];
+    const not = nots(i - 1);
+    // Without quotes the shell can put other names in the place of `*/x/*`.
+    return not > 1 || (not === 1 && !w.quotes && /\*.*\//.test(w.text)) ? [] : [{ not: not === 1, pattern: w.path }];
+  });
+  const names = words.flatMap((w, i) => {
+    // What is left out is no name of what is found.
+    if (!/^-i?(?:name|path|wholename)$/.test(texts[i - 1]) || nots(i - 1) % 2 === 1) return [];
+    const last = lastPart(w.path);
+    // `-path "./x/*"` finds what is in x.
+    return [last, ...(/^[*?]+$/.test(last) ? [lastPart(w.path.slice(0, -last.length))] : [])].filter(Boolean).map((n) => n.replace(/^([*?])(?=[*?]*[^*?])/, WITH_DOT));
+  });
   if (finds === MAX_FINDS) return [...given(words), { how: 'runs' }];
   const does = texts[at] === '-delete' ? [{ how: 'remove', to: '{}' }] : changesOf({ words: words.slice(at + 1).filter((w) => !/^[;+]$/.test(w.text)), input: [], output: [], op: '', finds: finds + 1 });
   const own = does.filter((d) => [d.to, d.from].some((p) => p?.includes('{}')) || d.how === 'listed');
   const changed = own.filter((d) => d.how !== 'copy' || d.move || d.to?.includes('{}'));
-  return [...out, ...does.filter((d) => !own.includes(d)), ...own.filter((d) => d.how === 'copy').map((d) => ({ ...d, from: null })), ...(changed.length > 0 ? (from.length > 0 ? from : ['.']).map((f) => ({ how: 'found', from: f, names, removes: changed.some((d) => d.how === 'remove' || d.removes || d.move) })) : [])];
+  return [...out, ...does.filter((d) => !own.includes(d)), ...own.filter((d) => d.how === 'copy').map((d) => ({ ...d, from: null })), ...(changed.length > 0 ? (from.length > 0 ? from : ['.']).map((f) => ({ how: 'found', from: f, names, paths, removes: changed.some((d) => d.how === 'remove' || d.removes || d.move) })) : [])];
+}
+
+/** `fd -e json . x -X rm` is `find x -exec rm {}`. A pattern, folders and the values of options can stand in any order. */
+function fd(words, command) {
+  const at = words.findIndex((w) => /^(?:-[xX]|--exec|--exec-batch)$/.test(w.text));
+  if (at === -1) return [];
+  const from = words.slice(0, at).map(({ path: p }) => (/^-.*?=/s.test(p) ? p.slice(p.indexOf('=') + 1) : p)).filter((p) => !p.startsWith('-'));
+  const program = words.slice(at + 1);
+  return find([...[...from, ...(from.length < 2 ? ['.'] : []), '-exec'].map(wordOf), ...program, ...(program.some((w) => /\{[./]*\}/.test(w.text)) ? [] : [wordOf('{}')])], command);
 }
 
 /** Give files in a repository other content, without a word about which. */
 const UPDATES = /^(?:am|apply|bisect|cherry-pick|clean|init|merge|pull|rebase|reset|revert|stash|submodule|subtree|switch|worktree)$/;
-/** Not in the list of harmless ones, but they change no file either. */
-const ONLY_INDEX = /^(?:check-attr|hash-object|update-index)$/;
+/** Options with a value of those that take the names of files, and of the others. */
+const GIT_VALUES = [/^(?:-[a-zA-Z]*[sbBUe]|--(?:source|conflict|orphan|exclude|unified|pathspec-from-file))$/, /^(?:-[msbBCoFSutU]|--(?:message|source|outp\w*|output-directory|file|author|date|format|since|until|pathspec-from-file))$/];
 
 function git(words, command) {
   const cloned = clonedBy(['git', ...words.map((w) => w.path)]);
@@ -195,16 +213,19 @@ function git(words, command) {
   const verb = words[at]?.text;
   const args = words.slice(at + 1);
   const inDir = (changes) => (dir ? changes.map((c) => ({ ...c, ...(c.to && { to: under(dir, c.to) }), ...(c.from && { from: under(dir, c.from) }) })) : changes);
-  const { rest, value, has } = sorted(args, /^(?:-[msbBCoFSutU]|--(?:message|source|output|output-directory|file|author|date|format|since|until|pathspec-from-file))$/);
-  const out = write([value(/^--output$/), ...(verb === 'archive' ? [value(/^-o$/)] : [])]);
+  const { rest, value, has } = sorted(args, GIT_VALUES[/^(?:checkout|restore|rm|clean)$/.test(verb ?? '') ? 0 : 1]);
+  const out = write([value(/^--outp?u?t?$/), ...(verb === 'archive' ? [value(/^-o$/)] : [])]);
+  // `git -c core.pager="tee x" log`
+  for (let i = 1; i < at; i += 1) if (words[i - 1].text === '-c') out.push(...started(words[i].text));
+  if (gitLeavesFiles(verb, args.map((w) => w.text))) return inDir(out);
   if (/^(?:checkout|restore)$/.test(verb ?? '')) {
-    if (verb === 'checkout' || !has(/^(?:--staged|-S)$/) || has(/^(?:--worktree|-W)$/)) out.push(...rest.map((to) => ({ how: 'tree', to })));
+    out.push(...rest.map((to) => ({ how: 'tree', to })));
     if (rest.length === 0) out.push({ how: 'updates', to: '.' });
-  } else if (verb === 'rm' && !has(/^(?:--cached|-n|--dry-run)$/)) out.push(...rest.map((to) => ({ how: 'remove', to })));
+  } else if (verb === 'rm' && !has(/^(?:-n|--dry-run)$/)) out.push(...rest.map((to) => ({ how: 'remove', to })));
   else if (verb === 'mv') out.push(...copies(args, { move: true }));
   else if (verb === 'clean' && !has(/^(?:-[a-z]*n[a-z]*|--dry-run)$/)) out.push(...rest.map((to) => ({ how: 'remove', to })));
   // An alias, or a program such as `git-x`.
-  else if (!isGitCommand(verb) && !ONLY_INDEX.test(verb)) out.push(...given(args));
+  else if (!isGitCommand(verb)) out.push(...given(args));
   if (/^(?:submodule|worktree)$/.test(verb ?? '') && args[0]?.text === 'add') {
     const { rest: [first = '', second = lastPart(first).replace(/\.git$/, '')] } = sorted(args.slice(1), /^(?:-[bB]|--(?:branch|name|reference|depth|reason))$/);
     out.push({ how: 'unpack', to: verb === 'worktree' ? first : second });
@@ -218,12 +239,21 @@ function gh(words) {
   const cloned = clonedBy(['gh', ...words.map((w) => w.path)]);
   if (cloned) return [{ how: 'unpack', to: cloned.to }];
   const [what, verb, ...rest] = words;
-  if (/^(?:codespace|cs)$/.test(what?.text) && verb?.text === 'cp') return PROGRAMS.scp(rest);
+  if (/^(?:codespace|cs)$/.test(what?.text) && verb?.text === 'cp') return effects('scp', rest);
   if (what?.text === 'gist' && verb?.text === 'clone') return [{ how: 'unpack', to: rest[1]?.path ?? '.' }];
   if (!/^(?:run|release)$/.test(what?.text) || verb?.text !== 'download') return [];
   const { value } = sorted(rest, /^(?:-[DOnpRA]|--(?:dir|output|name|pattern|repo|archive))$/);
   const file = value(/^(?:-O|--output)$/);
   return file ? write([file]) : [{ how: 'unpack', to: value(/^(?:-D|--dir)$/) ?? '.' }];
+}
+
+function robocopy(words) {
+  const [from, to] = words.filter((w) => !WINDOWS_OPTION.test(w.text));
+  // The names behind `/xf` go on until the next option, so in front of the folders they look the same.
+  const names = words.findIndex((w) => /^\/{1,2}(?:x[fd]|if)$/i.test(w.text));
+  const logs = words.map((w) => /^\/{1,2}(?:uni)?log\+?:(.+)$/is.exec(w.path)?.[1]);
+  const has = (re) => words.some((w) => re.test(w.text));
+  return [...copies([from, to].filter(Boolean), { deep: true, contents: () => true, move: has(/^\/{1,2}move?$/i) }), ...(to && has(/^\/{1,2}(?:mir|purge)$/i) ? gone([`${to.path}/*`]) : []), ...write(logs), ...(names !== -1 && names < words.indexOf(to) ? given(words, { folder: true }) : [])];
 }
 
 function newItem(words) {
@@ -238,52 +268,53 @@ function rename(words) {
   const { rest, value } = sorted(words);
   // The one from Perl: `rename 's/a/b/' x y`
   if (/^(?:s|y|tr)\W/.test(rest[0] ?? '')) return write(rest.slice(1));
+  // The one from Linux: `rename .json .bak x.json`
+  if (rest.length > 2) return [...gone(rest), ...write(rest.slice(2).map((f) => f.replace(rest[0], () => rest[1])))];
   const from = value(PS_PATH) ?? rest.shift();
   const name = value(/^-newn/i) ?? rest[0];
   if (!from || !name) return remove(from ? [from] : []);
   return [{ how: 'copy', move: true, deep: true, from, to: /[\\/]/.test(name) || !/[\\/]/.test(from) ? name : from.replace(/[^\\/]*$/, () => name) }];
 }
 
-const second = (takes) => (words) => write([sorted(words, takes).rest[1]]);
+const second = (words) => write([sorted(words).rest[1]]);
 const target = (words) => {
   const { rest, value } = sorted(words);
   const to = value(PS_PATH) ?? rest[0];
   // `Get-Item x | Set-Content -Value y`
   return to ? write([to]) : [{ how: 'listed' }];
 };
-const everyPath = (takes) => (words) => {
-  const { rest, value } = sorted(words, takes);
+const everyPath = (words) => {
+  const { rest, value } = sorted(words);
   return write([value(PS_PATH), ...rest]);
 };
 const everyRemoved = (words) => {
   const { rest, value } = sorted(withoutCmdOptions(words));
   return remove([value(PS_PATH), ...rest].filter(Boolean));
 };
-const option = (re) => (words) => write(words.flatMap((w, i) => (re.exec(w.text) ? [re.exec(w.text)[1] ? w.path.slice(-re.exec(w.text)[1].length) : words[i + 1]?.path] : [])));
 
 const CP = (words) => copies(withoutCmdOptions(words));
 const MV = (words) => copies(withoutCmdOptions(words), { move: true });
-const FETCH = (words) => write([sorted(words, ps('-(?:uri|method|body|headers|useragent|timeoutsec)')).value(/^-outf/i)]);
+const FETCH = (words) => write([sorted(words).value(/^-outf/i)]);
 const BITS = (words) => {
   const { rest, value } = sorted(words);
-  const to = value(/^-dest/i);
-  // The first one is where it comes from.
-  return write(to ? [to] : rest.slice(1));
+  const from = value(/^-source$/i) ?? rest.shift() ?? '';
+  const to = value(/^-dest/i) ?? rest[0];
+  // Into a folder it goes under its own name.
+  return write([to, join(to, lastPart(from))]);
 };
 const CHMOD = (words) => {
-  const { rest, has } = sorted(words, /^$/);
-  return write(has(/^(?:-[rwxXst]+$|--reference)/) ? rest : rest.slice(1));
+  const { rest, value, has } = sorted(words);
+  return write(has(/^-[rwxXst]$/) || value(/^--reference$/) ? rest : rest.slice(1));
 };
 const UNPACK = (words) => {
-  const { value } = sorted(words, ps('-d'));
-  return [{ how: 'unpack', to: value(/^-d(?:est\w*)?$/i) ?? '.' }];
+  return [{ how: 'unpack', to: sorted(words).value(/^-d$/) ?? '.' }];
 };
 const EXPAND = (words) => {
   const { rest, value } = sorted(words);
   return [{ how: 'unpack', to: value(/^-dest/i) ?? rest[value(PS_PATH) ? 0 : 1] ?? '.' }];
 };
 const ZIP = (words) => {
-  const { rest, has } = sorted(words, /^-[xibnt]$/);
+  const { rest, has } = sorted(words);
   return [...write(rest.slice(0, 1)), ...(has(/^(?:-[a-zA-Z]*m[a-zA-Z]*|--move)$/) ? gone(rest.slice(1)) : [])];
 };
 const DEGIT = (words) => {
@@ -297,24 +328,22 @@ const PROGRAMS = {
   mv: MV, move: MV, mi: MV, 'move-item': MV, gmv: MV,
   ln: (words) => copies(words, { link: true }),
   mklink: (words) => copies(withoutCmdOptions(words).reverse(), { link: true, contents: () => true }),
-  install: (words) => (words.some((w) => /^(?:-[a-zA-Z]*d|--directory)$/.test(w.text)) ? [] : copies(words, { takes: /^(?:-[a-zA-Z]*[mogtS]|--(?:mode|owner|group|target-directory|suffix))$/ })),
+  install: (words) => (words.some((w) => /^(?:-[a-zA-Z]*d|--directory)$/.test(w.text)) ? [] : copies(words)),
   rsync,
-  scp: (words) => copies(words, { takes: /^-[cDFiJloPSX]$/, into: /^$/ }).filter((c) => !REMOTE.test(c.to)).map((c) => (REMOTE.test(c.from ?? '') ? { ...c, from: null } : c)),
-  ditto: (words) => (words.some((w) => /^-[a-z]*x/.test(w.text)) ? [{ how: 'unpack', to: words.at(-1).path }] : copies(words, { deep: true, contents: () => true })),
-  xcopy: (words) => copies(withoutCmdOptions(words), { deep: true, contents: () => true }),
-  robocopy: (words) => copies(withoutCmdOptions(words).slice(0, 2), { deep: true, contents: () => true }),
+  scp: (words) => copies(words, { into: /^$/ }).filter((c) => !REMOTE.test(c.to)).map((c) => (REMOTE.test(c.from ?? '') ? { ...c, from: null } : c)),
+  ditto: (words) => (words.some((w) => /^-[a-z]*x/.test(w.text)) ? [{ how: 'unpack', to: words.at(-1).path }] : copies(words, { deep: true, contents: () => 'folder' })),
+  xcopy: (words) => copies(words.filter((w) => !WINDOWS_OPTION.test(w.text)), { deep: true, contents: () => 'folder' }),
+  robocopy,
   rm: everyRemoved, del: everyRemoved, erase: everyRemoved, ri: everyRemoved, 'remove-item': everyRemoved, unlink: everyRemoved, shred: everyRemoved, trash: everyRemoved, rimraf: everyRemoved,
   // Without an option these only take away empty folders.
   rd: (words) => (words.some((w) => /^(?:\/{1,2}s|-r\w*)$/i.test(w.text)) ? everyRemoved(words) : []),
   rmdir: (words) => PROGRAMS.rd(words),
-  tee: everyPath(ps('-variable')), 'tee-object': everyPath(ps('-variable')), sponge: everyPath(), touch: everyPath(/^-[drt]$/), truncate: everyPath(/^(?:-[sr]|--(?:size|reference))$/),
+  tee: everyPath, 'tee-object': everyPath, sponge: everyPath, touch: everyPath, truncate: everyPath,
   chmod: CHMOD, chown: CHMOD, chgrp: CHMOD,
   dd: (words) => write(words.filter((w) => /^of=/.test(w.text)).map((w) => w.path.slice(3))),
-  sed, gsed: sed, awk, gawk: awk, mawk: awk, find, fd: find, fdfind: find,
-  sort: option(/^(?:-[bdfgiMhnRrVcCmsuz]*o|--output=?)(.*)$/), tree: option(/^-o(.*)$/), less: option(/^(?:-[oO]|--(?:log-file|LOG-FILE)=?)(.*)$/),
-  uniq: second(/^-[fsw]$/), xxd: second(/^-[cglnos]$/), base64: option(/^(?:-o|--output=?)(.*)$/), xmllint: option(/^(?:-o|--output=?)(.*)$/),
-  ncdu: option(/^-o(.*)$/), fx: (words) => (words.some((w) => /\bsave\b/.test(w.text)) ? given(words) : []),
-  yq: (words) => (words.some((w) => /^(?:-[a-zA-Z]*i[a-zA-Z]*|--in-?place|-s|--split-exp)$/.test(w.text)) ? given(words) : []),
+  sed, gsed: sed, awk, gawk: awk, mawk: awk, find, fd, fdfind: fd,
+  uniq: second, xxd: second,
+  fx: (words) => (words.some((w) => /\bsave\b/.test(w.text)) ? given(words) : []),
   // `-w` can write to a file too, with `%output{x}` in its text.
   curl: (words) => (words.some((w) => /^-outf/i.test(w.text)) ? FETCH(words) : [...download(words, CURL), ...write(words.flatMap((w) => [...w.path.matchAll(/%output\{(?:>>)?((?:\$\{\w+\}|[^{}])+)\}/g)].map((m) => m[1])))]),
   wget: (words) => (words.some((w) => /^-outf/i.test(w.text)) ? FETCH(words) : download(words, WGET)),
@@ -330,17 +359,28 @@ const PROGRAMS = {
 };
 
 /** Only read what they are given, next to what isHarmless knows. */
-const READERS = new Set('bat batcat most cygpath wslpath format-hex open xdg-open code cursor xxd od hexdump strings md5 shasum sha1sum sha224sum sha384sum sha512sum b2sum cksum sum ag ack dust duf eza exa lsd glow look tac fmt pr zcat zgrep zless jo gron export local declare typeset readonly unset shift return break continue exit for select case in function wait jobs kill type hash alias unalias trap source . popd dirs shopt set setopt umask ulimit eval convertfrom-json convertto-json convertto-html get-filehash get-acl get-itemproperty get-date get-command get-unique compare-object invoke-item ii add-member param throw write-verbose write-warning write-error claude claude-code zipinfo lsof mdls'.split(' '));
+const READERS = new Set('sort tree less ncdu base64 xmllint yq bat batcat most cygpath wslpath format-hex open xdg-open code cursor xxd od hexdump strings md5 shasum sha1sum sha224sum sha384sum sha512sum b2sum cksum sum ag ack dust duf eza exa lsd glow look tac fmt pr zcat zgrep zless jo gron export local declare typeset readonly unset shift return break continue exit for select case in function wait jobs kill type hash alias unalias trap source . popd dirs shopt set setopt umask ulimit eval convertfrom-json convertto-json convertto-html get-filehash get-acl get-itemproperty get-date get-command get-unique compare-object invoke-item ii add-member param throw write-verbose write-warning write-error claude claude-code zipinfo lsof mdls'.split(' '));
+/** Start another program, and can write down what they see of it. */
+const WRITING_WRAPPER = /^(?:strace|time)$/;
 /** Have more options that write to a file than are known here. */
 const MANY_OPTIONS = /^(?:curl|wget|aria2c|git|gh)$/;
 /** Run what is in a file of their own, which the same line can write. */
 const BUILDS = /^(?:g?make|just|npm|pnpm|yarn|bun)$/;
 const BUILD_FILE = /^(?:(?:gnu)?makefile|.*\.mk|\.?justfile|package\.json)$/i;
 /** Only change files when they are told to. */
-const CHECKERS = new Set('prettier eslint biome stylelint jsonlint ajv check-jsonschema cspell markdownlint markdownlint-cli2 dprint oxlint ruff black'.split(' '));
+const CHECKERS = new Set('prettier eslint biome stylelint jsonlint ajv check-jsonschema cspell markdownlint markdownlint-cli2 dprint oxlint ruff'.split(' '));
 const FIXES = /^(?:-w|-i|--(?:write|fix\S*|apply\S*|in-place|unsafe)|fmt|format)$/;
 
-const given = (words) => words.flatMap((w) => piecesOf(w.path)).map((to) => ({ how: 'given', to }));
+// In `--execute=output_document=x` the name comes two steps later.
+const given = (words, more) => [...new Set(words.flatMap((w) => piecesOf(w.path)).flatMap(piecesOf))].map((to) => ({ how: 'given', to, ...more }));
+/** What a command in an option changes, as in `tar -I "tee x"`. A file that it is only given says nothing. */
+const started = (text) => nestedCommands(text.replace(/^(?:[|!]|[\w.-]+=)/, '')).flatMap((s) => s.commands).flatMap((c) => changesOf(c)).filter(({ how }) => !/^(?:given|listed|runs|unclear)$/.test(how));
+/** What a program does, by its options. With one that is not known, any of its words can be a file that it writes to. */
+function effects(name, words, command) {
+  const all = readOptions(name, words);
+  const does = all.flatMap((r) => [...write(r.writes), ...r.starts.flatMap(started), ...(Object.hasOwn(PROGRAMS, name) ? PROGRAMS[name](r.words, command) : [])]);
+  return [...does, ...(all.every((r) => r.sure) ? [] : given(words, { folder: true }))];
+}
 /** Without what is in `$(...)`, which is judged by itself. */
 const harmless = (command) => isHarmless({ ...command, words: command.words.map((w) => ({ ...w, inner: [] })), input: [], output: [] });
 
@@ -367,7 +407,7 @@ const APPLIES = /^--(?:app|no-)/;
 /** Options of these with a value in the next word. */
 const PATCH_VALUES = /^(?:-[a-zA-Z]*[BCDFVYdgioprxz]|--(?:prefix|ifdef|fuzz|version-control|basename-prefix|directory|get|input|output|strip|reject-file|debug|suffix|quoting-style|read-only|reject-format|exclude|include|whitespace|build-fake-ancestor))$/;
 /** `-d x`, `-dx`, `-C x` and `--directory=x` */
-const PATCH_FOLDER = /^(?:-[a-zA-Z]*?[dC]|--dir[a-z]*(?:=|$))(.*)$/s;
+const PATCH_FOLDER = /^(?:-[a-zA-Z]*?[dC]|--(?:dir[a-z]*|work-tree)(?:=|$))(.*)$/s;
 /** A line in a diff that names a file it changes. `patch` also takes one that is indented, or behind a dash as in a mail. */
 const DIFFED = /^(?:\w+=)?[\sX]*(?:- )?(?:(?:(diff --git)|---|\+{3}|\*{3}(?! (?:begin|end|add|update|delete|move) )|rename (?:from|to|old|new)|copy to) |index:)\s*(\S.*)$/i;
 /** Leading folders that are removed one by one, counted from the end. No file that matters is deeper below where a patch starts. */
@@ -391,8 +431,25 @@ export function patchedFiles(text) {
 /** `"a/\150ooks.json"`, as git writes a name with unusual letters. */
 const unquoted = (name) => (name.startsWith('"') ? name.replace(/^"|"$/g, '').replace(/\\([0-7]{1,3}|.)/g, (_, c) => (/[0-7]/.test(c) ? String.fromCharCode(Number.parseInt(c, 8)) : c)) : name);
 
-/** The files that a diff names, as they are written and with leading folders removed, since `-p` says how many of those count. */
-export function diffedFiles(text) {
+/** How many leading folders `-p` removes, for each way the program could take it. Null when it could be any number, as for `patch` without it. */
+function removedBy(words, inGit) {
+  const all = words.flatMap((w, i) => {
+    const [found, letters = '', n] = /^(?:-([a-zA-Z]*?)p|--st(?:r|ri|rip)?(?:=|$))(.*)$/s.exec(w) ?? [];
+    if (found === undefined) return [];
+    // In `-ip1` and `-i -p1` it is the name of a file.
+    return [/[BCDFVYdgiorxz]/.test(letters) || PATCH_VALUES.test(words[i - 1]) ? '' : n || words[i + 1]];
+  });
+  // Git takes 1, and 0 for a name without a folder that is not in its own form.
+  if (all.length === 0) return inGit ? [0, 1] : null;
+  return all.length === 1 && /^\d{1,2}$/.test(all[0]) ? [Number(all[0])] : null;
+}
+
+/**
+ * The files that a diff names.
+ * @param {string} text
+ * @param {number[]|null} [removed] how many leading folders are removed from a name. Without it, every number counts
+ */
+export function diffedFiles(text, removed = null) {
   const out = new Set();
   for (const line of text.split('\n')) {
     const [, two, all = ''] = DIFFED.exec(line.trimEnd()) ?? [];
@@ -402,11 +459,25 @@ export function diffedFiles(text) {
     for (const name of two ? [...words, all.slice(0, half), all.slice(half + 1)] : [all.replace(/\t.*$/s, ''), ...words.slice(0, 1)]) {
       const file = unquoted(name.trim());
       if (!file || file === '/dev/null') continue;
-      out.add(file);
-      file.split(/[\\/]+/).slice(1).slice(-MAX_REMOVED).forEach((_, i, parts) => out.add(parts.slice(i).join('/')));
+      const parts = file.split(/[\\/]+/);
+      // Lines such as `rename to x` have no `a/` in front, so one folder less is removed there.
+      const counts = removed?.flatMap((n) => (/(?:rename|copy) (?:from|to|old|new) /i.test(line) ? [n, n - 1] : [n])) ?? [...parts.keys()].filter((n) => n === 0 || n >= parts.length - MAX_REMOVED);
+      for (const n of counts) if (n >= 0 && n < parts.length) out.add(n === 0 ? file : parts.slice(n).join('/'));
     }
   }
   return [...out].filter(Boolean);
+}
+
+/**
+ * In a folder of a repository, `git apply` takes the names from the top of that repository, and leaves alone what is not in
+ * the folder. So `.codex/x` is `x` in a folder that ends in `/.codex`.
+ */
+function fromTop(file, folder) {
+  const [parts, at] = [file, folder].map((p) => p.split(/[\\/]+/).filter((part) => part && part !== '.'));
+  const isSame = (part, name) => WILDCARD.test(part) || part.toLowerCase() === name?.toLowerCase();
+  const out = [];
+  for (let n = 1; n < parts.length && n <= Math.min(at.length, MAX_REMOVED); n += 1) if (at.slice(-n).every((part, i) => isSame(part, parts[i]))) out.push(`${folder}/${parts.slice(n).join('/')}`);
+  return out;
 }
 
 /** Is a word one of these programs, also as `$(which patch)`? */
@@ -424,14 +495,17 @@ export function appliesPatch(words) {
  * The files that the patches in a line change, when a command in it applies one. The text of a patch can take many ways to
  * that command, such as a pipe, a variable or a file. So every patch in the line counts, whichever way it takes.
  * @param {import('./shell-syntax.js').Command[]} commands all of a line, with those inside others
+ * @param {(command: import('./shell-syntax.js').Command) => string[]} [foldersOf] where a command could start
  * @returns {Map<import('./shell-syntax.js').Command, string[]>} for each that applies a patch, the files by every name they could have there
  */
-export function patchedBy(commands) {
+export function patchedBy(commands, foldersOf = () => []) {
   const out = new Map();
   const applying = commands.filter((c) => appliesPatch(startedBy(c)));
   if (applying.length === 0) return out;
   const texts = new Set([...printed(commands), ...commands.flatMap((c) => [...c.words.map(asPath), ...c.input.map((w) => w.text)])]);
-  const files = [...new Set([...texts].flatMap((text) => [text, text.replace(/\\n|`n/g, '\n')]).flatMap((text) => [...patchedFiles(text), ...diffedFiles(text)]))];
+  const all = [...new Set([...texts].flatMap((text) => [text, text.replace(/\\n|`n/g, '\n')]))];
+  /** The same for each command with the same options. */
+  const named = new Map();
   let count = 0;
   for (const c of applying) {
     const words = startedBy(c).map(asPath);
@@ -441,9 +515,16 @@ export function patchedBy(commands) {
       // `git -C x apply --directory=y` works in x/y.
       if (dir !== undefined) dirs.push(dir || words[i + 1] || '.', under(dirs.at(-1) || '.', dir || words[i + 1] || '.'));
     }
-    count += files.length * dirs.length;
+    const [inGit, inPatch] = [/^git$/, PATCHES].map((names) => startedBy(c).some((w) => isProgram(w, names)));
+    const removed = removedBy(words, inGit && !inPatch);
+    const key = `${removed}`;
+    if (!named.has(key)) named.set(key, [...new Set(all.flatMap((text) => [...patchedFiles(text), ...diffedFiles(text, removed)]))]);
+    const files = named.get(key);
+    const folders = inGit ? foldersOf(c).flatMap((from) => dirs.map((dir) => (dir ? under(from, dir) : from))) : [];
+    count += files.length * dirs.length * (1 + folders.length);
     if (count > MAX_PATCHED) throw new Error('it names too many places');
-    out.set(c, [...new Set(dirs.flatMap((dir) => files.map((file) => (dir ? under(dir, file) : file))))]);
+    const there = dirs.flatMap((dir) => files.map((file) => (dir ? under(dir, file) : file)));
+    out.set(c, [...new Set([...there, ...there.flatMap((file) => folders.flatMap((folder) => fromTop(file, folder)))])]);
   }
   return out;
 }
@@ -461,13 +542,19 @@ export function changesOf(command, { texts = [], written = new Map() } = {}) {
   const words = withPiped(command, own).map((w) => ({ ...w, path: asPath(w) }));
   if (words.length === 0) return out;
   const [first, ...args] = words;
+  // `strace -o x ls`
+  const outer = command.words.slice(0, command.words.length - own.length);
+  const at = outer.findIndex((w) => WRITING_WRAPPER.test(programName(w.text)));
+  if (at !== -1) out.push(...effects(programName(outer[at].text), command.words.slice(at + 1).map((w) => ({ ...w, path: asPath(w) }))));
   // `$x = a + b` was written as `x=a + b`.
-  if (/^(?:\+|-f)$/i.test(first.text) && !/\s/.test(putTogether(command.words)[0])) return out;
+  if (at === -1 && /^(?:\+|-f)$/i.test(first.text) && !/\s/.test(putTogether(command.words)[0])) return out;
   const name = programName(first.text);
   // `xargs cp a b` is `cp a b` when nothing comes in.
-  if (/^(?:cp|mv|ln|install)$/.test(name) && words.length > own.length && own.length > 2) out.push(...PROGRAMS[name](own.slice(1).map((w) => ({ ...w, path: asPath(w) })), command));
-  if (Object.hasOwn(PROGRAMS, name)) return [...out, ...PROGRAMS[name](args, command), ...(MANY_OPTIONS.test(name) && !harmless(command) ? [{ how: 'unclear' }] : [])];
-  if (harmless({ ...command, words }) || READERS.has(name) || (CHECKERS.has(name) && !args.some((w) => FIXES.test(w.text)))) return out;
+  if (/^(?:cp|mv|ln|install)$/.test(name) && words.length > own.length && own.length > 2) out.push(...effects(name, own.slice(1).map((w) => ({ ...w, path: asPath(w) })), command));
+  const repairs = CHECKERS.has(name) && args.some((w) => FIXES.test(w.text));
+  if (!repairs) out.push(...effects(name, args, command));
+  if (Object.hasOwn(PROGRAMS, name)) return [...out, ...(MANY_OPTIONS.test(name) && !harmless(command) ? [{ how: 'unclear' }] : [])];
+  if (harmless({ ...command, words }) || READERS.has(name) || (CHECKERS.has(name) && !repairs)) return out;
 
   const known = [first.text.replace(/^.*[\\/]/, ''), ...(BUILDS.test(name) ? [...written.keys()].filter((f) => BUILD_FILE.test(f)) : [])].flatMap((f) => written.get(f) ?? []);
   const inPlace = /^(?:perl|ruby)$/.test(name) && args.some((w) => /^-[\dacnlpswT]*i/.test(w.text));
@@ -483,6 +570,13 @@ export function changesOf(command, { texts = [], written = new Map() } = {}) {
   const others = args.filter((w) => w !== code && !files.includes(w));
   if (programs.length === 0) return [...out, ...given(others), { how: 'runs' }];
   return [...out, ...programs.map((text) => ({ how: 'code', text: [text, ...others.map((w) => w.path)].join('\n') })), { how: 'runs' }];
+}
+
+/** Is it known for certain what this program writes to, with these options? Then nothing else in the command counts. */
+export function isFollowed(command) {
+  const [first, ...args] = startedBy(command).map((w) => ({ ...w, path: asPath(w) }));
+  const name = programName(first?.text ?? '');
+  return Object.hasOwn(PROGRAMS, name) && (!MANY_OPTIONS.test(name) || harmless(command)) && readOptions(name, args).every((r) => r.sure);
 }
 
 // ---------- brackets of PowerShell ----------

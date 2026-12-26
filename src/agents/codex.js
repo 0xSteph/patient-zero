@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import { loadApprovals, rememberQuestion, stateDir } from '../approvals.js';
 import { DOWNLOAD_AND_RUN } from '../capabilities.js';
-import { claudeDir } from '../claude-dir.js';
+import { claudeDir, claudeJson } from '../claude-dir.js';
 import { changesIn } from '../command-changes.js';
 import { plainPath, reaches } from '../command-paths.js';
 import { collect } from '../components.js';
@@ -15,8 +15,8 @@ import { lookAgain } from '../later-lookup.js';
 import { commandsOf, ofPlugin, pluginServers, serverStatus } from '../mcp-servers.js';
 import { within } from '../mods.js';
 import { entriesIn } from '../plugin-source.js';
-import { changesOf, patchedBy, patchedFiles } from '../program-effects.js';
-import { asPath, changesNothing, fileName, nestedCommands, NOWHERE, onlyLooks, SHELL, startedBy, withoutKeywords, withoutWrapper } from '../shell-commands.js';
+import { changesOf, isFollowed, patchedBy, patchedFiles } from '../program-effects.js';
+import { asPath, changesNothing, fileName, nestedCommands, NOWHERE, onlyLooks, SHELL, startedBy, TEXT_FOLLOWS, withoutKeywords, withoutWrapper } from '../shell-commands.js';
 import { fromPowerShell, parse } from '../shell-syntax.js';
 import { elsewhere, findSkill, realPath as real, skillDirs } from '../skill-finder.js';
 import { githubRepo } from '../source-age.js';
@@ -156,7 +156,7 @@ function withHome(command, { home, codexHome }, inPowerShell) {
 
 const MAX_PROFILES = 50;
 /** Settings of Claude Code, in any folder. */
-const CLAUDE_SETTINGS = ['.claude/settings.json', '.claude/settings.local.json', '.claude.json', ...['claude-code', 'claudecode'].flatMap((dir) => [`${dir}/managed-settings.json`, `${dir}/managed-mcp.json`])];
+const CLAUDE_SETTINGS = ['.claude/settings.json', '.claude/settings.local.json', ...['claude-code', 'claudecode'].flatMap((dir) => [`${dir}/managed-settings.json`, `${dir}/managed-mcp.json`])];
 const HOOKS_OFF = /(?:\b|\\n)(?:codex_)?hooks["']?\s*=\s*["']?false\b/;
 
 /** The ways the codex command line has to run without hooks. */
@@ -179,9 +179,9 @@ const MAY_NAME_SETTINGS = /\.codex|CODEX_HOME|hooks|\.toml|patient-zero|~\d|[*?[
 
 /** A command with these places in it and nothing else, for `reaches`. What starts the program can say where: `env -C x rm y`. */
 function withPlaces(command, places) {
-  const words = [...command.words, ...command.output];
+  const words = new Map([...command.words, ...command.output].reverse().map((w) => [asPath(w), w]));
   const start = command.words.slice(0, command.words.indexOf(startedBy(command)[0]) + 1).filter((w) => !/^\w+=/.test(w.text));
-  return { ...command, words: places.length === 0 ? [] : [...start, ...places.map((p) => words.find((w) => asPath(w) === p) ?? { text: p, path: p, inner: [] })], input: [], output: [] };
+  return { ...command, words: places.length === 0 ? [] : [...start, ...places.map((p) => words.get(p) ?? { text: p, path: p, inner: [] })], input: [], output: [] };
 }
 
 /** `x=1`, `for` and `cd` say what the words of a later command mean. */
@@ -190,8 +190,16 @@ const setsUp = (command) => MOVES_TO.test(command.words[0]?.text) || /^(?:for)?$
 /** A copy leaves the files it is made from alone, so a backup of the settings is fine. So does `jq . file > other`. A link does not: it is one more name for them. */
 function withoutSources(command) {
   const changes = changesOf(command);
-  if (setsUp(command) || changes.length === 0 || changes.some(({ how, from }) => !/^(?:write|remove|copy)$/.test(how) || from === null)) return command;
+  if (setsUp(command) || (changes.length === 0 && !isFollowed(command)) || changes.some(({ how, to, from, move, link }) => !/^(?:write|remove|copy)$/.test(how) || (from === null && (move || link || to === '.')))) return command;
   return withPlaces(command, changes.flatMap(({ to, from, move, link }) => (move || link ? [from, to] : [to])));
+}
+
+/** Without what only looks like a file that it changes: the program itself, and the name of a test, as in `npm test -- -t "x/y works"`. */
+function withoutNames(command) {
+  const [program] = startedBy(command);
+  const inPackage = command.words.some((w) => /^(?:npx|npm|pnpm|yarn|bunx?)$/.test(w.text));
+  const isText = (w, i) => inPackage && TEXT_FOLLOWS.test(command.words[i - 1]?.text) && /^(?![~/$\\]|\w:).*\s/s.test(w.text);
+  return { ...command, words: command.words.map((w, i) => ((w === program && /[\\/]/.test(w.path)) || isText(w, i) ? { text: '_', path: '_', inner: w.inner } : w)) };
 }
 
 /** Only what it deletes or moves away. */
@@ -219,7 +227,7 @@ const patchedIn = (command) => [...patchedBy(nestedCommands(command).flatMap((s)
 const isQuiet = (command) => changesNothing(command) && changesOf(command).length === 0;
 
 /** The same, also by what program-effects.js knows about programs that are not on the short list of changesNothing. */
-const isReading = (command) => isQuiet(command) || (writesNowhere(command) && !WRITES.test(fileName(withoutWrapper(command).words[0]?.text ?? '')) && changesOf(command).length === 0);
+const isReading = (command) => isQuiet(command) || (writesNowhere(command) && (isFollowed(command) || !WRITES.test(fileName(withoutWrapper(command).words[0]?.text ?? ''))) && changesOf(command).length === 0);
 const writesNowhere = ({ output }) => output.every((w) => NOWHERE.test(w.text));
 
 /** `bash -c '...'` with nothing behind it. nestedCommands has what is in the quotes. */
@@ -240,7 +248,9 @@ const mayName = (command, names, isHome = () => false) => nestedCommands(command
 /** The part of a line that does more than read, for `reaches`. */
 function changingPart(command, reads = isQuiet) {
   const all = nestedCommands(command).flatMap((p) => p.commands);
-  const changing = all.filter((c) => !reads(c));
+  // `'x/y' | Add-Content .gitignore` in PowerShell, where a text at the start of a line is read as `: 'x/y'`.
+  const isName = (c, i) => c.op === '|' && /^(?::|write-output)$/i.test(c.words[0]?.text) && !c.words.some((w) => /\s/.test(w.text)) && all[i + 1] && isFollowed(all[i + 1]) && !changesOf(all[i + 1]).some(({ how }) => how === 'listed');
+  const changing = all.filter((c, i) => !reads(c) && !isName(c, i));
   // xargs gets its files from another command.
   if (changing.some((c) => c.words.some((w) => fileName(w.text) === 'xargs'))) return command;
   const moves = (c) => MOVES_TO.test(c.words[0]?.text);
@@ -292,11 +302,16 @@ async function namesOthers(command, ctx) {
   if (onlyLooks(command) || !mayName(command, /claude|settings|patient|approvals|~\d/i) || onlyReads(command)) return ALLOW;
   // Through a pipe, brackets or a variable, what one command reads can say what the next one changes.
   const handsOver = (c) => /^(?:\|&?|\()$/.test(c.op) || c.words[0]?.text === 'export' || (!isReading(c) && c.words.some((w) => /[$`]|\{\}/.test(w.text)));
-  const rest = changingPart(command, nestedCommands(command).some((p) => p.commands.some(handsOver)) ? isQuiet : isReading);
+  const passesOn = nestedCommands(command).some((p) => p.commands.some(handsOver));
+  const changing = changingPart(command, passesOn ? isQuiet : isReading);
+  const rest = passesOn || changing === command ? changing : { ...changing, commands: changing.commands.map(withoutNames) };
   // `$HOME + '\.patient-zero\x'` names a folder at the top of the drive, for whoever reads one word at a time.
-  const approvals = [...(await withReal([stateDir(ctx.home)])), path.resolve('/.patient-zero'), '.patient-zero/approvals.json'];
-  if (mayName(command, /patient|approvals|~\d/i) && (await reaches(rest, ctx, approvals))) return block(HANDS_OFF);
-  const settings = [...CLAUDE_SETTINGS, ...['settings.json', 'settings.local.json'].map((f) => path.join(claudeDir(ctx.home), f))];
+  const approvals = [...(await withReal([stateDir(ctx.home)])), path.resolve('/.patient-zero')];
+  // In another folder it is a file for tests, unless nobody knows that folder or what the command does with it.
+  const anywhere = nestedCommands(command).some((p) => p.commands.some((c) => setsUp(c) && c.words.some((w) => /[$`]/.test(w.text))));
+  const unclear = passesOn || anywhere || changing === command ? rest : { ...rest, commands: rest.commands.filter((c) => c.words.length > 0 && !isFollowed(c)) };
+  if (mayName(command, /patient|approvals|~\d/i) && ((await reaches(rest, ctx, approvals)) || (await reaches(unclear, ctx, '.patient-zero/approvals.json')))) return block(HANDS_OFF);
+  const settings = [...CLAUDE_SETTINGS, ...['settings.json', 'settings.local.json'].map((f) => path.join(claudeDir(ctx.home), f)), ...(await withReal([claudeJson(ctx.home)]))];
   if (!mayName(command, /claude|settings|~\d/i) || !(await reaches(rest, ctx, settings))) return ALLOW;
   return ask("patient-zero: this changes Claude Code's own settings, which can switch its guard off or let things run without asking.");
 }
