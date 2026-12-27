@@ -7,7 +7,7 @@ import path from 'node:path';
 import { approve, approveExisting, revoke, setTrust } from '../src/approve-cli.js';
 import { allowPrints, approvedAtInstall, loadApprovals, recordAnswer, rememberQuestion, rememberTyped, typedAgain, updateApprovals } from '../src/approvals.js';
 import { sessionNotice } from '../src/guard.js';
-import { BAD, bash, FETCH_AND_RUN, gitIn, iocs, mcp, ROOT, skill, SKILL, world, write } from './fixtures/guard-world.js';
+import { BAD, bash, FETCH_AND_RUN, gitIn, iocs, mcp, rewriteApprovals, ROOT, skill, SKILL, world, write } from './fixtures/guard-world.js';
 
 // What the guard remembers, and where it looks for it.
 
@@ -440,7 +440,7 @@ test('changed plugin: one from a folder on this machine is named after an update
       assert.equal(await notice(w), null, what);
     }
     // An approval from an older version does not say what the plugin starts, apart from when.
-    await updateApprovals(w.home, (doc) => void Object.values(doc.approved).forEach((a) => delete a.files['what it starts by itself']));
+    await rewriteApprovals(w.home, (doc) => void Object.values(doc.approved).forEach((a) => delete a.files['what it starts by itself']));
     assert.equal(await notice(w), null);
     await write(shop, { 'fmt/hooks/hooks.json': { hooks: { ...HOOK().hooks, Stop: HOOK().hooks.SessionStart } } });
     assert.match(await notice(w), CHANGED);
@@ -461,7 +461,7 @@ test('changed plugin: an approval from before 0.5.0 says too little to be good f
   world({ [`${CACHE}/1.0.0/.claude-plugin/plugin.json`]: { name: 'tools' }, [`${CACHE}/1.0.0/hooks/hooks.json`]: HOOK(), [`${CACHE}/1.0.0/lib/start.mjs`]: '1\n' }, async (w) => {
     await approveExisting(iocs, { home: w.home, cwd: w.cwd });
     // Then, the settings of its hooks were in no list.
-    await updateApprovals(w.home, (doc) => void Object.values(doc.approved).forEach(({ files }) => ['what it starts by itself', 'hooks/hooks.json', '.claude-plugin/plugin.json'].forEach((f) => delete files[f])));
+    await rewriteApprovals(w.home, (doc) => void Object.values(doc.approved).forEach(({ files }) => ['what it starts by itself', 'hooks/hooks.json', '.claude-plugin/plugin.json'].forEach((f) => delete files[f])));
     assert.equal(await notice(w), null, 'the version that was approved');
     const cache = path.join(w.dir, CACHE);
     await cp(path.join(cache, '1.0.0'), path.join(cache, '1.0.1'), { recursive: true });
