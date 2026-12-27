@@ -9,12 +9,12 @@ import { pathToFileURL } from 'node:url';
 import { evaluate, servers, sessionNotice } from '../src/agents/codex.js';
 import { isRelevant } from '../src/agents/codex-hook.js';
 import { CONCERNS } from '../src/ai-review.js';
-import { loadApprovals, setAi, updateApprovals } from '../src/approvals.js';
+import { loadApprovals, setAi } from '../src/approvals.js';
 import { approve, approveExisting, setTrust } from '../src/approve-cli.js';
 import { plainPath } from '../src/command-paths.js';
 import { evaluate as evaluateClaude } from '../src/guard.js';
 import { asArgument } from '../src/text.js';
-import { BAD, FETCH_AND_RUN, gitIn, iocs, ROOT, SKILL, write } from './fixtures/guard-world.js';
+import { BAD, FETCH_AND_RUN, gitIn, iocs, rewriteApprovals, ROOT, SKILL, write } from './fixtures/guard-world.js';
 import { hiddenIn } from './fixtures/spellings.js';
 
 // What the guard for Codex shares with the one for Claude Code: how commands are read, what an approval
@@ -1000,7 +1000,7 @@ test('codex: a yes to something without files is for one session, and for a day'
     assert.equal(await w.approve('memory'), 1);
     assert.equal((await see('s1')).decision, 'allow');
     assert.equal((await see('s2')).decision, 'block');
-    await updateApprovals(w.home, (doc) => Object.values(doc.approved).forEach((a) => (a.at = new Date(Date.now() - 25 * 3_600_000).toISOString())));
+    await rewriteApprovals(w.home, (doc) => Object.values(doc.approved).forEach((a) => (a.at = new Date(Date.now() - 25 * 3_600_000).toISOString())));
     assert.equal((await see('s1')).decision, 'block');
   }));
 

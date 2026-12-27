@@ -6,14 +6,13 @@ import { syncBuiltinESMExports } from 'node:module';
 import path from 'node:path';
 import { promisify } from 'node:util';
 
-import { updateApprovals } from '../src/approvals.js';
 import { approve } from '../src/approve-cli.js';
 import { describe as summary } from '../src/capabilities.js';
 import { sessionNotice } from '../src/guard.js';
 import { checkLaunches, pluginServers } from '../src/mcp-servers.js';
 import { checkTree } from '../src/repo-check.js';
 import { scan as scanHome } from '../src/scanners/home.js';
-import { bash, FETCH_AND_RUN, iocs, mcp, ROOT, SKILL, skill, world, write } from './fixtures/guard-world.js';
+import { bash, FETCH_AND_RUN, iocs, mcp, rewriteApprovals, ROOT, SKILL, skill, world, write } from './fixtures/guard-world.js';
 
 // What the guard and `check` know about an MCP server: where it is set up, what it starts and where that comes
 // from. And what a skill allows itself, as the person who is asked reads it.
@@ -394,7 +393,7 @@ test('guard: an approval from before these files counted asks once more, and onl
   world({ 'proj/.mcp.json': { mcpServers: { db: { command: 'node', args: ['server'] }, plain: { command: 'node', args: ['main.js'] } } }, 'proj/server.js': '1', 'proj/main.js': '1' }, async (w) => {
     const [db, plain] = [mcp('db', 'project'), mcp('plain', 'project')];
     for (const call of [db, plain]) await w.yes(call);
-    await updateApprovals(w.home, (doc) => {
+    await rewriteApprovals(w.home, (doc) => {
       for (const { files } of Object.values(doc.approved)) for (const part of Object.keys(files)) if (!/^how it starts$|main\.js/.test(part)) delete files[part];
     });
     assert.equal((await w.see(plain)).decision, 'allow');

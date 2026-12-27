@@ -11,6 +11,7 @@ import { evaluate, sessionNotice } from '../src/guard.js';
 import { checkLaunches, checkServerPackage, serverPackage } from '../src/mcp-servers.js';
 import { checkTree } from '../src/repo-check.js';
 import { scan as scanMcp } from '../src/scanners/mcp.js';
+import { rewriteApprovals } from './fixtures/guard-world.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const iocs = JSON.parse(await readFile(path.join(ROOT, 'data/iocs.json'), 'utf8'));
@@ -97,7 +98,7 @@ for (const [args, reason] of [
       await p.configure({ command: 'node', args });
       await p.yes((await p.call()).id);
       // Then, only files with their full name counted, and all of those.
-      await updateApprovals(p.home, (doc) => {
+      await rewriteApprovals(p.home, (doc) => {
         const { files } = Object.values(doc.approved)[0];
         delete files['what is covered'];
         delete files['the file main.js'];
@@ -126,7 +127,7 @@ test('mcp: another registry for its package is a change, but not one that only t
     assert.match(v.reason, /comes from another registry: npm\.other\.example/);
     await p.yes(v.id);
     assert.equal((await p.call()).decision, 'allow');
-    await updateApprovals(p.home, (doc) => {
+    await rewriteApprovals(p.home, (doc) => {
       const { files } = Object.values(doc.approved)[0];
       delete files['what is covered'];
       delete files['the registry its packages come from'];

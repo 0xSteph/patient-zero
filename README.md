@@ -102,10 +102,11 @@ patient-zero install-guard --ai     # run it again without --ai to turn it off
 
 Before you are asked about something new or changed, Claude Code reads its files and adds any concerns to the question. It cannot answer the question for you. It sends the contents of the files to Anthropic through your own login and counts towards your plan. A question can take up to a minute longer. `--ai-command` asks your own model instead. [Details and limits](docs/SKILLS.md#the-second-opinion-in-the-guard).
 
-**Four limits to know about:**
+**Five limits to know about:**
 
 - **A plugin or MCP server you install yourself can start before patient-zero sees it**, because Claude Code has no event for that. Run `check` first. You are told about unapproved and changed ones when a session starts.
 - **A project can switch off all hooks in its own settings**, this guard included. `check` reports that setting. To prevent that, run `patient-zero install-guard --managed` as administrator.
+- **A script that Claude writes and runs can change your files, the guard's included.** An approval it adds does not count, and when it takes the guard out, the open session keeps it and tells you. A program written against patient-zero can get around both. [Details](docs/SKILLS.md#when-a-script-changes-the-guard-or-the-approvals).
 - **Once a malicious mod is running, the guard cannot be relied on.** It can overrule the guard and hide its warnings. With `--managed` it can do neither, but it still runs with your rights and can change any of your files, its own approval included. So check first. [Details](docs/SKILLS.md#mods).
 - **Without anyone to ask**, such as in `claude -p` scripts, anything you have not approved is refused.
 

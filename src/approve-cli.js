@@ -3,12 +3,13 @@ import path from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import * as codex from './agents/codex.js';
 import { opinionLines } from './ai-lines.js';
-import { allowPrints, anyVersion, forgetRecent, keyFor, loadApprovals, stillCounts, stoppedEarlier, updateApprovals } from './approvals.js';
+import { allowPrints, anyVersion, forgetRecent, keyFor, loadApprovals, rememberGuarded, sealApprovals, sealTrust, stillCounts, stoppedEarlier, updateApprovals, withoutSeal } from './approvals.js';
 import { allVersions, approvedElsewhere } from './approved-elsewhere.js';
 import { DOWNLOAD_AND_RUN } from './capabilities.js';
 import { claudeDir } from './claude-dir.js';
 import { collect } from './components.js';
 import { facts, inspect, isTrusted, malicious, modWarning, oddities, record } from './guard.js';
+import { watchFolder } from './guard-watch.js';
 import { judgePlugin } from './judge.js';
 import { checkServerPackage, commandsOf, describeServer, pluginServers, serverKey, serverName, serverParts, serversOnDisk } from './mcp-servers.js';
 import { within } from './mods.js';
@@ -280,11 +281,11 @@ export async function setTrust(what, on, { home, cwd, codexHome }) {
   if (installed) throw new Error(`"${what}" is also a ${installed} on this machine. To approve that: patient-zero approve ${what}. To trust everything from the GitHub account of that name: patient-zero trust github:${what}`);
   const value = owner ?? folder;
   const isIt = (t) => (owner ? t.toLowerCase() === owner.toLowerCase() : t === folder);
+  await sealTrust(home, value, on, isIt);
   const changed = await updateApprovals(home, (doc) => {
     const others = doc.trusted.filter((t) => !isIt(t));
     const known = others.length < doc.trusted.length;
-    if (!on) doc.trusted = others;
-    else if (!known) doc.trusted.push(value);
+    doc.trusted = on ? [...others, value] : others;
     return known !== on;
   });
   return { value, kind: owner ? 'GitHub account' : 'folder', ...(on ? {} : { changed }) };
@@ -325,6 +326,24 @@ const EXISTING = {
 };
 
 /**
+ * From now on only approvals that patient-zero wrote itself count. When this is the update that brings that, nothing older
+ * has a seal, and all of it is kept. At any other time something else wrote what has none. A script can take the guard out
+ * and add an approval in one go, and the person who then puts the guard back must not make that approval good.
+ * @param {{ update: boolean, confirm?: (names: string[]) => Promise<boolean> }} options `update` when an older guard is there
+ * @returns {Promise<string[]>} what does not count, when nobody could be asked
+ */
+export async function sealExisting(home, { update, confirm }) {
+  const { on, names } = await withoutSeal(home);
+  if (names.length === 0 || (!on && update)) await sealApprovals(home, 'keep');
+  else if (confirm) await sealApprovals(home, (await confirm(names)) ? 'keep' : 'drop');
+  else {
+    await sealApprovals(home, 'leave');
+    return names;
+  }
+  return [];
+}
+
+/**
  * What is already installed when the guard is added. Approve what passes, so day one is not all
  * prompts. Never a mod: it could undo the guard, so that takes a yes of its own, trusted or not. That
  * goes for Codex too, which does not load mods, because Claude Code goes by the same approvals.
@@ -343,7 +362,9 @@ export async function approveExisting(iocs, { home, codexHome = path.join(home, 
   const review = [];
   const revoked = [];
   const { approved, trusted, revoked: takenBack, guarded } = await loadApprovals(home);
-  const first = !again && !guarded.includes(folder);
+  // A guard was running here, and nothing is known about it any more. The person is putting back what a script took out.
+  const wasCleared = guarded.length === 0 && (await stat(watchFolder(home)).then(() => true, () => false));
+  const first = !again && !wasCleared && !guarded.includes(folder);
   const arrived = ({ shared }) => !first || (shared && guarded.length > 0);
   const left = new Set(Object.keys(takenBack).map(locationOf));
   const add = (entry, name) => {
@@ -378,5 +399,6 @@ export async function approveExisting(iocs, { home, codexHome = path.join(home, 
     Object.assign(doc.approved, ...passed.map((p) => p.records));
     doc.guarded = [...new Set([...doc.guarded, folder])];
   });
+  await rememberGuarded(home, folder);
   return { passed: passed.map((p) => p.name), waiting, revoked, review, failed };
 }

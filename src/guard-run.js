@@ -1,6 +1,7 @@
 import { homedir, userInfo } from 'node:os';
 import path from 'node:path';
 import { mentionOf, useClaudeDir } from './claude-dir.js';
+import { forgetWarning, readWarning, settingsChanged, startWatching, warningFile, warningNow } from './guard-watch.js';
 
 /**
  * Entry point for the hooks of Claude Code, and of Codex with `--agent codex`. Everything heavy is
@@ -177,6 +178,25 @@ async function readInput() {
   return Buffer.concat(chunks).toString('utf8');
 }
 
+/**
+ * The settings changed, or the file with a warning did. Refusing new settings is only right when they are without the guard:
+ * nobody is told, so a mistake in here must never do that.
+ */
+async function aboutSettings(name, event, where, finish) {
+  const { home } = where;
+  try {
+    if (name === 'ConfigChange') {
+      const wrong = await settingsChanged(event, where);
+      return finish(wrong ? 2 : 0, process.stderr, wrong);
+    }
+    // Others can have files watched too.
+    const warning = path.relative(event.file_path ?? '', warningFile(home, event.session_id) ?? '/') === '' ? readWarning(home, event.session_id) : null;
+    return finish(0, process.stdout, warning && JSON.stringify({ systemMessage: warning }));
+  } catch {
+    return finish(0);
+  }
+}
+
 /** Claude Code hook contract: exit 2 blocks and shows stderr; JSON on stdout with exit 0 can ask. */
 export async function runGuard(args = []) {
   if (option(args, '--agent') === 'codex') return (await import('./agents/codex-hook.js')).runCodexHook(await readInput(), args);
@@ -186,28 +206,42 @@ export async function runGuard(args = []) {
   } catch {
     process.exit(0); // not a hook call
   }
-  // These come from the hook's own command line in the user's settings. The first two are for tests.
+  if (!event || typeof event !== 'object') process.exit(0);
+  // These come from the hook's own command line in the user's settings. All but --claude-dir and --sealed are for tests.
   const home = option(args, '--home') ?? realHome();
   const offline = args.includes('--offline');
   const moved = option(args, '--claude-dir') ?? null;
-  if (!isRelevant(event, moved, home)) process.exit(0);
+  const finish = (code, stream, text) => (text ? stream.write(text, () => process.exit(code)) : process.exit(code));
+  const name = event.hook_event_name ?? 'PreToolUse';
+  const where = { home, moved, project: process.env.CLAUDE_PROJECT_DIR || event.cwd, managedDir: option(args, '--managed-dir') };
+  if (['ConfigChange', 'FileChanged'].includes(name)) return aboutSettings(name, event, where, finish);
+  // What a subagent's command says does not reach the person.
+  const warning = name === 'PreToolUse' && !event.agent_id ? await warningNow(event, where) : null;
+  /** Let it go on, or ask, and say what is waiting to be said. */
+  const answer = (doc) => {
+    if (!warning) return finish(0, process.stdout, doc && JSON.stringify(doc));
+    forgetWarning(home, event.session_id);
+    return finish(0, process.stdout, JSON.stringify({ ...doc, systemMessage: warning }));
+  };
+  if (!isRelevant(event, moved, home)) return answer();
   useClaudeDir(home, moved);
 
-  const finish = (code, stream, text) => (text ? stream.write(text, () => process.exit(code)) : process.exit(code));
   // Decide before Claude Code gives up waiting: older versions let the call through on a timeout.
   const deadline = Date.now() + DEADLINE_MS;
   setTimeout(() => finish(2, process.stderr, 'patient-zero ran out of time checking this, so it was stopped. Tell the user.\n'), DEADLINE_MS);
 
-  const name = event.hook_event_name ?? 'PreToolUse';
   try {
     const guard = await import('./guard.js');
+    if (args.includes('--sealed')) await (await import('./approvals.js')).keepSealsOn(home).catch(() => {});
     const lists = { offline, ignoreEnv: true, cacheDir: path.join(home, '.patient-zero/cache') };
     if (name === 'SessionStart') {
       const timeUp = new Promise((resolve) => setTimeout(resolve, NOTICE_MS));
       // Whatever list is here already. A new session does not wait for a newer one.
       const { iocs } = await (await import('./ioc-loader.js')).loadIocs({ ...lists, fetchFn: async () => Promise.reject(new Error('not now')) });
       const notice = await guard.sessionNotice({ home, cwd: event.cwd ?? process.cwd(), sessionId: event.session_id, env: process.env, iocs, transcript: event.transcript_path, timeUp: () => timeUp }).catch(() => null);
-      return finish(0, process.stdout, notice && JSON.stringify({ systemMessage: notice }));
+      const { notice: about, watch } = await startWatching(event, where).catch(() => ({}));
+      const systemMessage = [about, notice].filter(Boolean).join('\n');
+      return finish(0, process.stdout, (systemMessage || watch) && JSON.stringify({ ...(systemMessage && { systemMessage }), ...(watch && { hookSpecificOutput: { hookEventName: name, watchPaths: [watch] } }) }));
     }
     const needsRules = !name.startsWith('PostToolUse');
     // The usual cache folder is named by an environment variable, which a project could point at its own files.
@@ -218,8 +252,7 @@ export async function runGuard(args = []) {
     // A typed command is answered to the person, and this form shows them the reason without the hook's file path.
     if (decision === 'block' && name === 'UserPromptExpansion') return finish(0, process.stdout, JSON.stringify({ decision: 'block', reason }));
     if (decision === 'block') return finish(2, process.stderr, `${reason}\n`);
-    if (decision === 'ask') return finish(0, process.stdout, JSON.stringify({ hookSpecificOutput: { hookEventName: name, permissionDecision: 'ask', permissionDecisionReason: reason } }));
-    return finish(0);
+    return answer(decision === 'ask' ? { hookSpecificOutput: { hookEventName: name, permissionDecision: 'ask', permissionDecisionReason: reason } } : undefined);
   } catch (err) {
     return finish(2, process.stderr, `patient-zero could not check this (${err.message}), so it was stopped. Tell the user.\n`);
   }

@@ -231,7 +231,7 @@ export async function unseen(id, name, reason, ctx) {
 export async function checkInstalled(found, ctx) {
   const target = { ...found, path: await real(found.path) };
   const label = `${target.kind} "${clean(path.basename(target.path, '.md'))}"`;
-  const { approved, trusted } = await loadApprovals(ctx.home);
+  const { approved, trusted, unsealed } = await loadApprovals(ctx.home);
   const own = await inTrustedFolder(target.path, trusted);
   const result = (own && (await inspectOwn(target, trusted, ctx.iocs))) || (await inspect(target, ctx.iocs));
   const bad = malicious(result, label, ctx.agent.name);
@@ -267,7 +267,7 @@ export async function checkInstalled(found, ctx) {
     return ALLOW;
   }
   if (!before) {
-    return question(`patient-zero: the ${label} is new and you have not approved it yet.`, (asked) => [...indent(facts(asked)), ...(ctx.agent.asks ? [] : hint)]);
+    return question(`patient-zero: the ${label} is new and you have not approved it yet.`, (asked) => [...notByUs(unsealed[key]), ...indent(facts(asked)), ...(ctx.agent.asks ? [] : hint)]);
   }
   const { added, changed } = here ? differences(here, result) : everyDifference(before.files, result.relFiles);
   const removed = removedFiles(before.files, result.relFiles);
@@ -529,7 +529,9 @@ function approvesItself(command, cwd) {
   if (isReadOnly(command)) return false;
   const parts = nestedCommands(command);
   if (parts.some(({ text }) => /(?:\bpatient-zero(?:@[\w.-]+)?|\bp0|patient-zero[\\/]bin[\\/]cli\.js["']?)\s+(?:approve|trust|install-guard)(?![\w.-])/.test(text))) return true;
-  if (guardCommands(command, cwd).some((name) => /^(?:approve|trust|install-guard|\?)$/.test(name))) return true;
+  // A made-up event for the guard would be recorded as an answer of the person.
+  if (parts.some(({ text }) => /patient-zero[\\/]bin[\\/]guard(?:\.js)?(?![\w.-])|node_modules[\\/]patient-zero[\\/]src[\\/]approv/.test(text))) return true;
+  if (guardCommands(command, cwd).some((name) => /^(?:approve|trust|install-guard|guard|\?)$/.test(name))) return true;
   // Python can pretend to be a terminal, which is what these commands ask for.
   return [/\bpty\b/, /\bpatient-zero\b/, /\b(?:approve|trust|install-guard)\b/].every((re) => re.test(command.text));
 }
@@ -754,9 +756,9 @@ async function mcpTool(event, ctx) {
   if (servers.length === 0 && !source) return ALLOW;
   if (servers.length === 0) return unseen(`${source}:${name}`, name, `patient-zero: the settings of the MCP server "${clean(name)}" could not be found, so there is nothing to show you.`, ctx);
   if (servers.flatMap(commandsOf).some((command) => DOWNLOAD_AND_RUN.test(command))) return block(`patient-zero blocked the MCP server "${clean(name)}": it downloads code and runs it. Tell the user to remove it from their settings.`);
-  const { approved, trusted } = await loadApprovals(ctx.home);
+  const approvals = await loadApprovals(ctx.home);
   // The same name can be set up more than once, for example by two versions of a plugin. All have to be fine.
-  return combine(await each(servers, (s) => checkServer(s, { approved, trusted }, ctx)));
+  return combine(await each(servers, (s) => checkServer(s, approvals, ctx)));
 }
 
 /** The servers on this machine that a call can be for. */
@@ -772,7 +774,10 @@ async function lookUpCalled(event, ctx) {
   for (const s of await calledServers(event, ctx)) await lookAgain(s, { ...network(ctx), home: ctx.home });
 }
 
-export async function checkServer(s, { approved, trusted }, ctx) {
+/** Someone who did approve it, with an older copy of patient-zero for example, wonders why this is asked. Anyone else has to know. */
+const notByUs = (approval) => (approval ? ['  Careful      the file with your approvals has one for it that this copy of patient-zero did not write, so it does not count. If you did not approve it yourself, say no'] : []);
+
+export async function checkServer(s, { approved, trusted, unsealed }, ctx) {
   const words = [s.command, ...s.args];
   const name = ctx.agent.serverName(s);
   const label = `MCP server "${clean(name)}"`;
@@ -801,6 +806,7 @@ export async function checkServer(s, { approved, trusted }, ctx) {
     [
       `patient-zero: the ${label} ${why}.`,
       ...(changed?.length > 0 ? [`  Changed      ${names(changed)}`] : []),
+      ...(before ? [] : notByUs(unsealed?.[key])),
       ...indent(describeServer(s, parts)),
       ...(pkg ? [`  ${pkg.line}`] : []),
     ].join('\n'),
@@ -821,7 +827,7 @@ export async function checkServer(s, { approved, trusted }, ctx) {
  *   `transcript` is the file Claude Code keeps the session in. For `timeUp` see `inTime`
  */
 export async function sessionNotice({ home, cwd, sessionId, env, iocs, transcript, timeUp }) {
-  const { approved, trusted } = await loadApprovals(home);
+  const { approved, trusted, unsealed, unsealedTrust } = await loadApprovals(home);
   const names = new Set();
   const mods = [];
   let [seen, servers, malware] = [[], [], []];
@@ -859,7 +865,10 @@ export async function sessionNotice({ home, cwd, sessionId, env, iocs, transcrip
   }], timeUp);
   const other = await otherAccount(transcript, home);
   const about = other ? `patient-zero: this session has its settings, skills and plugins in ${clean(other)}, but the guard looks in ${clean(claudeDir(home))}, so it cannot check them well. To change that, open a terminal where CLAUDE_CONFIG_DIR names the first of these (or is not set, for ~/.claude), and run "patient-zero install-guard" with the options you used before.` : null;
-  return [about, atStart({ names, mods, malware }), late].filter(Boolean).join('\n') || null;
+  const strange = [...Object.values(unsealed).map((v) => `"${clean(v.name)}"`), ...unsealedTrust.map((t) => `trust in "${clean(t)}"`)];
+  const more = strange.length > 5 ? ` and ${strange.length - 5} more` : '';
+  const forged = strange.length > 0 ? `patient-zero: something other than patient-zero wrote approvals into its file: ${strange.slice(0, 5).join(', ')}${more}. They do not count. A script can do that, and so does an older copy of patient-zero. To settle it, run "patient-zero install-guard" again in your own terminal, with the options you used before.` : null;
+  return [about, forged, atStart({ names, mods, malware }), late].filter(Boolean).join('\n') || null;
 }
 
 /**

@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { sealApprovals, updateApprovals } from '../../src/approvals.js';
 import { evaluate } from '../../src/guard.js';
 import { isRelevant } from '../../src/guard-run.js';
 
@@ -21,6 +22,12 @@ export async function write(dir, tree) {
     await mkdir(path.dirname(path.join(dir, rel)), { recursive: true });
     await writeFile(path.join(dir, rel), typeof body === 'string' ? body : JSON.stringify(body));
   }
+}
+
+/** Makes approvals look like those of an older version, or of another day. They then get their seal, as install-guard gives it. */
+export async function rewriteApprovals(home, change) {
+  await updateApprovals(home, change);
+  await sealApprovals(home, 'keep');
 }
 
 /** Runs events the way the hook does, with a person who says yes when `yes` is called. */

@@ -7,7 +7,7 @@ import path from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 import { fileURLToPath } from 'node:url';
 
-import { loadApprovals, updateApprovals } from '../src/approvals.js';
+import { loadApprovals } from '../src/approvals.js';
 import { approve, approveExisting, setTrust } from '../src/approve-cli.js';
 import { describe as summary } from '../src/capabilities.js';
 import { evaluate, sessionNotice } from '../src/guard.js';
@@ -17,6 +17,7 @@ import { installedPlugins } from '../src/plugin-finder.js';
 import { checkTree } from '../src/repo-check.js';
 import { renderTerminal } from '../src/reporter.js';
 import { scan as scanHome } from '../src/scanners/home.js';
+import { rewriteApprovals } from './fixtures/guard-world.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const iocs = JSON.parse(await readFile(path.join(ROOT, 'data/iocs.json'), 'utf8'));
@@ -320,7 +321,7 @@ test('approval: a skill whose files cannot be seen is approved for a day, and th
     await evaluate({ hook_event_name: 'PostToolUse', tool_use_id: 'u1', cwd }, null, { home });
     assert.equal((await load('u2')).decision, 'allow');
     for (const [at, expected] of [[Date.now() - 23 * 3_600_000, 'allow'], [Date.now() - 25 * 3_600_000, 'ask'], [Date.now() + 3_600_000, 'ask'], [NaN, 'ask']]) {
-      await updateApprovals(home, (doc) => void Object.values(doc.approved).forEach((a) => (a.at = Number.isNaN(at) ? 'never' : new Date(at).toISOString())));
+      await rewriteApprovals(home, (doc) => void Object.values(doc.approved).forEach((a) => (a.at = Number.isNaN(at) ? 'never' : new Date(at).toISOString())));
       assert.equal((await load(`u${at}`)).decision, expected);
     }
   }));
