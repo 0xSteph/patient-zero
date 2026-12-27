@@ -173,8 +173,8 @@ test('trust: the name of something that only Codex has is not taken for a GitHub
 
 test('trust: a ~ that the shell left alone is the home folder', () =>
   world({ 'home/mine/x': '', 'proj/~x/y': '' }, async (w) => {
-    for (const what of ['~/mine', '~\\mine']) if (what.includes('/') || process.platform === 'win32') assert.equal((await setTrust(what, true, w)).value, path.join(w.home, 'mine'), what);
-    assert.equal((await setTrust('./~x', true, w)).value, path.join(w.cwd, '~x'));
+    for (const what of ['~/mine', '~\\mine']) if (what.includes('/') || process.platform === 'win32') assert.equal((await setTrust(what, true, w)).value, path.join(await realpath(w.home), 'mine'), what);
+    assert.equal((await setTrust('./~x', true, w)).value, path.join(await realpath(w.cwd), '~x'));
   }));
 
 test('revoke: takes back what approve finds under the same name, and nothing else', () =>

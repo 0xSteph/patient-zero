@@ -18,7 +18,8 @@ export function hiddenIn(command) {
   if (/^[\w-]{3,}$/.test(program)) out.push(`A=${program.slice(0, 2)}; B=${program.slice(2)}; ${['$A$B', ...rest].join(' ')}`);
   // Words with quotes, brackets and the like would end up in another place.
   const plain = (word) => /^[\w@$~.:=*/-]+$/.test(word);
-  for (const [i, word] of words.entries()) if (plain(word)) out.push(words.with(i, `{${word},}`).join(' '), words.with(i, `{,${word}}`).join(' '));
+  const swapped = (at, other) => words.map((word, i) => (i === at ? other : word)).join(' ');
+  for (const [i, word] of words.entries()) if (plain(word)) out.push(swapped(i, `{${word},}`), swapped(i, `{,${word}}`));
   if (words.length > 1 && words.every(plain)) out.push(`{${words.join(',')}}`, `{${words.join(',')},}`, `${program} {${rest.join(',')}}`);
   return out;
 }
