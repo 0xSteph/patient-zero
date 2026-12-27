@@ -106,7 +106,7 @@ A script of your own that opens a login and uses the internet is often honest, s
 
 ## How well the rules do
 
-Measured for 0.5.0. The first three rows were measured again for 0.6.0, with the same result:
+Measured for 0.5.0. The first three rows were measured again for 0.6.0 and 0.7.0, with the same result:
 
 | Set | Result |
 |---|---|
@@ -297,7 +297,7 @@ What this does not cover:
 - **A hook that answers permission prompts for you** (`PermissionRequest`). It may answer those of the guard as well.
 - **Codex.** Approvals without a seal don't count there either, but nothing watches its settings.
 
-The seals start with the first `install-guard` of a version that has them. It keeps everything you approved before, when a guard was there. Otherwise it lists the approvals and asks whether to keep them. In an account that only has the machine-wide guard of an administrator, run `install-guard` once as well to get them. An older copy of patient-zero on the same machine, for example with another version of Node, writes approvals without a seal, and those are asked about once more.
+The seals start with the first `install-guard` of 0.7.0 or later. It keeps everything you approved before, when a guard was there. Otherwise it lists the approvals and asks whether to keep them. In an account that only has the machine-wide guard of an administrator, run `install-guard` once as well to get them. An older copy of patient-zero on the same machine, for example with another version of Node, writes approvals without a seal, and those are asked about once more.
 
 ### The second opinion in the guard
 
