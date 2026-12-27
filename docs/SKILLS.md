@@ -295,13 +295,13 @@ In `claude -p` scripts nobody sees the question, but the model is still asked.
 
 This was written from the [Codex docs](https://learn.chatgpt.com/docs/hooks) and the [source of version 0.180.0](https://github.com/openai/codex/tree/rust-v0.180.0/codex-rs/hooks). It has not been tested with the real program. If something does not work, please open an issue.
 
-**You have to trust the hooks once.** Type `/hooks` in Codex. Until then Codex skips them. It asks again when the hook itself changes, for example after Node moves to another folder and you run `install-guard` again.
+**You have to trust the hooks once.** Codex asks for it when it starts, and `/hooks` shows them at any time. Until then Codex skips them, and `codex exec` does so without a word. It asks again when the hook itself changes, for example after Node moves to another folder and you run `install-guard` again.
 
 | Hook | What it covers |
 |---|---|
 | `UserPromptSubmit` | Skills you name in a message, as `$name` or as a link to a `SKILL.md` |
 | `PreToolUse` | Reading or running an installed skill, commands that install skills, plugins and MCP servers, MCP tool calls, and changes to the guard's own files |
-| `PostToolUse` | After a call to an MCP server, its package is looked up again, at most once a day. Codex does not wait for it |
+| `PostToolUse` | After a call to an MCP server, its package is looked up again, at most once a day. Codex does not wait for it. A lookup that is still running when the session ends is dropped, and the next call starts a new one |
 | `SessionStart` | Lists plugins and MCP servers you have not approved, and known malware, also when you approved it before it was found out. Says so when a `config.toml` or a plugin's file with MCP servers cannot be read, and when 20 seconds were not enough to look at everything |
 
 If you use `CLAUDE_CONFIG_DIR`, run this in a terminal where it is set. The guard then protects the Claude Code settings in that folder.
@@ -315,6 +315,8 @@ The rules, the way commands are read, what an approval covers and the [second op
 **What is different from Claude Code:**
 
 - **It cannot ask.** A question becomes a block that names the command to run: `patient-zero approve <name>`. The name is a path, such as `./skills/draft`, for a skill in a folder that Codex does not load skills from. On Windows, a name that cmd, PowerShell and Git Bash do not all read the same way, such as `R&D`, is shown without a command to copy. Type it in the way your terminal needs it. Run it in the folder that the message names. For an install, the name is the plugin or the source, with the branch or commit after a `#`. A repository on another git server has `git+` in front of its address, as in `git+https://git.example.org/me/skills`. A yes covers exactly those files, with the same hooks and MCP servers, for a day. An install that cannot be checked first, such as `codex mcp add`, is one you have to run yourself, and the message says so.
+- **`codex exec` says less than the screen.** A message that was stopped only shows `UserPromptSubmit Blocked`, without the reason, and nothing at all with `--json`. The exit code is 0. What the guard says at the start of a session is not shown either. The reason for a stopped command or tool goes to the model as usual.
+- **On Windows every check takes longer.** Codex starts each hook through PowerShell. On the computer where this was measured, that took about a second and the guard half a second more, for each message, command, patch and MCP call.
 - **Reading counts as loading.** Codex loads a skill by reading its `SKILL.md`, so the usual commands that show what is in a skill are stopped until you approve it: `cat`, `sed -n`, `$(<file)`, `find ... -exec cat`, a loop, or a script given with `python -c`. This cannot cover every way to read a file, as the list below says. Listing names, counting lines with `wc` and `git add` are fine, and so is reading a skill in a folder that Codex does not load skills from. In PowerShell, `Get-Content` counts as reading, also when only the lines are counted. If you write skills with Codex, run `patient-zero trust <folder>` on the folder you keep them in. The message about a new skill says so too, unless the skill is in `~/.codex` or `~/.claude`.
 - **It looks where Codex looks:** `~/.codex/skills`, `~/.agents/skills`, `.agents/skills` and `.codex/skills` in the project and the folders above it, `/etc/codex/skills` (`%ProgramData%\OpenAI\Codex\skills` on Windows) and installed plugins. Plugins to install are looked up in the marketplaces in `config.toml`, and in one that the project or your home folder has.
 - **The skills that come with Codex are trusted from the start,** and still checked for threats. They are recognised by their name in `~/.codex/skills/.system`. You are asked about any other skill in there, and commands and patches that write to that folder are stopped.

@@ -119,7 +119,7 @@ How detection works, and what it can miss: [docs/SKILLS.md](docs/SKILLS.md).
 patient-zero install-guard --agent codex
 ```
 
-Then open Codex, type `/hooks`, and trust the patient-zero hooks. **Codex skips them until you do.**
+Then open Codex. It says that hooks need review: look at them and trust the four from patient-zero. You can also type `/hooks`. **Codex skips them until you do,** and `codex exec` does not mention that.
 
 The checks and the approvals are the same as for Claude Code. One thing is different: a Codex hook can stop something but cannot ask you about it. So anything new or changed is stopped, with the summary and the command that allows it:
 
