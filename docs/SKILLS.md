@@ -4,7 +4,7 @@ A skill is a folder with a `SKILL.md` that an AI agent reads and follows. That m
 
 ## Known campaign: LeaderboardCoup
 
-Published 21 December 2026 by [JFrog and others](https://thenextweb.com/news/fake-ai-agent-skills-skills-sh-jfrog-windows-infostealer), with a detailed teardown by [SafeDep](https://safedep.io/blog/malicious-agent-skills-skills-sh-infostealer).
+Published 21 December 2026 by [JFrog and others](https://thenextweb.com/news/fake-ai-agent-skills-skills-sh-jfrog-windows-infostealer), with a detailed teardown by [SafeDep](https://safedep.io/blog/malicious-agent-skills-skills-sh-infostealer). JFrog [counted about 10,000 of these skills](https://research.jfrog.com/post/leaderboardcoup-skills-sh-campaign-windows-infostealer/) by 24 December 2026.
 
 | Stage | What happens | What patient-zero looks for |
 |---|---|---|

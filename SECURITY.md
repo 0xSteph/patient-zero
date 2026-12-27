@@ -32,7 +32,7 @@ If the attack is unpublished and disclosure needs to be coordinated, email the m
 patient-zero blocks installs made through `patient-zero install` and, with the guard, skills, plugins and MCP servers used by Claude Code. It does not:
 
 - Block packages you install with npm or pnpm directly
-- Stop a plugin or MCP server you install yourself from starting before it is checked ([limits](README.md#a-gatekeeper-for-claude-code))
+- Stop a plugin or MCP server you install yourself from starting before it is checked ([limits](docs/GUARD.md#limits))
 - Stop malware it has never seen, or skills written to evade its rules ([what it can miss](docs/SKILLS.md#what-it-can-miss))
 - Provide continuous monitoring (use Snyk, Socket, or osv-scanner in CI)
 - Remediate compromised systems

@@ -1,0 +1,4 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="715" height="184" viewBox="0 0 715 184" role="img" aria-label="patient-zero">
+<title>patient-zero</title>
+<rect x=".5" y=".5" width="714" height="183" rx="24" fill="#0d1117" stroke="#3d444d"/><g transform="translate(56 15)"><path d="M8 56V126M8 78a22 22 0 1 1 44 0a22 22 0 1 1 -44 0M72 78a22 22 0 1 1 44 0a22 22 0 1 1 -44 0M116 56V100M148 38V100M136 56H160M175 56V100M175 37.5v.01M195 78H239A22 22 0 1 0 232.5 93.5M259 56V100M259 76a20 20 0 0 1 40 0V100M331 38V100M319 56H343M358 78h18M396 56h36L396 100h36M452 78H496A22 22 0 1 0 489.5 93.5M516 56V100M516 78A22 22 0 0 1 536 56M551 78a22 22 0 1 1 44 0a22 22 0 1 1 -44 0" fill="none" stroke="#f0f6fc" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/><circle cx="573" cy="78" r="8" fill="#ff6369"/></g>
+</svg>

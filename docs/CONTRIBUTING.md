@@ -96,7 +96,7 @@ Code contributions are welcome but lower priority than IoC contributions. If you
 - Discuss the change in an issue first if it's larger than a one-file fix
 - Match the existing style (modern ES modules, no build step, minimal deps)
 - Add a test in `test/` for any new scanner logic
-- All scanners must respect the [exit-code contract](../README.md#exit-codes)
+- All scanners must respect the [exit-code contract](SCANNING.md#exit-codes)
 
 ## Code of conduct
 
