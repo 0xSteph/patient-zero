@@ -1,7 +1,7 @@
 import { homedir, userInfo } from 'node:os';
 import path from 'node:path';
 import { mentionOf, useClaudeDir } from './claude-dir.js';
-import { forgetWarning, readWarning, settingsChanged, startWatching, warningFile } from './guard-watch.js';
+import { forgetWarning, readWarning, settingsChanged, startWatching, warningFile, warningNow } from './guard-watch.js';
 
 /**
  * Entry point for the hooks of Claude Code, and of Codex with `--agent codex`. Everything heavy is
@@ -216,7 +216,7 @@ export async function runGuard(args = []) {
   const where = { home, moved, project: process.env.CLAUDE_PROJECT_DIR || event.cwd, managedDir: option(args, '--managed-dir') };
   if (['ConfigChange', 'FileChanged'].includes(name)) return aboutSettings(name, event, where, finish);
   // What a subagent's command says does not reach the person.
-  const warning = name === 'PreToolUse' && !event.agent_id ? readWarning(home, event.session_id) : null;
+  const warning = name === 'PreToolUse' && !event.agent_id ? await warningNow(event, where) : null;
   /** Let it go on, or ask, and say what is waiting to be said. */
   const answer = (doc) => {
     if (!warning) return finish(0, process.stdout, doc && JSON.stringify(doc));

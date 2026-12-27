@@ -140,32 +140,43 @@ function sweep(home) {
   }
 }
 
+/** What is wrong with the settings as they are now, for the person. */
+async function whatIsWrong(event, where) {
+  const { shown } = await import('./text.js');
+  const { missing, off, broken } = await lookForGuard(where);
+  // Without this list the start of the session was not noticed, or the hook for it was not there.
+  const had = quietly(() => readFileSync(fileOf(where.home, event.session_id, 'hooks'), 'utf8'))?.split('\n');
+  const lost = removedByPerson(where.home) ? [] : missing.filter((e) => (had ? had.includes(e) : e !== 'SessionStart'));
+  if (off) return `patient-zero: ${shown(off)} now has "disableAllHooks", which switches this guard off. ${RESTART} If you did not do this, take that line out before you start another session. If you did, restart Claude Code.`;
+  if (lost.length > 0 && broken) return `patient-zero: ${shown(broken)} ${MISTAKE} ${RESTART} Repair the file before you start another session.`;
+  return lost.length > 0 ? `patient-zero: the guard was taken out of your settings, or changed so that it no longer works${event.file_path ? ` (${shown(event.file_path)})` : ''}. ${RESTART} If you did not do this, ${AGAIN}. Do that before you start another session. If you did, restart Claude Code.` : null;
+}
+
 /**
  * The settings changed. @returns {Promise<string|null>} what is wrong with them, for the person, or null when they can be used
  */
 export async function settingsChanged(event, where) {
-  const { shown } = await import('./text.js');
   const { home } = where;
   const id = event.session_id;
-  // Without this list the start of the session was not noticed, or the hook for it was not there.
-  const had = quietly(() => readFileSync(fileOf(home, id, 'hooks'), 'utf8'))?.split('\n');
-  const look = async () => {
-    const { missing, off, broken } = await lookForGuard(where);
-    const lost = removedByPerson(home) ? [] : missing.filter((e) => (had ? had.includes(e) : e !== 'SessionStart'));
-    if (off) return `patient-zero: ${shown(off)} now has "disableAllHooks", which switches this guard off. ${RESTART} If you did not do this, take that line out before you start another session. If you did, restart Claude Code.`;
-    if (lost.length > 0 && broken) return `patient-zero: ${shown(broken)} ${MISTAKE} ${RESTART} Repair the file before you start another session.`;
-    return lost.length > 0 ? `patient-zero: the guard was taken out of your settings, or changed so that it no longer works${event.file_path ? ` (${shown(event.file_path)})` : ''}. ${RESTART} If you did not do this, ${AGAIN}. Do that before you start another session. If you did, restart Claude Code.` : null;
-  };
-  let wrong = await look();
+  let wrong = await whatIsWrong(event, where);
   // Somebody can be in the middle of writing the file.
   if (wrong) {
     await sleep(250);
-    wrong = await look();
+    wrong = await whatIsWrong(event, where);
   }
-  const waiting = readWarning(home, id);
-  if (wrong) write(home, warningFile(home, id), wrong);
-  // Nobody has heard of it yet. A mistake is what someone makes who edits the file by hand, and that is over.
-  else if (waiting && !waiting.includes(MISTAKE)) write(home, warningFile(home, id), BACK);
+  const waiting = wrong ?? whenOver(readWarning(home, id));
+  if (waiting) write(home, warningFile(home, id), waiting);
   else forgetWarning(home, id);
   return wrong;
+}
+
+/** Nobody has heard of it yet, and it is over. A mistake is what someone makes who edits the file by hand, so that needs no word. */
+const whenOver = (waiting) => (waiting && !waiting.includes(MISTAKE) ? BACK : null);
+
+/** What is waiting to be said. Claude Code reports a change a second late, so it is looked at again. */
+export async function warningNow(event, where) {
+  const waiting = readWarning(where.home, event.session_id);
+  if (!waiting) return null;
+  const isWrong = await whatIsWrong(event, where).catch(() => true);
+  return isWrong ? waiting : whenOver(waiting);
 }

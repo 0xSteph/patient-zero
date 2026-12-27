@@ -391,7 +391,7 @@ test('watch: a session that goes on later starts clean, and leaves the warnings 
     assert.equal((await now()).code, 2);
     await writeFile(file, good);
     await begin('s-2');
-    assert.match((await start(home, ls)).said.systemMessage, /taken out/);
+    assert.match((await start(home, ls)).said.systemMessage, /is back now/, 'the other session did not clear it');
     await change((doc) => delete doc.hooks);
     await now();
     await writeFile(file, good);
@@ -413,6 +413,22 @@ test('watch: when the person takes the guard out, open sessions let go of it', (
     rememberRemoval(home);
     forgetRemoval(home);
     assert.equal((await now()).code, 2);
+  }));
+
+test('watch: when it is over before the next command, the warning says so', () =>
+  guarded(async ({ home, file, change, now }) => {
+    const good = await readFile(file, 'utf8');
+    await change((doc) => delete doc.hooks);
+    await now();
+    // Claude Code has not reported this one yet.
+    await writeFile(file, good);
+    assert.match((await start(home, ls)).said.systemMessage, /is back now/);
+    assert.equal((await now()).code, 0);
+    assert.equal((await start(home, ls)).said, null, 'and it is said once');
+    await writeFile(file, `${good},`);
+    await now();
+    await writeFile(file, good);
+    assert.equal((await start(home, ls)).said, null);
   }));
 
 test('watch: the warning is shown when its file appears, and not for the files of others', () =>
