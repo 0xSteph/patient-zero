@@ -49,16 +49,20 @@ function hooksFor(program) {
 }
 
 /**
+ * npx runs from a cache that is cleaned up later. A hook pointing there would stop working without
+ * telling anyone, which is worse than having no guard.
+ */
+export function assertPermanent(guardPath, command) {
+  if (/[\\/]_npx[\\/]|[\\/]dlx-/.test(guardPath)) throw new Error(`the guard needs a permanent install. Run \`npm install -g patient-zero\`, then \`${command}\`.`);
+}
+
+/**
  * Add the patient-zero hooks to Claude Code settings. Other settings and hooks are left untouched.
  * `managed` writes the machine-wide settings, which a project cannot switch off. Having any also
  * makes Claude Code load its own guard, which keeps mods from overruling the hooks.
  */
 export async function installGuard({ guardPath, project = false, managed = false, cwd = process.cwd(), home = homedir(), nodePath = process.execPath, managedDir = MANAGED[process.platform] }) {
-  // npx runs from a cache that is cleaned up later. A hook pointing there would stop
-  // working without telling anyone, which is worse than having no guard.
-  if (/[\\/]_npx[\\/]|[\\/]dlx-/.test(guardPath)) {
-    throw new Error('the guard needs a permanent install. Run `npm install -g patient-zero`, then `patient-zero install-guard`.');
-  }
+  assertPermanent(guardPath, 'patient-zero install-guard');
   if (project) await removeGuard({ cwd, home: cwd });
   const { file, settings } = await load({ project, managed, cwd, home, managedDir });
   const existed = strip(settings);
@@ -109,10 +113,10 @@ async function save(file, settings) {
 
 /**
  * Package managers keep Node in a folder named after its version and delete that on an upgrade. The
- * guard would then be missing, and Claude Code would block everything it covers. Use the lasting name
+ * guard would then be missing, and the agent would block everything it covers. Use the lasting name
  * when there is one that leads to the same program.
  */
-async function lastingNode(nodePath) {
+export async function lastingNode(nodePath) {
   for (const link of ['/opt/homebrew/bin/node', '/usr/local/bin/node', '/usr/bin/node', '/home/linuxbrew/.linuxbrew/bin/node']) {
     if ((await realpath(link).catch(() => null)) === (await realpath(nodePath).catch(() => nodePath))) return link;
   }

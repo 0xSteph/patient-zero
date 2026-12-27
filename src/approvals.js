@@ -140,6 +140,9 @@ export async function recordAnswer(home, id) {
   return true;
 }
 
+/** What was stopped under this name in the last day, for things that have no files to look up. */
+export const stoppedEarlier = (home, name) => readPending(pendingFile(home, 'asked', `name:${name}`), 'asked');
+
 /** Were exactly these files approved when they were installed, moments ago? */
 export async function approvedAtInstall(home, print) {
   const all = await Promise.all((await pendingFiles(home, 'installed')).map((file) => readPending(file, 'installed')));

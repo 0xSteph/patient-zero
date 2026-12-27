@@ -362,8 +362,8 @@ test('check: what a manifest names but does not have is listed, and never an err
   }));
 
 test('check: a header made to keep the reader busy is not read, and the report says so', () =>
-  check(inProject({ 'skills/x/SKILL.md': `---\nname: x\ndescription: Demo\nallowed-tools: Read\ny: &a {b: 1}\n<<: [${'*a, '.repeat(8000)}]\n---\n\nTidy.\n` }), (r) => {
-    assert.deepEqual(r.errors, ['could not read the header of skills/x/SKILL.md']);
+  check(inProject(Object.fromEntries(Object.entries({ x: `y: &a {b: 1}\n<<: [${'*a, '.repeat(8000)}]`, deep: 'y:\n  ? - ? - ? - z', fine: 'y:\n  - - - z' }).map(([name, header]) => [`skills/${name}/SKILL.md`, `---\nname: ${name}\ndescription: Demo\nallowed-tools: Read\n${header}\n---\n\nTidy.\n`]))), (r) => {
+    assert.deepEqual(r.errors.sort(), ['could not read the header of skills/deep/SKILL.md', 'could not read the header of skills/x/SKILL.md']);
   }));
 
 // All of these set `hooks`. The first header is too long for the reader, and the second has a key twice, which it refuses.

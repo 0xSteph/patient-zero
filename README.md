@@ -113,6 +113,26 @@ Needs Claude Code 2.1.332 or later. If you move its settings with `CLAUDE_CONFIG
 
 How detection works, and what it can miss: [docs/SKILLS.md](docs/SKILLS.md).
 
+### For Codex (experimental)
+
+```sh
+patient-zero install-guard --agent codex
+```
+
+Then open Codex. It says that hooks need review: look at them and trust the four from patient-zero. You can also type `/hooks`. **Codex skips them until you do,** and `codex exec` does not mention that.
+
+The checks and the approvals are the same as for Claude Code. One thing is different: a Codex hook can stop something but cannot ask you about it. So anything new or changed is stopped, with the summary and the command that allows it:
+
+```text
+patient-zero: the skill "tidy" is new and you have not approved it yet.
+No known threats were found.
+  Runs         1 script (Node)
+It was stopped, because only the user can allow it. Tell them to run this in a terminal, in /home/me/project, and wait for them:
+  patient-zero approve tidy
+```
+
+It is experimental because it has only been tested with Codex 0.180.0 on Windows, with a stand-in for the model. It needs Codex 0.173.0 or later. Older versions carry on when a check fails. To take it out, run `patient-zero install-guard --agent codex --remove`, with `--managed` too if you added it with that. [What it covers and what it does not](docs/SKILLS.md#the-codex-guard-experimental).
+
 ## Install packages safely
 
 ```sh
@@ -134,7 +154,7 @@ For packages you ask for from a GitHub repository (`github:owner/repo`), the ins
 ## In CI
 
 ```yaml
-- uses: 0xSteph/patient-zero@v0.5.0
+- uses: 0xSteph/patient-zero@v0.6.0
   with:
     fail-on: medium   # critical | high | medium | low | info
 

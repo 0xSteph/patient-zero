@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { access, cp, readFile, realpath, rm } from 'node:fs/promises';
+import { access, cp, readFile, realpath, rm, symlink } from 'node:fs/promises';
 import path from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 
@@ -164,6 +164,72 @@ test('trust: the name of something installed here is not taken for a GitHub acco
     assert.equal((await setTrust('someone', true, w)).kind, 'GitHub account');
   }));
 
+test('trust: the name of something that only Codex has is not taken for a GitHub account either', () =>
+  world({ 'home/.codex/skills/tidy/SKILL.md': SKILL('tidy'), 'home/.agents/skills/shared/SKILL.md': SKILL('shared'), 'proj/.agents/skills/local/SKILL.md': SKILL('local'), 'home/.codex/plugins/cache/mkt/tools/1.0.0/.codex-plugin/plugin.json': { name: 'tools' }, 'home/.codex/config.toml': '[plugins."tools@mkt"]\nenabled = true\n[mcp_servers.docs-api]\ncommand = "docs-mcp"\n', 'moved/skills/far/SKILL.md': SKILL('far') }, async (w) => {
+    for (const [name, kind] of [['tidy', 'skill'], ['shared', 'skill'], ['local', 'skill'], ['tools', 'plugin'], ['docs-api', 'MCP server']]) await assert.rejects(setTrust(name, true, w), new RegExp(`"${name}" is also a ${kind} on this machine`), name);
+    await assert.rejects(setTrust('far', true, { ...w, codexHome: path.join(w.home, '../moved') }), /is also a skill/);
+    assert.equal((await setTrust('far', true, w)).kind, 'GitHub account');
+  }));
+
+test('trust: a ~ that the shell left alone is the home folder', () =>
+  world({ 'home/mine/x': '', 'proj/~x/y': '' }, async (w) => {
+    for (const what of ['~/mine', '~\\mine']) if (what.includes('/') || process.platform === 'win32') assert.equal((await setTrust(what, true, w)).value, path.join(await realpath(w.home), 'mine'), what);
+    assert.equal((await setTrust('./~x', true, w)).value, path.join(await realpath(w.cwd), '~x'));
+  }));
+
+test('revoke: takes back what approve finds under the same name, and nothing else', () =>
+  world(
+    {
+      'home/.codex/skills/long-folder/SKILL.md': SKILL('short'),
+      'proj/skills/draft/SKILL.md': SKILL('draft'),
+      'code/repo-x/SKILL.md': SKILL('own'),
+      'home/.claude/skills/other/SKILL.md': SKILL('other'),
+      'home/.claude/plugins/cache/shop/tools/1.0.0/.claude-plugin/plugin.json': { name: 'tools' },
+      'home/.claude/plugins/cache/shop/tools/1.0.0/skills/ps/SKILL.md': SKILL('ps'),
+      'home/.codex/config.toml': '[mcp_servers.docs-api]\ncommand = "docs-mcp"\n',
+    },
+    async (w) => {
+      await symlink(path.join(w.home, '../code/repo-x'), path.join(w.home, '.codex/skills/linkname'), 'junction');
+      await again('other', w);
+      const approved = async () => Object.keys((await loadApprovals(w.home)).approved).length;
+      for (const name of ['short', 'long-folder', './skills/draft', 'linkname', 'own', 'tools:ps', 'docs-api']) {
+        assert.equal(await again(name, w), 1, name);
+        assert.equal(await approved(), 2, name);
+        assert.equal(await revoke(name, w), 1, name);
+        assert.equal(await approved(), 1, name);
+      }
+      assert.equal(await again('tools', w), 1);
+      assert.equal(await revoke('tools', w), 2, 'the plugin and its skill');
+      assert.equal(await revoke('ghost', w), 0);
+      assert.equal(await decision(w, 'other'), 'allow');
+    },
+  ));
+
+test('approve: what the guard goes on blocking is not up for approval', () =>
+  world({}, async (w) => {
+    const OFF = { claude: ['.claude/settings.json', '{"disableAllHooks":true}'], codex: ['.codex/config.toml', '[features]\nhooks = false\n'] };
+    const at = (folder, of) => ({ [`${folder}/SKILL.md`]: SKILL('x'), [`${folder}/${OFF[of][0]}`]: OFF[of][1] });
+    const said = async (name) => {
+      let shown = '';
+      const count = await approve(name, iocs, { home: w.home, cwd: w.cwd, print: (t) => (shown += t), confirm: async () => true });
+      return [count, shown];
+    };
+    await write(w.home, { ...at('.claude/skills/own', 'claude'), ...at('.agents/skills/both', 'claude'), ...at('.claude/skills/for-the-other', 'codex') });
+    for (const name of ['own', 'both']) {
+      const [count, shown] = await said(name);
+      assert.deepEqual([count, /Turns off every hook[\s\S]*This cannot be approved/.test(shown)], [0, true], shown);
+    }
+    // Claude Code does not read what is for Codex, so there it can be approved.
+    assert.equal((await said('for-the-other'))[0], 1);
+    assert.equal(await decision(w, 'for-the-other'), 'allow');
+    // Codex reads ~/.agents/skills as well, and this does not stop it there.
+    await write(w.home, at('.codex/skills/own-codex', 'codex'));
+    const [count, shown] = await said('both');
+    assert.deepEqual([count, /Stays blocked in Claude Code, whatever you answer/.test(shown)], [1, true], shown);
+    assert.equal(await decision(w, 'both'), 'block');
+    assert.equal((await said('own-codex'))[0], 0);
+  }));
+
 test('untrust: says so when nothing was trusted, and does not mind capital letters', () =>
   world({ 'proj/mine/x': '' }, async (w) => {
     assert.equal((await setTrust('nobody', false, w)).changed, false);
@@ -211,6 +277,14 @@ test('help: install-guard names the file that --project writes', () =>
     assert.match(help, /\.claude\/settings\.local\.json/);
     await installGuard({ project: true, cwd: w.cwd, home: w.home, guardPath: path.join(ROOT, 'bin/guard.js') });
     await access(path.join(w.cwd, '.claude/settings.local.json'));
+  }));
+
+test('install-guard: says how to take out the guard that it just added', () =>
+  world({}, async (w) => {
+    const said = async (...args) => /Before you uninstall patient-zero, (.*)/.exec((await run(w, 'install-guard', '--home', w.home, ...args)).out)?.[1];
+    assert.equal(await said(), 'run: patient-zero install-guard --remove');
+    assert.equal(await said('--project'), 'run in this folder: patient-zero install-guard --project --remove');
+    assert.equal(await said('--agent', 'codex'), 'run: patient-zero install-guard --agent codex --remove');
   }));
 
 // ---------- what README and --help say ----------

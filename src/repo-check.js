@@ -1,12 +1,14 @@
 import { createHash } from 'node:crypto';
+import { createReadStream } from 'node:fs';
 import { realpath } from 'node:fs/promises';
 import path from 'node:path';
+import { pipeline } from 'node:stream/promises';
 import { addCommand, addFile, DOWNLOAD_AND_RUN, emptyCapabilities } from './capabilities.js';
 import { collect, holdsKeys } from './components.js';
 import { followImports, IN_PACKAGES, placesOf, pluginOf, startedFiles } from './follow.js';
 import { writtenByClaude } from './mods.js';
 import { copiesIn, fromHome, ownerOf, pluginAround } from './owner.js';
-import { CODE_NAME, describeAll, relativeTo, submodulesOf, within } from './paths.js';
+import { CODE_NAME, describeAll, follow, markLink, relativeTo, submodulesOf, within } from './paths.js';
 import { checkContents, compile, scan, scanFiles } from './scanners/skills.js';
 import { clean, frontmatter, maskKeys } from './text.js';
 
@@ -16,7 +18,7 @@ const TASKS = /(?:^|\/)SKILL\.md$|(?:^|\/)(?:commands|agents)\/.+\.md$/i;
 /** Files an agent reads as instructions, which can tell it to run something. */
 const PROSE = /\.(?:mdx?|mdc|txt)$|(?:^|\/)\.(?:cursor|windsurf|cline)rules$/i;
 /** How a start command says that a file is its own. In a skill, whatever else it names is in the project. */
-const OWN_PLUGIN = /["']?\$\{?CLAUDE_PLUGIN_ROOT\}?["']?[\\/][^\s"'`;|&<>()]*/g;
+const OWN_PLUGIN = /["']?\$\{?(?:CLAUDE_)?PLUGIN_ROOT\}?["']?[\\/][^\s"'`;|&<>()]*/g;
 const OWN_SKILL = /(["']?)\$\{?CLAUDE_SKILL_DIR\}?(["']?)[\\/]([^\s"'`;|&<>()]*)/g;
 
 /**
@@ -37,6 +39,7 @@ const OWN_SKILL = /(["']?)\$\{?CLAUDE_SKILL_DIR\}?(["']?)[\\/]([^\s"'`;|&<>()]*)
  *   that it starts are in `files` as well, below a folder "(project)" that does not exist. `mods` lists the modules that would run inside Claude Code, relative to `root`.
  *   `unread` has links that were not followed and files that are named but could not be opened. `derived` has the commands
  *   behind `npm run` and the like, and `launches` lines of shell scripts. The packages that all these commands download are not looked up here, see judge.js.
+ *   A finding with an `agent` means nothing to other agents, and `codexErrors` are those of the `errors` that only matter to Codex.
  */
 export async function checkTree(iocs, folder, { depth = 12, strict = false, shipped = strict, installScripts = false, own } = {}) {
   // The scanner reports real paths. Compare against anything else and every file seems to be outside.
@@ -84,6 +87,13 @@ export async function checkTree(iocs, folder, { depth = 12, strict = false, ship
   if (outside) others.push(outside);
   const lost = started.lost.filter((name) => !outside?.met.has(name)).map((rel) => ({ rel, why: lostWhy(outside?.personal) }));
 
+  // Nobody could look at these, so an approval has to notice any change of them.
+  for (const rel of new Set(parts.unreadServers.map((u) => u.rel).filter((rel) => !files.has(at(rel))))) {
+    const found = await follow(root, rel);
+    const marks = found.why ? (await markLink(root, rel, found)).marks : [[rel, await hashOf(found.target)]];
+    for (const [mark, sha256] of marks) files.set(at(mark), sha256), (linked += 1);
+  }
+
   // Something here sends Claude or a program to those files, so what is in them matters after all.
   if ([...texts].some(([rel, text]) => !rel.endsWith('tsconfig.json') && /claude-plugin[\\/]+types/.test(text))) for (const [full, sha256] of generated) files.set(full, sha256);
 
@@ -95,7 +105,7 @@ export async function checkTree(iocs, folder, { depth = 12, strict = false, ship
     findings.push(...scanText(iocs, { root, rel, text, strict }).filter((f) => !known.has(`${f.indicator.id} ${f.artifact.path}`)));
     addFile(capabilities, { rel, text, code: false });
   }
-  for (const { rel, rule, evidence, severity } of parts.settings) flag(rule, rel, evidence, severity);
+  for (const { rel, rule, evidence, severity, agent } of parts.settings) flag(rule, rel, evidence, severity, agent);
   const mods = [...new Set(parts.mods.map((m) => m.module))];
   capabilities.mods.push(...mods);
   judgeCommands({ ...parts, autoruns: [...parts.autoruns, ...started.derived, ...(outside?.derived ?? [])] }, capabilities, flag);
@@ -119,6 +129,7 @@ export async function checkTree(iocs, folder, { depth = 12, strict = false, ship
   return {
     findings,
     errors: [...skills.errors, ...parts.errors, ...others.flatMap((o) => o.errors)],
+    codexErrors: parts.codexErrors,
     scanned: {
       ...skills.scanned,
       skill_files_checked: files.size - linked,
@@ -138,6 +149,12 @@ export async function checkTree(iocs, folder, { depth = 12, strict = false, ship
     submodules: submodules.map(({ rel }) => rel),
     unread: unread.map((u) => ({ ...u, path: at(u.rel) })),
   };
+}
+
+/** For a file of any size. One that cannot be opened has none. */
+async function hashOf(file) {
+  const hash = createHash('sha256');
+  return pipeline(createReadStream(file), hash).then(() => hash.digest('hex'), () => '');
 }
 
 /** An agent file without the servers in its header, whose settings can hold the user's keys. Its description stays, as Claude always reads that. */
@@ -180,7 +197,7 @@ async function readOutside(iocs, root, { parts, texts, ...given }) {
   const plugin = await pluginAround(root);
   if (!plugin || plugin.root === owner.root) return found;
   // A plugin in a folder that CLAUDE_CONFIG_DIR names is not below the home folder.
-  const names = within(owner.root, plugin.root) ? /CLAUDE_PLUGIN_ROOT/ : /CLAUDE_PLUGIN_ROOT|CLAUDE_SKILL_DIR\}?["']?[\\/]\.\./;
+  const names = within(owner.root, plugin.root) ? /PLUGIN_ROOT/ : /PLUGIN_ROOT|CLAUDE_SKILL_DIR\}?["']?[\\/]\.\./;
   const [autoruns, mcp] = [parts.autoruns, parts.mcp].map((list) => list.filter(({ command }) => names.test(command ?? '')));
   if (autoruns.length + mcp.length === 0) return found;
   const more = await readFrom(plugin, iocs, root, { ...given, parts: { autoruns, mcp }, texts, main: [] });
@@ -246,9 +263,9 @@ export const lostWhy = (personal) => (personal ? 'started from the project you a
 /** Adds findings for rules about settings and commands, which look at more than the text of one file. */
 export function flagInto(findings, iocs, root) {
   const rules = new Map((iocs?.indicators?.skill ?? []).filter((i) => i.rule).map((i) => [i.rule, i]));
-  return (rule, rel, evidence, severity) => {
+  return (rule, rel, evidence, severity, agent) => {
     const indicator = rules.get(rule) && { ...rules.get(rule), ...(severity ? { severity } : {}) };
-    if (indicator) findings.push({ indicator, artifact: { part: rel, path: path.join(root, rel), file: rel, line: null, evidence: clean(evidence, 120) } });
+    if (indicator) findings.push({ indicator, artifact: { part: rel, path: path.join(root, rel), file: rel, line: null, evidence: clean(evidence, 120) }, ...(agent ? { agent } : {}) });
   };
 }
 

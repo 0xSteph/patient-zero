@@ -7,7 +7,7 @@ import { locate, relativeTo, within } from './paths.js';
 import { realPath } from './skill-finder.js';
 
 /** Where a project or home folder keeps them. The disk decides whether another letter case is the same place. */
-const PLACES = { command: ['.claude/commands'], skill: ['.claude/skills', '.agents/skills'] };
+const PLACES = { command: ['.claude/commands'], skill: ['.claude/skills', '.agents/skills', '.codex/skills'] };
 const MAX_LINKS = 500;
 const SETTINGS_FOLDER = new RegExp(`(["']?)${BY_VARIABLE}\\1(?=[\\\\/\\s;&|)]|$)`, 'gi');
 

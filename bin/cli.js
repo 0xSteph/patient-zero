@@ -21,10 +21,12 @@ import { scan as scanGithub } from '../src/scanners/github.js';
 import { ownFiles, scan as scanHome } from '../src/scanners/home.js';
 import { scan as scanSkills } from '../src/scanners/skills.js';
 import { aiReview, isModelName } from '../src/ai-review.js';
-import { loadApprovals, setAi, stillCounts } from '../src/approvals.js';
+import { MIN_CODEX } from '../src/agents/codex.js';
+import { installCodexGuard, removeCodexGuard } from '../src/agents/codex-installer.js';
+import { loadApprovals, loadConfig, setAi, stillCounts } from '../src/approvals.js';
 import { approve, approveExisting, askInTerminal, needPerson, revoke, setTrust } from '../src/approve-cli.js';
 import { describe } from '../src/capabilities.js';
-import { claudeDirFrom, useClaudeDir } from '../src/claude-dir.js';
+import { claudeDirFrom, otherClaudeDir, useClaudeDir } from '../src/claude-dir.js';
 import { installGuard, MIN_CLAUDE_CODE, removeGuard } from '../src/guard-installer.js';
 import { realHome, runGuard } from '../src/guard-run.js';
 import { checkStarted, judgeFolder } from '../src/judge.js';
@@ -34,7 +36,7 @@ import { checkTree } from '../src/repo-check.js';
 import { fetchSource, shownAddress, typedSource } from '../src/skill-source.js';
 import { realPath } from '../src/skill-finder.js';
 import { sourceAge } from '../src/source-age.js';
-import { clean } from '../src/text.js';
+import { clean, shown } from '../src/text.js';
 import { runInterceptor } from '../src/install-interceptor.js';
 import { installHook, removeHook } from '../src/hook-installer.js';
 
@@ -99,12 +101,14 @@ program
 
 program
   .command('install-guard')
-  .description('Make Claude Code check skills, plugins and MCP servers before using them')
-  .option('--project', 'add to this project\'s .claude/settings.local.json, which is for you alone, instead of your user settings')
+  .description('Make Claude Code, or Codex (experimental), check skills, plugins and MCP servers before using them')
+  .option('--agent <name>', 'claude, or codex (experimental)', 'claude')
+  .option('--project', 'add to this project\'s .claude/settings.local.json, which is for you alone, instead of your user settings (not for codex)')
   .option('--managed', 'add to the machine-wide settings, which a project cannot switch off (needs administrator rights)')
   .option('--ai', 'also ask Claude Code for a second opinion on anything new or changed (sends the files to Anthropic and uses your plan)')
   .option('--ai-model <name>', 'which Claude model to ask (default: opus)')
   .option('--ai-command <command>', 'ask your own program instead, such as "ollama run qwen3"')
+  .option('--no-ai', 'switch the second opinion off again')
   .option('--remove', 'remove the guard')
   .addOption(new Option('--home <dir>', 'use another home folder, for tests').hideHelp())
   .action(runInstallGuard);
@@ -455,36 +459,49 @@ function approvalCommand(fn) {
 
 async function runApprove(name, opts) {
   const { iocs } = await loadIocs({ offline: Boolean(opts.offline) });
-  const count = await approve(name, iocs, { home: realHome(), cwd: process.cwd(), print, review: (texts) => secondOpinion(texts, opts), online: !opts.offline });
+  const count = await approve(name, iocs, { home: realHome(), cwd: process.cwd(), codexHome: codexHome(), print, review: (texts) => secondOpinion(texts, opts), online: !opts.offline });
   print(count > 0 ? pc.green('✅  Approved. You will be asked again if it changes.\n') : 'Nothing was approved.\n');
 }
 
 async function runRevoke(name) {
-  const count = await revoke(name, { home: realHome() });
-  print(count > 0 ? pc.green(`✅  Approval removed for ${clean(name)}. You will be asked the next time it is used.\n`) : `There was no saved approval for ${clean(name)}. Anything you allowed in the last day has been forgotten too, so you will be asked again.\n`);
+  const count = await revoke(name, { home: realHome(), cwd: process.cwd(), codexHome: codexHome() });
+  print(count > 0 ? pc.green(`✅  Approval removed for ${shown(name)}. You will be asked the next time it is used.\n`) : `There was no saved approval for ${shown(name)}, so none was taken back. What you allowed to be installed in the last day has been forgotten. To see what is approved: patient-zero approvals\n`);
 }
 
 async function runApprovals() {
   const { approved, trusted } = await loadApprovals(realHome());
   const rows = Object.entries(approved).map(([key, v]) => `  ${key.split(':')[0].padEnd(8)}${clean(v.name).padEnd(32)}${String(v.at).slice(0, 10)}${stillCounts(v) ? '' : '  expired'}`);
-  print(`${rows.length > 0 ? `Approved\n${rows.sort().join('\n')}` : 'Nothing approved yet.'}\n\nTrusted: ${trusted.map((t) => clean(t)).join(', ') || 'nobody'}\n`);
+  print(`${rows.length > 0 ? `Approved\n${rows.sort().join('\n')}` : 'Nothing approved yet.'}\n\nTrusted: ${trusted.map(shown).join(', ') || 'nobody'}\n`);
 }
 
 function runTrust(on) {
   return async (what) => {
     if (on) needPerson('trusting someone');
-    const { value, kind, changed } = await setTrust(what, on, { home: realHome(), cwd: process.cwd() });
-    if (!on && !changed) return print(`The ${kind} ${clean(value)} was not trusted, so nothing changed. To see who is: patient-zero approvals\n`);
+    const { value, kind, changed } = await setTrust(what, on, { home: realHome(), cwd: process.cwd(), codexHome: codexHome() });
+    if (!on && !changed) return print(`The ${kind} ${shown(value)} was not trusted, so nothing changed. To see who is: patient-zero approvals\n`);
     print(pc.green(`✅  The ${kind} ${value} is ${on ? 'trusted: still checked for threats, but you will not be asked about it' : 'no longer trusted'}\n`));
   };
 }
 
 // ---------- guard ----------
 
+/** Where Codex keeps its settings, when that is not ~/.codex. It belongs to this account, not to another `home` that it is not in. */
+function codexHome(home) {
+  const dir = process.env.CODEX_HOME && path.resolve(process.env.CODEX_HOME);
+  return dir && (!home || within(path.resolve(home), dir)) ? dir : undefined;
+}
+
+/** What to run before patient-zero is gone. The options and the variable say which file the guard is in. */
+function howToRemove({ agent, managed, project }, variable) {
+  const place = project ? ' in this folder' : variable && !managed ? ` in a terminal where ${variable} is set` : '';
+  return pc.dim(`Before you uninstall patient-zero, run${place}: patient-zero install-guard${agent === 'codex' ? ' --agent codex' : ''}${managed ? ' --managed' : ''}${project ? ' --project' : ''} --remove\n`);
+}
+
 async function runInstallGuard(opts) {
   const where = { project: opts.project, managed: opts.managed, ...(opts.home ? { home: opts.home } : {}) };
   const home = opts.home ?? realHome();
   try {
+    if (!['claude', 'codex'].includes(opts.agent)) throw new Error(`unknown agent "${opts.agent}". Use claude or codex.`);
     let own = claudeDirFrom();
     // A home folder made up for a test must not lead to somebody's real settings.
     if (opts.home && own && !within(path.resolve(opts.home), own)) own = null;
@@ -492,6 +509,7 @@ async function runInstallGuard(opts) {
     for (const h of [home, opts.home ?? homedir()]) useClaudeDir(h, own);
     if (opts.remove) {
       needPerson('removing the guard');
+      if (opts.agent === 'codex') return await runRemoveCodexGuard({ ...where, codexHome: codexHome(opts.home) });
       const { removed, path: file } = await removeGuard(where);
       print(removed ? pc.green(`✅  Guard removed from ${file}\n`) : pc.dim(`No guard found in ${file}\n`));
       return;
@@ -499,7 +517,8 @@ async function runInstallGuard(opts) {
     // Found out now, not by every question saying there is no opinion.
     if (opts.aiModel !== undefined && !isModelName(opts.aiModel)) throw new Error(`"${opts.aiModel}" is not a model name`);
     if (opts.aiCommand !== undefined && !opts.aiCommand.trim()) throw new Error('--ai-command needs a command');
-    const version = await claudeVersion();
+    if (opts.agent === 'codex') return await runInstallCodexGuard({ ...where, codexHome: codexHome(opts.home) }, home, opts);
+    const version = await installedVersion('claude');
     if (version && semver.lt(version, MIN_CLAUDE_CODE)) {
       print(pc.yellow(`⚠️  You have Claude Code ${version}. Some checks need ${MIN_CLAUDE_CODE} or later. Run "claude update".\n`));
     }
@@ -510,26 +529,78 @@ async function runInstallGuard(opts) {
     if (own) print(`CLAUDE_CONFIG_DIR is set, so this guard looks for your skills, plugins and MCP servers in ${own}. If you also use Claude Code with another folder, run this again in a terminal where that one is set.\n`);
     const config = await setAi(home, wantsAi(opts) ? { command: opts.aiCommand, model: opts.aiCommand ? undefined : opts.aiModel } : null);
 
-    const listed = (names) => `  ${names.map((n) => clean(n)).join(', ')}\n`;
-    const inTerminal = process.stdin.isTTY && process.stdout.isTTY;
-    let asked = false;
-    const confirm = inTerminal ? (names) => (asked = true) && askInTerminal(`\nThis arrived since you added the guard, and passes the check:\n${listed(names)}Approve all of it? [y/N] `) : undefined;
-    const { passed, waiting, revoked, review, failed } = await approveExisting(iocs, { home, cwd: process.cwd(), online: true, again: action === 'updated', confirm });
-    if (passed.length > 0) print(`\nChecked and approved ${asked ? 'what arrived since' : 'what you already have'}:\n${listed(passed)}`);
-    if (waiting.length > 0) print(`\nNot approved yet, although it passes the check:\n${listed(waiting)}You will be asked when it is used. To review one now, run "patient-zero approve <name>".\n`);
-    if (revoked.length > 0) print(`\nNot approved, because you took this back:\n${listed(revoked)}To approve one again, run "patient-zero approve <name>".\n`);
-    for (const r of review) print(pc.yellow(`\nLeft for you to decide: ${clean(r.name)}\n  ${r.reason}\n`));
-    for (const f of failed) print(pc.red(`\nNot approved: ${clean(f.name)}\n${f.reason}\n`));
+    await approveWhatIsThere(iocs, { home, cwd: process.cwd(), again: action === 'updated' });
 
     print(pc.dim('\nClaude Code now checks skills, plugins and MCP servers before it uses them. Restart open sessions.\n'));
     print(aboutAi(opts, config));
     if (!opts.managed) print(pc.dim('A project can switch off all hooks in its own settings, and a mod can overrule this guard. To prevent both, run "patient-zero install-guard --managed" as administrator.\n'));
-    print(pc.dim('Before you uninstall patient-zero, run: patient-zero install-guard --remove\n'));
+    print(howToRemove(opts, own && 'CLAUDE_CONFIG_DIR'));
   } catch (err) {
     const hint = opts.managed && ['EACCES', 'EPERM'].includes(err.code) ? ' Run this from an administrator terminal.' : '';
     process.stderr.write(pc.red(`patient-zero install-guard: ${printable(err.message)}${hint}\n`));
     process.exitCode = EXIT_ERROR;
   }
+}
+
+async function runInstallCodexGuard(where, home, opts) {
+  const version = await installedVersion('codex');
+  if (version && semver.lt(version, MIN_CODEX)) print(pc.yellow(`⚠️  You have Codex ${version}. Before ${MIN_CODEX}, Codex carries on when a check fails. Update it.\n`));
+  // Put where the guard looks, so that its first check does not have to wait for it.
+  const { iocs } = await loadIocs({ cacheDir: path.join(home, '.patient-zero/cache') });
+  const { action, path: file, notes } = await installCodexGuard({ ...where, guardPath: path.join(HERE, 'guard.js') });
+  print(pc.green(`✅  Guard ${action} in ${file}\n`));
+  for (const note of notes) print(pc.yellow(`\n${note}\n`));
+  const missed = where.managed ? notCovered(home, where.codexHome) : null;
+  if (missed) print(pc.yellow(missed));
+
+  // What a machine-wide guard does not look at must not be listed as covered.
+  await approveWhatIsThere(iocs, { home, cwd: process.cwd(), codexHome: where.managed ? undefined : where.codexHome, agent: 'codex', again: action === 'updated' });
+
+  // One setting for both agents. Leaving out --ai here says nothing about what was chosen for Claude Code.
+  if (wantsAi(opts)) print(aboutAi(opts, await setAi(home, { command: opts.aiCommand, model: opts.aiCommand ? undefined : opts.aiModel })));
+  else if (opts.ai !== false && (await loadConfig(home)).ai) print('\nAI second opinion: on, as you chose earlier. It is one setting for Claude Code and Codex. Add --no-ai to switch it off.\n');
+  else {
+    if (opts.ai === false) await setAi(home, null);
+    print(aboutAi(opts));
+  }
+  if (!where.managed) print(pc.bold('\nOne more step: open Codex, type /hooks, and trust the patient-zero hooks. Codex skips them until you do.\n'));
+  else print(`\nCodex trusts this file without a review. To stop projects from switching hooks off, also put this in ${path.join(path.dirname(file), 'requirements.toml')}:\n  [features]\n  hooks = true\n`);
+  print(pc.dim('\nCodex support is experimental. It has only been tested with Codex 0.180.0 on Windows.\n'));
+  if (!where.managed) print(pc.dim('A project you trust in Codex can switch hooks off in its own settings.\n'));
+  print(howToRemove(opts, where.codexHome && 'CODEX_HOME'));
+}
+
+/** A machine-wide guard is for every account, so it is not told about the folders that this one has moved. */
+function notCovered(home, codexHome) {
+  const moved = [['CODEX_HOME', '.codex', codexHome], ['CLAUDE_CONFIG_DIR', '.claude', otherClaudeDir(home)]].filter(([, usual, dir]) => dir && path.relative(path.join(home, usual), dir) !== '');
+  if (moved.length === 0) return null;
+  const areSet = `${moved.map(([name]) => name).join(' and ')} ${moved.length > 1 ? 'are' : 'is'} set`;
+  return [
+    `\n${areSet}, but a machine-wide guard is for every account. It looks in .codex and .claude in each home folder, and not in ${moved.map(([, , dir]) => dir).join(' or ')}.`,
+    `To cover that as well, also run this in your own terminal, where ${areSet}: patient-zero install-guard --agent codex`,
+    ...(moved[0][0] === 'CODEX_HOME' ? ['The machine-wide guard still stops the MCP servers that are set up there, because it cannot find them. Approving one by its name counts for one session.'] : []),
+    '',
+  ].join('\n');
+}
+
+async function runRemoveCodexGuard(where) {
+  const { removed, moved, path: file } = await removeCodexGuard(where);
+  print(removed ? pc.green(`✅  Guard removed from ${file}\n`) : pc.dim(`No guard found in ${file}\n`));
+  if (moved) print(pc.yellow('Your other hooks changed position, so Codex will skip them until you trust them again. Type /hooks in Codex.\n'));
+}
+
+/** Approve what is installed already, and say what came of it. `agent` is `codex` for that one. */
+async function approveWhatIsThere(iocs, options) {
+  const listed = (names) => `  ${names.map(shown).join(', ')}\n`;
+  const inTerminal = process.stdin.isTTY && process.stdout.isTTY;
+  let asked = false;
+  const confirm = inTerminal ? (names) => (asked = true) && askInTerminal(`\nThis arrived since you added the guard, and passes the check:\n${listed(names)}Approve all of it? [y/N] `) : undefined;
+  const { passed, waiting, revoked, review, failed } = await approveExisting(iocs, { ...options, online: true, confirm });
+  if (passed.length > 0) print(`\nChecked and approved ${asked ? 'what arrived since' : 'what you already have'}:\n${listed(passed)}`);
+  if (waiting.length > 0) print(`\nNot approved yet, although it passes the check:\n${listed(waiting)}${options.agent === 'codex' ? 'Using it is stopped until you approve it. To review one, run' : 'You will be asked when it is used. To review one now, run'} "patient-zero approve <name>".\n`);
+  if (revoked.length > 0) print(`\nNot approved, because you took this back:\n${listed(revoked)}To approve one again, run "patient-zero approve <name>".\n`);
+  for (const r of review) print(pc.yellow(`\nLeft for you to decide: ${shown(r.name)}\n  ${r.reason}\n`));
+  for (const f of failed) print(pc.red(`\nNot approved: ${shown(f.name)}\n${f.reason}\n`));
 }
 
 /** Says where file contents go, since that is what the person agrees to. */
@@ -542,14 +613,14 @@ function aboutAi(opts, config) {
     ...(opts.aiCommand ? ['  It is started in an empty folder, so name any files in the command by their full path.'] : []),
     '  A question can take up to a minute longer. The opinion never decides anything.',
     `  This is saved for your account only, in ${config}`,
-    '  To turn it off, run "patient-zero install-guard" again without --ai.\n\n',
+    opts.agent === 'codex' ? '  To turn it off, run "patient-zero install-guard --agent codex --no-ai". It is one setting for Claude Code and Codex.\n\n' : '  To turn it off, run "patient-zero install-guard" again without --ai.\n\n',
   ].join('\n');
 }
 
-/** The installed Claude Code version, or null when it cannot be found. */
-async function claudeVersion() {
+/** The version of an agent on this machine, or null when it cannot be found. */
+async function installedVersion(program) {
   try {
-    const { stdout } = await execProgram('claude', ['--version'], { timeout: 10_000 });
+    const { stdout } = await execProgram(program, ['--version'], { timeout: 10_000 });
     return semver.coerce(stdout)?.version ?? null;
   } catch {
     return null;

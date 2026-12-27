@@ -10,19 +10,21 @@ const POWERSHELL = /(?:pwsh|powershell)(?:\.exe)?$/i;
 const SHELL_FLAG = /^(?:-\w*c|-comm?a?n?d?|\/{1,2}[ck])$/i;
 const RUNS_A_STRING = /^(?:eval|iex|Invoke-Expression)$/i;
 /** Programs that are given a command as one quoted word. */
-const TAKES_COMMANDS = /^(?:npx|npm|pnpm|yarn|bunx|su|script|watch|tmux|screen|ssh|wsl|parallel|concurrently|nodemon|entr|env|flock|hyperfine|expect|unbuffer|winpty|start|start-process)$/i;
+const TAKES_COMMANDS = /^(?:npx|npm|pnpm|yarn|bunx|su|script|watch|tmux|screen|ssh|wsl|parallel|concurrently|nodemon|entr|env|flock|hyperfine|expect|unbuffer|winpty|start|start-process|saps)$/i;
 /** What follows these is the name of a test or a message, also when `npx` starts the program. */
-const TEXT_FOLLOWS = /^(?:-[tmg]|--(?:testNamePattern|grep|message|title|body))$/;
+export const TEXT_FOLLOWS = /^(?:-[tmg]|--(?:testNamePattern|grep|message|title|body))$/;
 /** Print what they are given, which a pipe can hand to a shell. */
 const PRINTS = /^(?:echo|printf|print|cat|tee|yes|write-output|write-host)$/i;
 const MAX_NESTING = 3;
 /** Options between the name of a shell and its command. */
 const MAX_SHELL_OPTIONS = 30;
-/** How many values of one variable are tried: in text that is run, and in a path. */
-const MAX_VALUES = 4;
+/** How many values of one variable are tried in a path as they are. The others only count by their shape. */
 const MAX_PATHS = 32;
-/** Folders kept for one command. */
-const MAX_FOLDERS = 32;
+/** Commands that write to one through pipes. */
+const MAX_BEFORE = 32;
+/** What is counted for the folders of one command. Only one written to be slow needs more. */
+const MAX_WORK = 100_000;
+const TOO_MANY = 'it names too many places';
 /** Characters and words read for one command, everything nested included. */
 const MAX_READ = 5_000_000;
 const TOO_LONG = 'this command is too long to check';
@@ -39,7 +41,7 @@ const PLAIN = new Set('basename cat cmp cut diff dirname du echo file grep head 
 const STARTS_ANOTHER = /^(?:-(?:exec|execdir|ok|okdir|delete)$|--(?:pre|hostname-bin)(?:=|$)|--co(?:m|mp)?(?:=|$)|--compr)/;
 
 /** Git's own commands, so no alias. Left out: those made to run a command, and `config`, which can prepare one. */
-const GIT = new Set('add am apply archive blame branch cat-file check-ignore checkout cherry cherry-pick clean commit count-objects describe diff fetch for-each-ref fsck grep log ls-files ls-remote ls-tree merge merge-base mv name-rev notes pull push range-diff rebase reflog remote reset restore rev-list rev-parse revert rm shortlog show show-ref stash status switch symbolic-ref tag version whatchanged worktree'.split(' '));
+const GIT = new Set('add am apply archive blame branch cat-file check-attr check-ignore checkout cherry cherry-pick clean commit count-objects describe diff fetch for-each-ref fsck grep hash-object log ls-files ls-remote ls-tree merge merge-base mv name-rev notes pull push range-diff rebase reflog remote reset restore rev-list rev-parse revert rm shortlog show show-ref stash status switch symbolic-ref tag update-index version whatchanged worktree'.split(' '));
 const GIT_STARTS_ANOTHER = /^-[a-zA-Z]*[xO]|^--(?:exe|ext$|ext-|upl|rece|op|temp)/;
 /** Talk to GitHub. `gh` does not let an alias take the place of these. */
 const GH = /^(?:pr|issue|run|label|search|status)$/;
@@ -50,7 +52,7 @@ const BEFORE = /^(?:if|then|else|elif|elseif|while|until|do|time|coproc|!|\{)$/i
 const ALONE = /^(?:done|fi|esac|\})$/;
 const ASSIGNS = /^([A-Za-z_]\w*)\+?=([\s\S]*)$/;
 /** Start other programs with the rest of their words. */
-const WRAPS = /^(?:sudo|doas|env|command|builtin|exec|nohup|nice|ionice|time|timeout|stdbuf|setsid|chronic|caffeinate|unbuffer|winpty|strace|busybox|start|start-process|xargs|cross-env)$/i;
+const WRAPS = /^(?:sudo|doas|env|command|builtin|exec|nohup|nice|ionice|time|timeout|stdbuf|setsid|chronic|caffeinate|unbuffer|winpty|strace|busybox|start|start-process|saps|xargs|cross-env)$/i;
 /** A variable may already be one that other programs obey, and then a new value reaches them. */
 const OBEYED = /^(?:PATH|HOME|SHELL|ENV|PS\d|VISUAL|TMPDIR|USERPROFILE)$|LESS|GIT|LD_|DYLD|XDG|BASH|GREP|AWK|PAGER|EDITOR|PROMPT|OPT|CONFIG|SSH|PYTHON|NODE/;
 /** A value with options in it, which can turn a harmless command into another one. */
@@ -58,7 +60,11 @@ const HOLDS_OPTIONS = /(?:^|\s)-/;
 /** Safe to set for one command. */
 const HARMLESS_SETTING = /^(?:LC_\w+|LANG|LANGUAGE|TZ|IFS|COLUMNS|LINES|TERM|NO_COLOR|FORCE_COLOR|CI)$/;
 /** Options of those with a value in the next word. */
-const WRAPPER_VALUES = { sudo: /^(?:-[ugUCDhpRrtT]|--(?:user|group|other-user|close-from|chdir|host|prompt|chroot|role|type|command-timeout))$/, doas: /^-[uC]$/, env: /^(?:-[uC]|--(?:unset|chdir))$/, timeout: /^(?:-[ks]|--(?:kill-after|signal))$/, xargs: /^(?:-[aEILnPsdJRS]|--(?:arg-file|delimiter|max-args|max-procs|max-lines|max-chars))$/, exec: /^-a$/, strace: /^-[oepaEus]$/, time: /^-[fo]$/, ionice: /^-[cnp]$/, stdbuf: /^-[ioe]$/ };
+const WRAPPER_VALUES = { sudo: /^(?:-[ABbEeHiKklNnPSsVv]*[ugUCDhpRrtT]|--(?:user|group|other-user|close-from|chdir|host|prompt|chroot|role|type|command-timeout))$/, doas: /^-[uC]$/, env: /^(?:-[i0v]*[uC]|--(?:unset|chdir))$/, timeout: /^(?:-[ks]|--(?:kill-after|signal))$/, xargs: /^(?:-[aEILnPsdJRS]|--(?:arg-file|delimiter|max-args|max-procs|max-lines|max-chars))$/, exec: /^-a$/, strace: /^-[oepaEus]$/, time: /^-[fo]$/, ionice: /^-[cnp]$/, stdbuf: /^-[ioe]$/ };
+/** Options of those that name the folder in which the command starts, with that folder in the same word or in the next one. */
+const WRAPPER_FOLDER = { sudo: /^(?:-[ABbEeHiKklNnPSsVv]*D|--chdi?r?(?:=|$))/, env: /^(?:-[i0v]*C|--ch?d?i?r?(?:=|$))/ };
+/** `env -S 'node x'`, also with the text in the same word. */
+const ENV_SPLITS = /^(?:-[i0v]*S|--s[a-z-]*(?:=|$))/;
 const VALUE_FLAGS = /^(?:-a|--agent|-s|--skill|--scope|--pin|--dir|-d|-t|--transport|-e|--env|-H|--header|--ref|-b|--branch|--depth|--marketplace)$/;
 
 /** @typedef {import('./shell-syntax.js').Script} Script */
@@ -88,6 +94,32 @@ export function withoutKeywords({ words }) {
     else if (set.length > 0 || !BEFORE.test(words[at].text)) break;
   }
   return { set, words: words.slice(at) };
+}
+
+/** Where `env` is given its words as one text, or -1. */
+function envSplitsAt(words) {
+  let options = false;
+  for (let i = 0; i < words.length; i += 1) {
+    const { text } = words[i];
+    if (fileName(text) === 'env') options = true;
+    else if (options && ENV_SPLITS.test(text)) return i;
+    else if (options && WRAPPER_VALUES.env.test(text)) i += 1;
+    else if (!text.startsWith('-')) options = false;
+  }
+  return -1;
+}
+
+/** `env -S '-C x node' y` as `env -C x node y`, which is how `env` reads it. */
+function withEnvSplit(c) {
+  let { words } = c;
+  for (let [at, left] = [envSplitsAt(words), MAX_WRAPPERS]; at !== -1; at = envSplitsAt(words), left -= 1) {
+    if (left === 0) throw new Error(TOO_LONG);
+    const here = words[at].text.replace(ENV_SPLITS, '');
+    const text = here || words[at + 1]?.text || '';
+    // There, `\_` is a space.
+    words = [...words.slice(0, at), ...parse(text.replaceAll('\\_', ' ')).commands.flatMap((x) => x.words), ...words.slice(at + (here ? 1 : 2))];
+  }
+  return words === c.words ? c : { ...c, words };
 }
 
 // ---------- commands inside commands ----------
@@ -125,9 +157,11 @@ export function nestedCommands(command) {
   };
   const runWindows = (text, shell, level) => run(CMD.test(shell) ? text.replace(/\^(?=.)/g, '').replace(/\\/g, '/').replace(/#/g, '_') : POWERSHELL.test(shell) ? fromPowerShell(text) : text, level);
 
-  function visit(script, level) {
-    out.push(script);
-    const { commands } = script;
+  function visit(asWritten, level) {
+    // Each with a command in it is looked at like one of its own, however short it is.
+    if (asWritten.commands.some((c) => c.words.length > 0)) use(2_000);
+    const commands = asWritten.commands.map(withEnvSplit);
+    out.push(commands.some((c, i) => c !== asWritten.commands[i]) ? { ...asWritten, commands } : asWritten);
     for (const c of commands) for (const w of c.words) remember(values, w.text);
     for (const c of commands) for (const w of loopValues(c)) remember(values, w);
     for (const c of commands) {
@@ -189,31 +223,63 @@ export function nestedCommands(command) {
   return out;
 }
 
-function remember(values, text, max = MAX_VALUES) {
+/**
+ * What the variables that a command sets can stand for, under their names in small letters, because PowerShell
+ * does not care about those.
+ * @param {Script[]} scripts
+ * @returns {Map<string, Set<string>>}
+ */
+export function valuesIn(scripts) {
+  const values = new Map();
+  for (const c of scripts.flatMap((s) => s.commands)) {
+    const [first, name, , ...list] = c.words.map((w) => w.path);
+    const set = c.words.map((w) => ASSIGNS.exec(w.path)).filter(Boolean).map((m) => [m[1], m[2]]);
+    for (const [key, value] of [...set, ...(first === 'for' && name ? list.map((v) => [name, v]) : [])]) {
+      const known = values.get(key.toLowerCase());
+      if (known) known.add(value);
+      else values.set(key.toLowerCase(), new Set([value]));
+    }
+  }
+  return values;
+}
+
+function remember(values, text, max = Infinity) {
   const m = ASSIGNS.exec(text);
-  if (!m) return;
-  if (!values.has(m[1])) values.set(m[1], new Set());
-  if (values.get(m[1]).size < max) values.get(m[1]).add(m[2]);
+  if (m) keepValue(values, m[1], m[2], max);
+}
+
+/** Files that the guard is about. There are never many of them in one command. */
+const MATTERS = /(?:settings(?:\.local)?|managed-\w+|approvals|hooks|\.claude)\.json|config\.toml|\.patient-zero/i;
+
+/** From `max` on, any other value is only kept by its shape: `.github/a.yml` as `.*` with a `/*` behind it. */
+function keepValue(values, name, value, max) {
+  if (!values.has(name)) values.set(name, new Set());
+  const known = values.get(name);
+  if (known.size >= max && !known.has(value) && !MATTERS.test(value)) value = value.replace(/[^\\/]+/g, (part) => (/[$`~]|^\.\.?$|^[a-z]:$/i.test(part) ? part : part.startsWith('.') ? '.*' : '*'));
+  known.add(value);
+  if (known.size > 2 * max) throw new Error(TOO_MANY);
 }
 
 /** `for c in "a b" "c d"` as `c=a b` and `c=c d`. */
-function loopValues(c, max = MAX_VALUES, as = 'text') {
+function loopValues(c, as = 'text') {
   const [first, name, , ...values] = c.words;
-  return first?.text === 'for' && name ? values.slice(0, max).map((v) => `${name.text}=${v[as]}`) : [];
+  return first?.text === 'for' && name ? values.map((v) => `${name.text}=${v[as]}`) : [];
 }
 
 /** The text once for every value its variables had. `use` is told how much was filled in. */
 export function fillIn(text, values, use = () => {}) {
   const known = [...new Set([...text.matchAll(/\$\{?(\w+|[@*])/g)].map((m) => m[1]))].filter((n) => values.has(n));
   if (known.length === 0) return [text];
-  return Array.from({ length: Math.max(...known.map((n) => values.get(n).size)) }, (_, i) =>
-    text.replace(/\$(?:\{(\w+|[@*])(?:\[[^\]{}]{0,20}\])?\}|(\w+|[@*]))/g, (all, a, b) => {
-      const options = [...(values.get(a ?? b) ?? [all])];
-      const value = options[Math.min(i, options.length - 1)];
+  const options = new Map(known.map((n) => [n, [...values.get(n)]]));
+  return Array.from({ length: Math.max(...known.map((n) => options.get(n).length)) }, (_, i) => {
+    use(text.length);
+    return text.replace(/\$(?:\{(\w+|[@*])(?:\[[^\]{}]{0,20}\])?\}|(\w+|[@*]))/g, (all, a, b) => {
+      const list = options.get(a ?? b) ?? [all];
+      const value = list[Math.min(i, list.length - 1)];
       use(value.length);
       return value;
-    }),
-  );
+    });
+  });
 }
 
 /**
@@ -228,24 +294,23 @@ export function variablesIn(command) {
   const given = (c) => c.input.filter((w) => w.given).map((w) => w.text.trim());
   for (const { commands } of nestedCommands(command)) {
     // `while read x; do ...; done <<< y`: what a loop is given stands at its end.
-    const toLoops = commands.filter((c) => c.words[0]?.text === 'done').flatMap(given).slice(0, MAX_PATHS);
+    const toLoops = commands.filter((c) => c.words[0]?.text === 'done').flatMap(given);
     for (const [i, c] of commands.entries()) {
       const words = c.words.map((w) => ({ ...w, path: asPath(w) }));
       // `x=(a b)`
       const list = c.op === '(' && /^\w+=$/.exec(words.at(-1)?.text ?? '')?.[0];
       if (list) for (const w of commands[i + 1]?.words ?? []) keep(list + asPath(w));
       for (const w of words) keep(w.path);
-      for (const v of loopValues({ words }, MAX_PATHS, 'path')) keep(v);
+      for (const v of loopValues({ words }, 'path')) keep(v);
       // `${x:=y}` keeps a value too.
       for (const w of words) keep(w.path.replace(/^\$\{(\w+):?=([^{}]*)\}$/, '$1=$2'));
       const [first, ...names] = withoutKeywords({ words }).words.map((w) => w.path);
       if (/^(?:read|mapfile|readarray)$/.test(first)) {
-        const parts = [...given(c), ...toLoops].flatMap((t) => [t, ...t.split(names.length > 1 ? /\s+/ : /\n/, MAX_PATHS)]);
-        for (const n of names) for (const text of ['{}', ...parts.slice(0, MAX_PATHS)]) keep(`${n}=${text}`);
+        const parts = [...given(c), ...toLoops].flatMap((t) => [t, ...t.split(names.length > 1 ? /\s+/ : /\n/)]);
+        for (const n of names) for (const text of ['{}', ...parts]) keep(`${n}=${text}`);
       }
       if (first === 'set' && names[0] === '--') {
-        const all = names.slice(1, MAX_PATHS);
-        for (const [n, v] of [...all.map((v, at) => [`${at + 1}`, v]), ...all.flatMap((v) => [['@', v], ['*', v]])]) values.set(n, new Set([...(values.get(n) ?? []), v]));
+        for (const [at, v] of names.slice(1).entries()) for (const n of [`${at + 1}`, '@', '*']) keepValue(values, n, v, MAX_PATHS);
       }
     }
   }
@@ -268,6 +333,19 @@ export const asPath = (w) => (w.inner?.length > 0 ? w.path.replace(/\$_/g, () =>
 export function walk(command, cwd, go) {
   const out = [];
   const seen = new Set([cwd]);
+  const enough = counter();
+  /** Where `cd to` leads from any of these, each once. */
+  const reached = (from, to) => {
+    const all = new Set();
+    for (const f of from) {
+      for (const t of go(f, to)) {
+        enough(1 + t.length / 100);
+        all.add(t);
+      }
+    }
+    for (const t of all) seen.add(t);
+    return [...all];
+  };
   nestedCommands(command).forEach(({ commands }, n) => {
     let folders = [...seen];
     let before = [];
@@ -275,16 +353,16 @@ export function walk(command, cwd, go) {
     commands.forEach((c, i) => {
       const last = commands[i - 1] ?? null;
       // After a loop or brackets, that is everything in there.
-      before = !last || !/^\|&?$/.test(last.op) ? [] : /^(?:done|fi|esac|\})?$/.test(last.words[0]?.text ?? '') ? commands.slice(Math.max(0, i - MAX_FOLDERS), i) : [...before, last].slice(-MAX_FOLDERS);
-      out.push({ command: c, before, last, inner: n > 0, folders });
+      before = !last || !/^\|&?$/.test(last.op) ? [] : /^(?:done|fi|esac|\})?$/.test(last.words[0]?.text ?? '') ? commands.slice(Math.max(0, i - MAX_BEFORE), i) : [...before, last].slice(-MAX_BEFORE);
+      const own = withoutWrapper(c).folders.reduce(reached, folders);
+      // Whoever asks looks at each command in each folder.
+      enough(own.length / 20);
+      out.push({ command: c, before, last, inner: n > 0, folders: own });
       const { words } = withoutKeywords(c);
       const name = words[0]?.text ?? '';
       const to = words.slice(1, 5).find((w) => !/^-./.test(w.text))?.path;
       if (/^popd$/i.test(name) || (CHANGES_FOLDER.test(name) && to === '-')) folders = [...seen];
-      else if (CHANGES_FOLDER.test(name)) {
-        folders = [...new Set(folders.flatMap((from) => go(from, to ?? '~')))].slice(0, MAX_FOLDERS);
-        for (const f of folders) if (seen.size < MAX_FOLDERS) seen.add(f);
-      }
+      else if (CHANGES_FOLDER.test(name)) folders = reached(folders, to ?? '~');
       if (c.op === '(') outside.push(folders);
       else if (c.op === ')') folders = outside.pop() ?? folders;
     });
@@ -292,22 +370,43 @@ export function walk(command, cwd, go) {
   return out;
 }
 
-/** A command after `timeout 5`, `sudo -u me` and the like. */
+/** Counts the paths that are made for one command: each word can be one in each folder. */
+function counter() {
+  let left = MAX_WORK;
+  return (n) => {
+    left -= n;
+    if (left < 0) throw new Error(TOO_MANY);
+  };
+}
+
+/** A command after `timeout 5`, `sudo -u me` and the like. `folders` are those that `env -C` and the like start it in, one inside the other. */
 export function withoutWrapper(command) {
   let { set, words } = withoutKeywords(command);
+  const folders = [];
   // The words after `Start-Process cp -ArgumentList` are those of `cp`.
-  if (/^(?:start|start-process)$/i.test(fileName(words[0]?.text ?? ''))) words = words.filter((w) => !/^-(?:arg\w*|filep\w*)$/i.test(w.text));
+  if (/^(?:start|start-process|saps)$/i.test(fileName(words[0]?.text ?? ''))) {
+    words = words.filter((w) => !/^-(?:arg\w*|filep\w*)$/i.test(w.text));
+    const at = words.findIndex((w) => /^-wo\w*(?::|$)/i.test(w.path));
+    const here = words[at]?.path.replace(/^[^:]*:?/, '');
+    if (at !== -1) folders.push(...[here, ...words.splice(at, here ? 1 : 2).slice(1).map((w) => w.path)].filter(Boolean));
+  }
   for (let left = MAX_WRAPPERS; words.length > 1 && WRAPS.test(fileName(words[0].text)); left -= 1) {
     if (left === 0) throw new Error(TOO_LONG);
-    const takes = WRAPPER_VALUES[fileName(words[0].text).toLowerCase()];
+    const wrapper = fileName(words[0].text).toLowerCase();
+    const takes = WRAPPER_VALUES[wrapper];
     let at = 1;
-    while (at < words.length - 1 && /^-|^\d+(?:\.\d+)?[smhd]?$/.test(words[at].text)) at += takes?.test(words[at].text) ? 2 : 1;
+    while (at < words.length - 1 && /^-|^\d+(?:\.\d+)?[smhd]?$/.test(words[at].text)) {
+      const option = WRAPPER_FOLDER[wrapper]?.exec(words[at].path)?.[0];
+      const here = option && words[at].path.slice(option.length);
+      if (option) folders.push(here || words[at + 1].path);
+      at += here === '' || takes?.test(words[at].text) ? 2 : 1;
+    }
     at = Math.min(at, words.length - 1);
     const next = withoutKeywords({ words: words.slice(at) });
     set = [...set, ...next.set];
     words = next.words;
   }
-  return { set, words };
+  return { set, words, folders };
 }
 
 /** The name of a program without its folder, version and ending, in small letters. */
@@ -354,7 +453,7 @@ function readsCommands(c) {
   const [first, ...rest] = withoutWrapper(c).words.map((w) => w.text);
   if (first === undefined) return false;
   if (/^(?:at|batch|crontab)$/.test(first)) return true;
-  return (SHELL.test(first) && rest.every((w) => /^-|^\/dev\/stdin$/.test(w) && !SHELL_FLAG.test(w))) || (/^(?:iex|Invoke-Expression)$/i.test(first) && rest.length === 0) || (/^(?:source|\.)$/.test(first) && rest[0] === '/dev/stdin') || (SHELL.test(first) && rest[0] === '-s');
+  return (SHELL.test(first) && rest.every((w) => /^-|^\/dev\/stdin$/.test(w) && !SHELL_FLAG.test(w))) || (/^(?:iex|Invoke-Expression)$/i.test(first) && rest.length === 0) || (/^(?:source|\.)$/.test(first) && rest[0] === '/dev/stdin') || (SHELL.test(first) && rest[0] === '-s') || (POWERSHELL.test(first) && rest.at(-1) === '-');
 }
 
 /** Text that these commands print. */
@@ -362,8 +461,8 @@ export function printed(commands) {
   const out = [];
   for (const c of commands) {
     const [first, ...rest] = wordsOf(c);
-    if (first !== undefined && PRINTS.test(first)) out.push(rest.join(' ').replace(/\\n/g, '\n'));
-    // In PowerShell a text by itself is printed.
+    // In PowerShell a text by itself is printed. The parser puts a `:` in front of it.
+    if (first !== undefined && (PRINTS.test(first) || first === ':')) out.push(rest.join(' ').replace(/\\n/g, '\n'));
     for (const w of c.words) if (/\s/.test(w.text)) out.push(w.text.replace(/\\n/g, '\n'));
     for (const w of c.input) if (w.given) out.push(w.text);
   }
@@ -395,13 +494,17 @@ function writtenAndRun(commands) {
 
 // ---------- looking or running ----------
 
-/** Does every command in here, also inside quotes, pass `allowed(name, arguments, command, words)`? */
-function everyCommand(script, allowed, level = 0) {
+/**
+ * Does every command in here, also inside quotes, pass `allowed(name, arguments, command, words)`? `unnamed` is
+ * asked about those that start no program: `x=1`, `done < file`, or what follows the bracket in `(cat) < file`.
+ */
+function everyCommand(script, allowed, unnamed = () => true, level = 0) {
   if (level > MAX_NESTING || script.odd) return false;
   return script.commands.every((c) => {
-    for (const w of [...c.words, ...c.input, ...c.output]) if (!w.inner.every((s) => everyCommand(s, allowed, level + 1))) return false;
+    for (const w of [...c.words, ...c.input, ...c.output]) if (!w.inner.every((s) => everyCommand(s, allowed, unnamed, level + 1))) return false;
     const { set, words } = withoutKeywords(c);
     const [name, ...args] = words.map((w) => w.text);
+    if ((name === undefined || ALONE.test(name)) && !unnamed(c)) return false;
     if (name === undefined) return set.every(([n, value]) => !OBEYED.test(n) && !HOLDS_OPTIONS.test(value));
     if (!set.every(([n]) => HARMLESS_SETTING.test(n) || (/^[a-z]/.test(n) && !OBEYED.test(n)))) return false;
     if (name === 'for') return !args.some((a) => OBEYED.test(a) || HOLDS_OPTIONS.test(a));
@@ -462,10 +565,19 @@ function runsNothing(name, args, command, words) {
 
 export const isGitCommand = (verb) => verb === undefined || GIT.has(verb);
 
+/** Settings for one git command that cannot start a program. */
+const GIT_SETTING = /^(?:(?:advice|color|column|i18n|status|user)\.[\w.-]+|core\.(?:abbrev|autocrlf|eol|filemode|ignorecase|longpaths|precomposeunicode|quotepath|safecrlf|whitespace)|diff\.(?:algorithm|colormoved|context|mnemonicprefix|noprefix|renamelimit|renames)|init\.defaultbranch|log\.(?:date|decorate)|pull\.(?:ff|rebase))(?:=|$)|^(?:core\.(?:pager|fsmonitor)|(?:commit|tag)\.gpgsign)=(?:cat|false)?$/i;
+
+/** Where git's own command is, after the options before it that are harmless. */
+export function gitCommandAt(args) {
+  let at = 0;
+  while (/^(?:-C|--no-pager|-P|--no-optional-locks|--(?:git-dir|work-tree)(?:=.*)?)$/s.test(args[at]) || (args[at] === '-c' && GIT_SETTING.test(args[at + 1] ?? ''))) at += /^(?:-[Cc]|--git-dir|--work-tree)$/.test(args[at]) ? 2 : 1;
+  return at;
+}
+
 /** @param {string[]} args what follows `git` */
 export function gitRunsNothing(args) {
-  let at = 0;
-  while (/^(?:-C|--no-pager|-P|--no-optional-locks)$/.test(args[at])) at += args[at] === '-C' ? 2 : 1;
+  const at = gitCommandAt(args);
   return (at >= args.length || GIT.has(args[at])) && !args.slice(at).some((a) => GIT_STARTS_ANOTHER.test(a));
 }
 
@@ -529,6 +641,47 @@ function xargsRunsNothing(args) {
   return PLAIN.has(args[at]);
 }
 
+/** The ones in READ_ONLY that show what is inside a file, or hand it on. */
+const SHOWS = new Set('cat type head tail grep rg diff jq get-content gc select-string sls less more comm column fold paste rev tac tee sort uniq cut tr nl shellcheck awk gawk mawk sed'.split(' '));
+/** Those of git, and the options that make others do so. */
+const GIT_SHOWS = /^(?:show|diff|cat-file|blame|grep|whatchanged|range-diff|archive|notes|apply|am)$/;
+const GIT_SHOWS_TOO = /^(?:-p$|-L|-U\d|-c$|--(?:patch|cc|unified|word-diff|textconv|contents))/;
+/** The same for `git log` only. In `git add -u` it means something else. */
+const GIT_LOG_SHOWS = /^(?:-u$|--(?:dd|remerge-diff|binary|color-words))/;
+/** Lines that came through a pipe, with no file named. The first word of grep and sed is a pattern. */
+const FILTERS = { head: 0, tail: 0, sort: 0, uniq: 0, nl: 0, tac: 0, column: 0, cut: 0, tr: 2, grep: 1 };
+
+/**
+ * Narrower than isReadOnly: names of files may be shown, but nothing puts what is inside one in front of
+ * the agent. For agents that load a skill by reading it. `piped` says that something writes to the first command.
+ */
+export function onlyLists(command, { piped = false } = {}) {
+  const script = asScript(command);
+  const hasInput = (c) => {
+    const at = script.commands.indexOf(c);
+    return at === 0 ? piped : /^\|&?$/.test(script.commands[at - 1]?.op ?? '');
+  };
+  // The shell itself can read a file too: `$(<file)`, or a loop that prints each line of it.
+  return everyCommand(script, (name, args, c, words) => runsNothing(name, args, c, words) && !showsContents(name, args, c, hasInput(c)), (c) => !readsFile(c));
+}
+
+/** What stands in `<(...)` is looked at by itself. */
+const readsFile = (command) => command.input.some((w) => !w.given && !w.text.startsWith('<('));
+
+function showsContents(name, args, command, piped) {
+  if (readsFile(command)) return true;
+  if (name === 'git') {
+    const what = args[gitCommandAt(args)];
+    return GIT_SHOWS.test(what) || args.some((a) => GIT_SHOWS_TOO.test(a) || (/^(?:log|reflog)$/.test(what) && GIT_LOG_SHOWS.test(a)));
+  }
+  if (name === 'xargs' || (name === 'find' && args.some((a) => /^-exec/.test(a)))) return args.some((a) => SHOWS.has(a));
+  if (!SHOWS.has(name)) return false;
+  // `ls | head -5` shows names.
+  if (FILTERS[name] === undefined || !piped) return true;
+  if (args.some((a) => (name === 'grep' ? /^-[a-zA-Z]*[rRdf]|^--(?:recursive|dereference-recursive|directories|file)/ : /^--files0-from/).test(a))) return true;
+  return args.filter((a) => !/^[-+]|^\d+$/.test(a)).length > FILTERS[name];
+}
+
 export const NOWHERE = /^(?:\/dev\/null|\$null|nul)$/i;
 
 /** Stricter than isReadOnly: nothing is written, copied or moved either. */
@@ -548,24 +701,91 @@ export function onlyReads(command) {
   return (LOOKS.has(name.toLowerCase()) && !args.some((a) => STARTS_ANOTHER.test(a))) || (name === 'git' && gitRunsNothing(args) && !args.includes('mv')) || (/^(?:sed|awk|gh)$/.test(name) && runsNothing(name, args, command, words));
 }
 
+/** Git's own commands that only show something, or only change what git itself keeps. */
+const GIT_LEAVES = /^(?:add|archive|blame|branch|cat-file|check-attr|check-ignore|commit|describe|diff|fetch|for-each-ref|grep|hash-object|log|ls-files|ls-remote|ls-tree|merge-base|push|rev-list|rev-parse|shortlog|show|show-ref|status|tag|update-index|whatchanged)$/;
+/** Can this command of git leave the files in the folder as they are? `git rm --cached x` only changes what git remembers. */
+export function gitLeavesFiles(verb = '', args = []) {
+  // In `restore -s --staged` that is the name of a commit.
+  const options = args.slice(0, args.includes('--') ? args.indexOf('--') : args.length).filter((_, i) => !/^(?:-[a-zA-Z]*s|--so[a-z]*)$/.test(args[i - 1]));
+  const has = (re) => options.some((a) => re.test(a));
+  if (GIT_LEAVES.test(verb)) return true;
+  if (verb === 'reset') return !has(/^--(?:h|me|k)/);
+  // In `-sS` the S is what comes behind `-s`.
+  if (verb === 'restore') return has(/^(?:--staged|-[a-rt-zA-Z]*S[a-zA-Z]*)$/) && !has(/^(?:--(?:w|no-)|-[a-zA-Z]*W)/);
+  return verb === 'rm' && has(/^--cached$/) && !has(/^--no-/);
+}
+
+/** Does this one command leave every file as it is? */
+export function changesNothing(command) {
+  const [name = '', ...args] = withoutKeywords(command).words.map((w) => w.text);
+  if (/^(?:find|xargs|test|\[\[?|echo|printf|true|false)$/.test(name)) return isHarmless(command) && command.output.every((w) => NOWHERE.test(w.text));
+  if (!onlyReads(command)) return false;
+  if (name === 'git') return gitLeavesFiles(args[gitCommandAt(args)], args.slice(gitCommandAt(args) + 1));
+  if (name === 'sed') return !args.some((a) => /^(?:-[a-zA-Z]*i|--in-place)/.test(a));
+  return name !== 'awk' || !args.some((a) => a.includes('>'));
+}
+
 // ---------- patient-zero itself ----------
 
 /** `patient-zero@latest`, `p0.cmd` or `.../patient-zero/bin/cli.js`. */
-const isOwnName = (word) => /^(?:patient-zero|p0)(?:\.(?:cmd|exe|ps1))?(?:@.*)?$/i.test(word.slice(Math.max(word.lastIndexOf('/'), word.lastIndexOf('\\')) + 1)) || (/bin[\\/]cli\.js$/i.test(word) && /(?:^|[\\/])patient-zero[\\/]/i.test(word));
+const isOwnName = (word) => /^(?:npm:)?(?:patient-zero|p0)(?:\.(?:cmd|exe|ps1))?(?:@.*)?$/i.test(word.slice(Math.max(word.lastIndexOf('/'), word.lastIndexOf('\\')) + 1)) || (/bin[\\/]cli(?:\.js)?$/i.test(word) && /(?:^|[\\/])patient-zero[\\/]/i.test(word));
+/** In a word that only the shell knows the text of. */
+const UNKNOWN_WORD = /[$`*?[{(%]|^@/;
+/** Options of `node`, `bun` and `deno` with nothing behind them that belongs to them. */
+const ALONE_OPTION = /=|^-A$|^--(?:watch|test|check|hot|smol|bun|quiet|inspect.*|no-.*|enable-.*|expose.*|allow-.*|trace-.*|unstable.*|experimental-(?!loader|config).*)$/;
+/** Their code comes from the next word, so no word after it is a script. */
+const HAS_CODE = /^(?:-[ep]+|--eval|--print)$/;
 
-/** The patient-zero commands this would run, such as `approve`, whatever starts patient-zero. */
-export function guardCommands(command) {
+/** What `node` and the like may start: the first word that is no option. If that can belong to the option before it, the next one as well. */
+function scriptsOf(words) {
   const out = [];
-  for (const words of asScript(command).commands.map(wordsOf)) {
-    if (LOOKS.has(words[0]?.toLowerCase())) continue;
+  for (let i = 1; i < words.length && !HAS_CODE.test(words[i].text); i += 1) {
+    const { text } = words[i];
+    if (text.startsWith('-') || text === 'run') continue;
+    out.push(i);
+    const before = words[i - 1].text;
+    if (!before.startsWith('-') || ALONE_OPTION.test(before)) break;
+  }
+  return out;
+}
+
+/**
+ * The patient-zero commands this would run, such as `approve`, whatever starts patient-zero. It is `?` when only the
+ * shell knows which one: `patient-zero $c`, `patient-zero $(...)` or `xargs patient-zero`.
+ */
+export function guardCommands(command, cwd = '') {
+  const out = [];
+  const values = variablesIn(command);
+  const go = leadsTo(values);
+  const all = walk(command, cwd.replace(/\\/g, '/'), go);
+  all.forEach(({ command: c, folders }, i) => {
+    const words = wordsOf(c);
+    if (LOOKS.has(words[0]?.toLowerCase())) return;
     let next;
     for (const text of words.reverse()) {
       if (next && isOwnName(text)) out.push(next);
       if (!text.startsWith('-')) next = text;
     }
-  }
+    const isOwn = (w) => fillIn(w.path, values).some((t) => isOwnName(t) || (/cli(?:\.js)?$/i.test(t) && folders.some((from) => go(from, t).some(isOwnName)))) || w.inner.some((s) => s.commands.some((x) => x.words.some((y) => isOwnName(y.text))));
+    const started = startedBy(c);
+    const at = (/^(?:node|bun|deno)$/.test(programName(started[0]?.text ?? '')) ? scriptsOf(started) : started.length > 0 ? [0] : []).find((n) => isOwn(started[n])) ?? -1;
+    // `& (gcm patient-zero) approve x`
+    const byBrackets = all[i - 2]?.command.words[0]?.text === '.run' && all[i - 1].command.op === ')' && all[i - 1].command.words.some(isOwn);
+    if (at === -1 && !byBrackets) return;
+    const [sub] = (byBrackets ? c.words : started.slice(at + 1)).filter((w) => w.text !== '--');
+    // With an option in front, patient-zero scans, whatever comes after it.
+    if (sub) out.push(...fillIn(asPath(sub), values).map((t) => t.trim().split(/\s/)[0]).map((t) => (t === '' || UNKNOWN_WORD.test(t) ? '?' : t)));
+    else if (c.op === '(' || c.words.some((w) => fileName(w.text) === 'xargs')) out.push('?');
+  });
   return out;
 }
+
+/** Where a `cd` leads, for `walk`, with the variables of the command filled in. */
+const leadsTo = (values, enough = counter()) => (from, to) => fillIn(to, values).map((t) => {
+  const all = ABSOLUTE.test(t) ? t : `${from}/${t}`;
+  enough(1 + all.length / 100);
+  return all === t ? t : posix.normalize(all);
+});
 
 /** Options of Claude Code that are followed by one or more paths. */
 const CLAUDE_PATHS = /^--(?:add-dir|mcp-config|plugin-dir|settings|system-prompt-file|append-system-prompt-file|debug-file)$/;
@@ -626,6 +846,16 @@ function optionValue(words, at, names) {
   return undefined;
 }
 
+/** Every value given to an option, as `--name value` or `--name=value`. */
+function optionValues(words, at, name) {
+  const out = [];
+  for (; at < words.length; at += 1) {
+    if (words[at] === name && words[at + 1]) out.push(words[at + 1]);
+    else if (words[at].startsWith(`${name}=`)) out.push(words[at].slice(name.length + 1));
+  }
+  return out;
+}
+
 const CLONE_VALUES = /^(?:-[bocuj]|--(?:branch|depth|origin|config|upload-pack|reference|reference-if-able|template|filter|jobs|shallow-since|shallow-exclude|separate-git-dir|revision|server-option|bundle-uri))$/;
 
 /**
@@ -679,6 +909,12 @@ function sourcesIn(command) {
     if (m[1] !== 'add-skill') {
       while (words[at]?.startsWith('-')) at += 1;
       if (!/^(?:add|a|install|i|use)$/.test(words[at] ?? '')) continue;
+      // `--list` only shows what is there. Behind `npm exec` without a `--` it is an option of npm itself. In `find -exec`
+      // and the like it can be one of the program in front, those of `Start-Process` can stand anywhere, and `xargs -I --list` puts something else there.
+      const runners = words.slice(from, i);
+      const given = words.slice(at, words.includes('--', at) ? words.indexOf('--', at) : undefined);
+      const direct = from === 0 && !command.words.some((w) => /^(?:start|start-process|saps|xargs)$/i.test(fileName(w.text)));
+      if (m[1] === 'skills' && words[at] !== 'use' && direct && given.some((w) => /^(?:-l|--list)$/.test(w)) && (runners.includes('--') || !runners.some((w) => programName(w) === 'npm'))) break;
       at += 1;
     }
     for (; at < words.length; at += 1) {
@@ -696,22 +932,32 @@ function sourcesIn(command) {
   return sources;
 }
 
-const INSTALLERS = /^(?:gh|claw(?:d)?hub|claude|git)$/i;
+/** Options of Codex with a value. They can come before a subcommand as well as after it. */
+const CODEX_VALUE = /^(?:-[acCimps]|--(?:add-dir|ask-for-approval|cd|config|disable|enable|image|local-provider|marketplace|model|profile|ref|remote|remote-auth-token-env|sandbox|sparse))$/;
+/**
+ * The script behind Codex's own $skill-installer. It takes the source as an option, not an argument:
+ * https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/skills/src/assets/samples/skill-installer/scripts/install-skill-from-github.py
+ */
+const CODEX_INSTALLER = 'install-skill-from-github.py';
+const INSTALLERS = /^(?:gh|claw(?:d)?hub|git)$/i;
 /** `echo claude plugin install x` installs nothing. */
 const onlyMentions = (command) => isHarmless({ ...command, words: command.words.map((w) => ({ ...w, inner: [] })) });
 
 /**
  * Everything a command would install into an AI agent.
- * @returns {Array<{ kind: 'source'|'plugin'|'mcp'|'opaque', value: string, command?: string, env?: Object, ref?: string, catalogue?: boolean, clone?: boolean, marketplace?: string }>}
+ * @param {string|Script} command
+ * @param {string} [cwd]
+ * @param {string[]} [clis] agents whose own command line counts: `claude`, `codex`
+ * @returns {Array<{ kind: 'source'|'plugin'|'mcp'|'opaque', value: string, command?: string, env?: Object, ref?: string, catalogue?: boolean, clone?: boolean, marketplace?: string, cli?: string }>}
  *   `ref` is the branch, tag or commit the command asks for. `catalogue` marks a plugin marketplace, and
- *   `marketplace` is the one a plugin is taken from. `clone` marks a repository that git puts in a folder for
+ *   `marketplace` is the one a plugin is taken from, and `cli` the agent a plugin or server is added to. `clone` marks a repository that git puts in a folder for
  *   skills, which can also be one of another kind
  */
-export function agentInstalls(command, cwd = '') {
+export function agentInstalls(command, cwd = '', clis = ['claude']) {
   const found = [];
   for (const part of nestedCommands(command)) for (const value of skillInstallSources(part)) found.push({ kind: 'source', value });
   const values = variablesIn(command);
-  const go = (from, to) => fillIn(to, values).map((t) => (ABSOLUTE.test(t) ? t : posix.normalize(`${from}/${t}`)));
+  const go = leadsTo(values);
   for (const { command: c, folders } of walk(command, cwd.replace(/\\/g, '/'), go)) {
     if (onlyMentions(c)) continue;
     const words = wordsOf(c);
@@ -719,7 +965,9 @@ export function agentInstalls(command, cwd = '') {
     let read = 0;
     words.forEach((w, i) => {
       const name = w.replace(/^.*[\\/]/, '').replace(/\.(?:exe|cmd)$/i, '').replace(/@[\w.^~-]+$/, '');
-      if (!INSTALLERS.test(name)) return;
+      const own = clis.includes(name) || (name === 'codex.js' && clis.includes('codex'));
+      const script = name === CODEX_INSTALLER && clis.includes('codex');
+      if (!own && !script && !INSTALLERS.test(name)) return;
       // Each of these reads the rest of the words, which adds up in a command written to be slow.
       read += words.length;
       if (read > MAX_READ) throw new Error(TOO_LONG);
@@ -728,25 +976,81 @@ export function agentInstalls(command, cwd = '') {
         if (value) found.push({ kind: 'source', value, ref: optionValue(words, i + 3, ['--pin', '--ref']) });
       } else if (/^claw(?:d)?hub$/.test(name) && /^(?:install|add)$/.test(at(i + 1))) {
         for (const value of positionals(words, i + 2)) found.push({ kind: 'opaque', value });
-      } else if (name === 'claude' && /^plugins?$/.test(at(i + 1))) {
-        if (at(i + 2) === 'marketplace' && at(i + 3) === 'add') {
-          const [value] = positionals(words, i + 4);
-          if (value) found.push({ kind: 'source', value, catalogue: true });
-        } else if (/^(?:install|i)$/.test(at(i + 2))) {
-          for (const value of positionals(words, i + 3)) found.push({ kind: 'plugin', value, marketplace: optionValue(words, i + 3, ['--marketplace']) });
-        }
-      } else if (name === 'claude' && at(i + 1) === 'mcp' && /^add(?:-json)?$/.test(at(i + 2))) {
-        const all = words.slice(i + 3);
-        const env = envOptions(all);
-        const [value, ...rest] = positionals(words, i + 3).filter((w) => !Object.hasOwn(env, ASSIGNS.exec(w)?.[1] ?? ''));
-        // Everything after the name, options included: `-y some-package` matters here.
-        const launch = all.includes('--') ? all.slice(all.indexOf('--') + 1) : rest;
-        if (value) found.push({ kind: 'mcp', value, command: launch.join(' '), env });
-      } else if (name === 'git' || name === 'gh') {
+      } else if (own) found.push(...cliInstalls(words, i, name.replace(/\.js$/, '')));
+      else if (script) found.push(...skillInstaller(words, i + 1));
+      else if (name === 'git' || name === 'gh') {
         const cloned = clonedBy(words.slice(i));
         if (cloned && folders.some((from) => go(from, cloned.to).some((to) => /[\\/]skills?(?:[\\/]|$)/i.test(to)))) found.push({ kind: 'source', value: cloned.url, ref: cloned.ref, clone: true });
       }
     });
   }
-  return [...new Map(found.map((f) => [`${f.kind}\0${f.value}\0${f.ref ?? ''}\0${f.marketplace ?? ''}`, f])).values()];
+  // The name of a server says nothing about the command behind it, so only what is the same in everything counts once.
+  return [...new Map(found.map((f) => [JSON.stringify(f), f])).values()];
+}
+
+/** `claude` or `codex` at position `i`, adding a plugin, a marketplace or an MCP server to itself. */
+function cliInstalls(words, i, cli) {
+  const at = (n) => words[n] ?? '';
+  if (cli === 'codex') {
+    const plain = codexWords(words, i + 1);
+    // What follows `exec` and the like is text for the model.
+    const stop = plain.findIndex(({ word, sure }) => sure && /^(?:exec|e|review|resume|fork)$/.test(word));
+    const first = plain.findIndex(({ word }, j) => (stop === -1 || j < stop) && /^(?:plugins?|mcp)$/.test(word));
+    if (first === -1) return [];
+    const [{ word: sub }, ...rest] = plain.slice(first);
+    const said = rest.map((w) => w.word);
+    // Only one word can be the source. With an option this does not know, any of them could be, so all are looked at.
+    if (sub !== 'mcp' && said[0] === 'marketplace' && said[1] === 'add') return said.slice(2).map((value) => ({ kind: 'source', value, catalogue: true, ref: optionValue(words, rest[1].at, ['--ref']), cli }));
+    if (sub !== 'mcp' && said[0] === 'add') {
+      // Here the option holds the name of a marketplace, not its address.
+      const marketplace = optionValue(words, rest[0].at, ['--marketplace', '-m']);
+      return said.slice(1).map((value) => ({ kind: 'plugin', value: marketplace && !value.includes('@') ? `${value}@${marketplace}` : value, cli }));
+    }
+    return sub === 'mcp' && said[0] === 'add' ? serverAdded(words, rest[0].at + 1, cli) : [];
+  }
+  const sub = i + 1;
+  if (/^plugins?$/.test(at(sub))) {
+    if (at(sub + 1) === 'marketplace' && at(sub + 2) === 'add') {
+      const [value] = positionals(words, sub + 3);
+      return value ? [{ kind: 'source', value, catalogue: true, ref: undefined, cli }] : [];
+    }
+    if (/^(?:install|i)$/.test(at(sub + 1))) return positionals(words, sub + 2).map((value) => ({ kind: 'plugin', value, marketplace: optionValue(words, sub + 2, ['--marketplace']), cli }));
+  } else if (at(sub) === 'mcp' && /^add(?:-json)?$/.test(at(sub + 1))) return serverAdded(words, sub + 2, cli);
+  return [];
+}
+
+/** The words from position `from` that are no options, and whether each can only be read that way. */
+function codexWords(words, from) {
+  const out = [];
+  let sure = true;
+  for (let at = from; at < words.length; at += 1) {
+    const word = words[at];
+    if (CODEX_VALUE.test(word)) at += 1;
+    else if (word.startsWith('-')) sure = word === '--' || word.includes('=');
+    else {
+      out.push({ word, at, sure });
+      sure = true;
+    }
+  }
+  return out;
+}
+
+/** What `mcp add` sets up, where `at` is the first word after that. */
+function serverAdded(words, at, cli) {
+  const all = words.slice(at);
+  const env = envOptions(all);
+  const [value, ...rest] = positionals(words, at).filter((w) => !Object.hasOwn(env, ASSIGNS.exec(w)?.[1] ?? ''));
+  if (!value) return [];
+  // Everything after the name, options included: `-y some-package` matters here.
+  let launch = rest;
+  if (all.includes('--')) launch = all.slice(all.indexOf('--') + 1);
+  else if (cli === 'codex') launch = all.some((w) => /^--url(?:=|$)/.test(w)) ? optionValues(all, 0, '--url') : all.slice(all.indexOf(value) + 1);
+  return [{ kind: 'mcp', value, command: launch.join(' '), env, cli }];
+}
+
+function skillInstaller(words, at) {
+  const ref = optionValue(words, at, ['--ref']);
+  // The address of a page on a branch says which branch.
+  const sources = ['--url', '--repo'].flatMap((name) => optionValues(words, at, name)).map((value) => ({ kind: 'source', value, ref: value.includes('/tree/') ? undefined : ref }));
+  return sources.length > 0 ? sources : [{ kind: 'opaque', value: CODEX_INSTALLER }];
 }

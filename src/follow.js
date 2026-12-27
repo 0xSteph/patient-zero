@@ -38,7 +38,7 @@ const VARIABLE = /(["']?)(?:\$\{?\w{1,80}(?::-[^}\n]{0,80})?\}?|\$env:\w{1,80}|%
 /** `$(dirname "$0")` and the like, which stand for a folder too. */
 const FOLDER_COMMAND = /\$\([^()\n]{0,200}?\b(?:dirname|pwd|realpath|readlink|rev-parse)\b[^()\n]{0,200}\)/g;
 /** The folder itself, as in `node "${CLAUDE_PLUGIN_ROOT}"`. */
-const WHOLE_FOLDER = /(["']?)\$\{?CLAUDE_(?:PLUGIN_ROOT|PROJECT_DIR|SKILL_DIR)\}?\1(?=[\s;|&)]|$)/g;
+const WHOLE_FOLDER = /(["']?)\$\{?(?:CLAUDE_(?:PROJECT_DIR|SKILL_DIR)|(?:CLAUDE_)?PLUGIN_ROOT)\}?\1(?=[\s;|&)]|$)/g;
 const BREAKS = /[\s"'`;|&<>()=,{}[\]]+/;
 const PROGRAM = String.raw`(?:(?:ba|z|da|k|fi)?sh|source|\.|node|nodejs|bun|deno|tsx|ts-node|python[\d.]{0,5}|py|uv|perl|ruby|php|lua|pwsh|powershell|exec|sudo|nohup)(?:\.exe)?`;
 const STARTS = new RegExp(String.raw`(?:^|[\s\x60"'(;|&$])(${PROGRAM}|eval|iex|Invoke-Expression)(?=[ \t<])`, 'gm');
@@ -562,8 +562,9 @@ export async function startedFiles(root, parts, { shipped = false, texts = new M
     const plugin = owner(rel);
     const plain = plainPaths(text);
     const told = namesRun(plain, 'text');
-    if (text.includes('CLAUDE_PLUGIN_ROOT')) {
-      for (const [, name] of text.matchAll(/CLAUDE_PLUGIN_ROOT\}?["']?[\\/]([^\s"'`;|&<>(){}]{1,300})/g)) if (CODE_NAME.test(tidy(name))) told.add(tidy(name.replace(/\\/g, '/')));
+    // Codex calls it PLUGIN_ROOT.
+    if (text.includes('PLUGIN_ROOT')) {
+      for (const [, name] of text.matchAll(/PLUGIN_ROOT\}?["']?[\\/]([^\s"'`;|&<>(){}]{1,300})/g)) if (CODE_NAME.test(tidy(name))) told.add(tidy(name.replace(/\\/g, '/')));
     }
     const places = placesOf(rel, plugin);
     for (const word of told) {

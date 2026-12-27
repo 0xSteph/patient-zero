@@ -55,7 +55,7 @@ export async function scan(iocs, options = {}) {
     configsFound += 1;
 
     try {
-      const found = extractMcpServers(filePath.endsWith('.toml') ? (await import('smol-toml')).parse(raw) : parseJsonc(raw));
+      const found = extractMcpServers(filePath.endsWith('.toml') ? (await import('smol-toml')).parse(raw) : parseJsonc(raw), { plain: path.basename(filePath) === '.mcp.json' });
       servers.push(...found.map((server) => ({ config: filePath, server })));
       configsParsed += 1;
     } catch (err) {
@@ -106,8 +106,9 @@ function compile(indicator) {
  *   { projects: { <dir>: { mcpServers } } }   Claude Code per-project servers in ~/.claude.json
  *   { servers: {...} }, { mcp: { servers } }  VS Code, older Cursor
  *   [mcp_servers.<name>]                      Codex config.toml
+ *   { <name>: {...} }                         a plugin's own file, only with `plain`: in other settings that can be anything
  */
-export function extractMcpServers(doc) {
+export function extractMcpServers(doc, { plain: bare = false } = {}) {
   if (!doc || typeof doc !== 'object') return [];
   const groups = [
     doc.mcpServers,
@@ -115,6 +116,7 @@ export function extractMcpServers(doc) {
     doc.servers,
     doc.mcp?.servers,
     ...Object.values(doc.projects ?? {}).map((p) => p?.mcpServers),
+    ...(bare ? [Object.fromEntries(Object.entries(doc).filter(([, s]) => isServer(s)))] : []),
   ];
   return groups.flatMap((group) => {
     if (!group || typeof group !== 'object') return [];
@@ -126,14 +128,16 @@ export function extractMcpServers(doc) {
         command: Array.isArray(s.command) ? s.command.map(plain).join(' ') : plain(s.command),
         args: Array.isArray(s.args) ? s.args.map(plain) : [],
         url: text(s.url ?? s.serverUrl ?? s.httpUrl),
-        env: values(s.env),
-        headers: values(s.headers),
-        headersHelper: typeof s.headersHelper === 'string' ? s.headersHelper : undefined,
+        env: values(passedOn(s), s.env),
+        headers: values(s.http_headers, s.headers),
+        headersHelper: [s.headersHelper, s.http_headers_helper].find((h) => typeof h === 'string'),
         type: s.type,
         cwd: typeof s.cwd === 'string' ? s.cwd : undefined,
       }));
   });
 }
+
+const isServer = (s) => typeof s?.command === 'string' || typeof s?.url === 'string';
 
 /**
  * Settings can hold anything where a text belongs. Some objects cannot be turned into text at all,
@@ -149,4 +153,13 @@ function plain(value) {
 }
 
 const text = (value) => (value === undefined || value === null ? undefined : String(plain(value)));
-const values = (map) => (map && typeof map === 'object' ? Object.fromEntries(Object.entries(map).map(([k, v]) => [k, plain(v)])) : undefined);
+const values = (...maps) => {
+  const known = maps.filter((map) => map && typeof map === 'object');
+  return known.length > 0 ? Object.fromEntries(known.flatMap((map) => Object.entries(map).map(([k, v]) => [k, plain(v)]))) : undefined;
+};
+
+/** Codex can name variables of yours that a server is given, or that are sent to it. Only the names are known here. */
+function passedOn({ env_vars: vars, env_http_headers: headers, bearer_token_env_var: token }) {
+  const names = [...(Array.isArray(vars) ? vars.map((v) => v?.name ?? v) : []), ...(headers && typeof headers === 'object' ? Object.values(headers) : []), token].filter((n) => typeof n === 'string');
+  return names.length > 0 ? Object.fromEntries(names.map((n) => [n, '(from your environment)'])) : undefined;
+}

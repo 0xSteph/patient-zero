@@ -4,6 +4,38 @@ export function clean(s, max = 160) {
   return text.length > max ? `${text.slice(0, max - 3)}...` : text;
 }
 
+const MAX_SHOWN = 300;
+/**
+ * Can a message show this name or folder as it is? Letters of any language can, because without them it leads nowhere. What
+ * hides, turns text around, starts a new line or ends the quotes around it cannot.
+ */
+export const canBeShown = (name) => name.length <= MAX_SHOWN && !/["`\p{C}\p{Default_Ignorable_Code_Point}]|(?! )\p{Z}/u.test(name);
+
+/** For a list, where something has to stand for it. */
+export const shown = (name) => (canBeShown(name) ? name : clean(name, MAX_SHOWN));
+
+/**
+ * A name or folder as the one argument of a command that a person copies into a shell. Somebody else can have chosen it, so
+ * nothing in it may mean something there. On Windows nobody knows which shell that is, and cmd only knows double quotes.
+ * @returns {string|null} null for one that cannot be shown, or that no single form keeps safe. There is no command for that.
+ */
+export function asArgument(name, platform = process.platform) {
+  if (!canBeShown(name)) return null;
+  const windows = platform === 'win32';
+  if (windows && NOT_SAFE.test(name)) return null;
+  if (/^[\p{L}\p{N}_.][\p{L}\p{M}\p{N}_.@:/#~+-]*$/u.test(name)) return name;
+  const plain = windows || /^[\p{L}\p{M}\p{N}_.@:/#~+ (),='-]+$/u.test(name);
+  // PowerShell drops this one when it has no quotes.
+  return (name.startsWith('-') ? '"--" ' : '') + (plain ? `"${name}"` : `'${name.replaceAll("'", "'\\''")}'`);
+}
+
+/**
+ * What double quotes do not keep safe in one of cmd, PowerShell and Git Bash. PowerShell takes curly quotes for straight ones,
+ * and leaves the quotes out when there is no space, which cmd sees when it runs the .cmd file of a program. Git Bash makes
+ * a Windows path of what starts with a slash, with signs before it as well, and of `a/b:/c`.
+ */
+const NOT_SAFE = /[$%!\u201c-\u201e]|^[^ ]*[&|<>^][^ ]*$|\\\\|\\$|=\W*\/|^(?!\.\.?\/)\W*\/|^(?!\w[\w.+@-]*:).*:\//;
+
 const KEY_WORD = String.raw`[\w-]{0,40}(?:key|token|secret|passw(?:or)?d|pwd|auth|credential|cookie)[\w-]{0,40}`;
 const KEYS = [
   [/(\b[a-z][\w+.-]{0,20}:\/\/)[^\s/@"']{1,300}@/gi, '$1***@'],
@@ -20,6 +52,11 @@ export const maskKeys = (command) => KEYS.reduce((text, [re, to]) => text.replac
 export function frontmatter(text) {
   return /^\uFEFF?---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/.exec(text)?.[1] ?? '';
 }
+
+/** Lists and keys inside each other, on one line: `- - ? ? -`. Written on lines of their own, few of them fit into a header. */
+const CHAIN = /(?:(?:[-?:]|[&!]\S{0,99})[ \t]+){5}/;
+/** A header that was made for it can keep a YAML reader busy for minutes. */
+export const isSlowHeader = (header, max) => header.length > max || CHAIN.test(header);
 
 /**
  * The bytes of a file as text. Usually one string; a file that looks like UTF-16 also comes as plain

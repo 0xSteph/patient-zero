@@ -3,6 +3,7 @@ import path from 'node:path';
 import { emptyCapabilities } from './capabilities.js';
 import { collect, partsOfEntry } from './components.js';
 import { startedFiles } from './follow.js';
+import { foundLater } from './later-lookup.js';
 import { checkLaunches } from './mcp-servers.js';
 import { addedByMarketplace, asLoaded, ENTRY, MANIFEST } from './plugin-source.js';
 import { checkTree, flagInto, judgeCommands, judgeStarted } from './repo-check.js';
@@ -135,7 +136,13 @@ export async function checkStarted(trees, iocs, { online = false, fetchFn, serve
   ]);
   // Only files that were read for servers. One that was read for its hooks can have servers as well.
   const known = new Set(trees.flatMap((tree) => (tree.mcp ?? []).map(({ rel }) => where(tree, rel).path)));
-  for (const { config, server } of servers) if (!known.has(config)) launches.push({ path: config, file: config, what: `The MCP server "${clean(server.name)}"`, words: [server.command, ...server.args], server: { ...server, bases: server.bases ?? [path.dirname(config)] } });
+  for (const { config, server } of servers) {
+    if (known.has(config)) continue;
+    const at = { path: config, file: config, what: `The MCP server "${clean(server.name)}"`, server: { ...server, bases: server.bases ?? [path.dirname(config)] } };
+    launches.push({ ...at, words: [server.command, ...server.args] });
+    // In a tree this one is among the commands that run by themselves.
+    if (server.headersHelper) launches.push({ ...at, line: server.headersHelper });
+  }
   const result = await checkLaunches(launches, iocs, { online, fetchFn });
   result.findings.push(...trees.flatMap((tree) => (tree.mcp ?? []).flatMap(({ rel, server }) => match(server, where(tree, rel).path))));
   return result;
@@ -146,16 +153,23 @@ export async function checkStarted(trees, iocs, { online = false, fetchFn, serve
  * session, where every plugin counts and none is read in full.
  * @param {Array<{ plugin: Object, parts: Object, added: Object|null }>} plugins `parts` from `collect`
  * @param {Array} servers from serversOnDisk
+ * @param {string} home where the answers are that came after an earlier call
  * @returns {Promise<string[]>} one sentence for each
  */
-export async function knownMalware(iocs, plugins, servers) {
+export async function knownMalware(iocs, plugins, servers, home) {
   const trees = [];
   for (const { plugin, parts, added } of plugins) {
     trees.push({ ...parts, root: plugin.path });
     for (const { entry } of added?.hits ?? []) trees.push({ ...(await partsOfEntry(plugin.path, entry, MANIFEST)), root: plugin.path });
   }
   const { findings } = await checkStarted(trees, iocs, { servers: servers.map((server) => ({ config: server.file, server })) });
-  return [...new Set(findings.filter((f) => f.indicator.severity === 'critical').map((f) => `${f.indicator.description} It is in ${clean(f.artifact.path ?? f.artifact.config, 200)}.`))];
+  const out = new Set(findings.filter((f) => f.indicator.severity === 'critical').map((f) => `${f.indicator.description} It is in ${clean(f.artifact.path ?? f.artifact.config, 200)}.`));
+  for (const s of servers) {
+    const [what, where] = [`The MCP server "${clean(s.name)}"`, `It is in ${clean(s.file, 200)}.`];
+    const later = await foundLater(s, home);
+    if (later && ![...out].some((line) => line.startsWith(what) && line.endsWith(where))) out.add(`${what} downloads and runs it: ${later.line}. ${where}`);
+  }
+  return [...out];
 }
 
 /** Findings of both, each once. The same file can be reached in more than one way. */

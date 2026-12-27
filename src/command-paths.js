@@ -2,7 +2,7 @@ import { readdir, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { BY_VARIABLE, claudeDir } from './claude-dir.js';
-import { CHANGES_FOLDER, fileName, isHarmless, isUsuallyHarmless, nestedCommands, onlyReads, SHELL, withoutKeywords, withoutWrapper } from './shell-commands.js';
+import { CHANGES_FOLDER, fileName, isHarmless, isUsuallyHarmless, nestedCommands, onlyLists, onlyReads, SHELL, valuesIn, withoutKeywords, withoutWrapper } from './shell-commands.js';
 import { elsewhere, skillDirs } from './skill-finder.js';
 
 /**
@@ -14,7 +14,7 @@ import { elsewhere, skillDirs } from './skill-finder.js';
  */
 
 /** Options that say in which folder a program starts. */
-const FOLDER_OPTION = /^(?:-C|--(?:cwd|prefix|directory|dir|chdir)|-WorkingDirectory)$/i;
+const FOLDER_OPTION = /^(?:-C|--(?:cwd|prefix|directory|dir|chdir)|-wo\w*)$/i;
 /** Programs that run the first file they are given. */
 export const RUNNER = /^(?:node|deno|bun|tsx|ts-node|pythonw?[\d.]*|py|ruby|perl|php|lua|osascript|rscript|uv|poetry|pipenv|pdm|hatch)$/i;
 /** `bun run x.ts`, `uv run x.py` */
@@ -24,9 +24,17 @@ const LOADS = /^(?:-r|--(?:require|import|loader|experimental-loader|rcfile|init
 const HAS_VALUE = /^(?:-[WXoO]|--(?:conditions|env-file|config|tsconfig|project|import-map|with|python))$/;
 /** Code that runs something, or loads code from a path. */
 const RUNS_MORE = /\b(?:system|popen\w*|subprocess|child_process|spawn\w*|runpy|importlib|sys\.path|eval|source|require_relative|load|shell)\b|(?:(?<!\.)\b|\bos\.)exec\w*\s*\(|\b(?:require|import)\s*\(\s*(?:['"]\s*[.~/]|[^'"\s])|\b(?:import|from)\s*['"]\s*[.~/]/;
+/** Code that writes to a file, or starts something that can. */
+const CHANGES_FILES = /write|append|copy|move|rename|remove|unlink|rm(?:tree|sync|dir)|\brm\b|delete|mkdir|touch|truncate|dump\(|extract|link\(|os\.replace|["'][rwax]?[wax+]b?\+?["']|["']\s?>|system|popen|subprocess|child_process|spawn|exec/i;
 /** Print the files in a folder, for something later in the line to run. */
 const LISTS = /^(?:find|fd|fdfind|ls|dir|tree|du|rg|grep|git|gci|get-childitem)$/i;
 const STARTS_FOR_EACH = /^(?:-(?:exec|execdir|ok|okdir)|-[xX]|--exec|--exec-batch)$/;
+/** Get names from what comes in, and read those files. */
+const READS_LISTED = /^(?:get-content|gc|select-string|sls)$/;
+/** Their first word is what to look for, or what to do. */
+const HAS_PROGRAM = /^(?:grep|rg|[gm]?awk|sed|jq)$/;
+/** Search the folder they are in when no file is named. */
+const SEARCHES = /^(?:rg|git)$/;
 export const WILDCARD = /[*?[\]{}$`]|%\w+%/;
 /** JSON and the like, or a placeholder such as `[file]`. Only looks like a pattern. */
 const NO_PATTERN = /["\n]|[:,] |^[^\\/*?]*[[\]{}][^\\/*?]*$/;
@@ -44,34 +52,48 @@ const MAX_MATCHES = 2_000;
 const MAX_NAMED = 100;
 /** Folders and names compared for one command. Only a command written to be slow needs more. */
 const MAX_WORK = 100_000;
+/** What one look at a folder counts for. It takes about a millisecond, and a short command can ask for thousands. */
+export const LOOK = 20;
 /** Longer than any path a program could open. */
 const MAX_LENGTH = 4_096;
 
-/** How a path is used: not worth following, only named, or something in the command can run it. */
-const [IGNORED, NAMED, RUN] = [0, 1, 2];
+/**
+ * How a path is used: not worth following, only named, shown to the agent, or something in the command can
+ * run it. Showing only matters for an agent that loads a skill by reading it.
+ */
+const [IGNORED, NAMED, SHOWN, RUN] = [0, 1, 2, 3];
+const inAgentFolder = (dir) => /[\\/]\.(?:claude|agents)(?:[\\/]|$)/i.test(dir);
 
 /** @typedef {import('./shell-syntax.js').Word} Word */
 
 /**
  * @param {string|import('./shell-syntax.js').Script} command
  * @param {{ cwd: string, home: string }} where
- * @param {{ looks?: boolean }} [options] `looks` is for a command that runs nothing: patterns such as
- *   `skills/*` and text in quotes are then left out
- * @returns {Promise<Array<{ dir: string, sure: boolean, files: string[] }>>} folders that hold a SKILL.md.
- *   `sure` when the command could run it, and `files` are the paths in it that were named
+ * @param {{ looks?: boolean, reading?: boolean, fill?: boolean, places?: (dir: string) => boolean, roots?: string[] }} [options] `looks` is for a
+ *   command that runs nothing: patterns such as `skills/*` and text in quotes are then left out.
+ *   `reading` also finds out what is shown to the agent. `fill` puts in what the command's own variables stand for.
+ *   `places` says whether an agent keeps skills there, and
+ *   `roots` are more folders where a path that starts with something unknown can be
+ * @returns {Promise<Array<{ dir: string, sure: boolean, shown: boolean, files: string[] }>>} folders that hold a
+ *   SKILL.md. `sure` when the command could run it, `shown` when it puts what is in there in front of the agent, and
+ *   `files` are the paths in it that were named
  */
-export async function skillsInCommand(command, { cwd, home }, { looks = false } = {}) {
+export async function skillsInCommand(command, { cwd, home }, { looks: runsNothing = false, reading = false, fill = false, places = inAgentFolder, roots = [] } = {}) {
   const root = await projectRoot(cwd);
-  const disk = reader(root);
-  const spare = reader(root);
-  const { mentions, folders, above } = await readLine(command, { cwd, home }, disk, looks);
+  const disk = reader(root, places);
+  const spare = reader(root, places);
+  // Names of files are not worth more to an agent that loads by reading. What is in them is.
+  const looks = runsNothing && !(reading && !onlyLists(command));
+  const { mentions, folders, above } = await readLine(command, { cwd, home }, disk, { looks, reading, runsNothing, fill });
+  above.push(...roots);
 
   const found = new Map();
   const add = (dir, use, file) => {
     if (!dir) return;
-    if (!found.has(dir)) found.set(dir, { dir, sure: false, files: new Set() });
+    if (!found.has(dir)) found.set(dir, { dir, sure: false, shown: false, files: new Set() });
     const entry = found.get(dir);
-    entry.sure ||= use === RUN && !looks;
+    entry.sure ||= use === RUN && !runsNothing;
+    entry.shown ||= use === SHOWN;
     if (file && file !== dir) entry.files.add(file);
   };
   for (const [dir, use] of folders) if (!elsewhere(dir, cwd)) add(await disk.enclosing(dir), use);
@@ -101,58 +123,114 @@ export async function skillsInCommand(command, { cwd, home }, { looks = false } 
   return [...found.values()].map((f) => ({ ...f, files: [...f.files] }));
 }
 
+/**
+ * Does a command name one of these files or folders, or something in it, or could a pattern in the command stand for it?
+ * Text in quotes only counts when it is code, and what a variable is set to only where that variable is used.
+ * @param {string|import('./shell-syntax.js').Script} command
+ * @param {{ cwd: string, home: string }} where
+ * @param {string|string[]} files one that is not a full path can be in any folder
+ * @param {{ spelled?: boolean, itself?: boolean }} [options] without `spelled` only patterns count, and with
+ *   `itself` not what is in it
+ */
+export async function reaches(command, { cwd, home }, files, { spelled = true, itself = false } = {}) {
+  const disk = reader(null);
+  const { mentions, folders } = await readLine(command, { cwd, home }, disk, { fill: spelled, onlyUse: spelled });
+  const targets = [files].flat().map((file) => ({ names: (path.isAbsolute(file) ? path.resolve(file) : path.normalize(file)).toLowerCase().split(path.sep), anywhere: !path.isAbsolute(file) }));
+  const named = (parts, { names, anywhere }) => {
+    const more = parts.length - names.length;
+    return more >= 0 && (more === 0 || !itself) && names.every((name, i) => {
+      const part = parts[anywhere ? more + i : i];
+      return couldBe(part, name) || (spelled && isShortFor(part, name));
+    });
+  };
+  for (const word of mentions.keys()) {
+    if (!spelled && !WILDCARD.test(word)) continue;
+    for (const [p, guess] of spellings(word, home)) {
+      for (const from of !guess ? folders.keys() : spelled ? [home, ...folders.keys()] : [home]) {
+        const parts = path.resolve(from, p).toLowerCase().split(path.sep);
+        if (targets.some((target) => named(parts, target))) return true;
+      }
+    }
+  }
+  return false;
+}
+
+/** Windows also gives a file a short name: `HOOKS~1.JSO` for hooks.json. */
+export function isShortFor(part, name) {
+  const [, start, end = ''] = (process.platform === 'win32' && /^([^.~]{1,6})~\d{1,4}(?:\.([^.]{0,3}))?$/.exec(part)) || [];
+  return start !== undefined && name.replace(/^\.+/, '').startsWith(start) && path.extname(name).slice(1).startsWith(end);
+}
+
 /** Every path a command names, each with how it is used, and every folder it could be in. */
-async function readLine(command, { cwd, home }, disk, looks) {
+async function readLine(command, { cwd, home }, disk, { looks = false, reading = false, runsNothing = false, fill = false, onlyUse = false } = {}) {
+  const scripts = nestedCommands(command);
+  const values = fill ? valuesIn(scripts) : new Map();
   /** For each word, what it means when it is a path, a pattern, or a word without a slash. */
   const mentions = new Map();
-  const mention = (word, literal, pattern, bare) => {
-    if (!word) return;
-    const before = mentions.get(word) ?? { literal: IGNORED, pattern: IGNORED, bare: IGNORED };
-    mentions.set(word, { literal: Math.max(literal, before.literal), pattern: Math.max(pattern, before.pattern), bare: Math.max(bare, before.bare) });
+  const mention = (anyWord, literal, pattern, bare) => {
+    for (const word of anyWord ? filledIn(anyWord, values, disk.work, onlyUse) : []) {
+      const before = mentions.get(word) ?? { literal: IGNORED, pattern: IGNORED, bare: IGNORED };
+      mentions.set(word, { literal: Math.max(literal, before.literal), pattern: Math.max(pattern, before.pattern), bare: Math.max(bare, before.bare) });
+    }
   };
   const above = [];
   for (let dir = cwd; dir !== path.dirname(dir); dir = path.dirname(dir)) above.push(path.dirname(dir));
   above.push(home);
   const folders = new Map([[cwd, RUN]]);
+  /** Those that the next path can start from. Of the ones that are not there and only stand in a setting such as `A=x`, just the first count. */
+  const bases = new Set([cwd]);
+  let missing = 0;
   const tried = new Set();
+  // `for d in */` leaves out names with a dot in front. Only a loop with `done` is one of sh: PowerShell has those names too.
+  const plainStars = scripts.some(({ commands }) => commands.some((c) => c.words[0]?.text === 'done')) && !/dotglob|globdots/i.test(scripts[0].text);
   /** Which `cd` ran, and whether it worked, is not known. So remember every folder it could be in. */
-  const enter = async (target, use) => {
-    const attempt = `${folders.size} ${use} ${target}`;
+  const enter = async (target, use, moves = true) => {
+    const attempt = `${bases.size} ${use} ${moves} ${target}`;
     if (!target || tried.has(attempt)) return;
     tried.add(attempt);
-    for (const [p, guess] of spellings(target, home)) {
+    for (const [p, guess] of filledIn(target, values, disk.work, onlyUse).flatMap((t) => spellings(t, home))) {
       if (UNKNOWN.test(p) || (WILDCARD.test(p) && (looks || NO_PATTERN.test(p)))) continue;
-      const could = [...folders.keys(), ...(guess ? above : [])].map((f) => path.resolve(f, p)).filter((dir) => !elsewhere(dir, cwd));
+      const could = [...bases, ...(guess ? above : [])].map((f) => path.resolve(f, p)).filter((dir) => !elsewhere(dir, cwd));
       disk.work(could.length);
-      const known = WILDCARD.test(p) ? (await Promise.all(could.map((c) => disk.matching(c)))).flat().map(([dir]) => dir) : could;
+      const known = WILDCARD.test(p) ? (await Promise.all(could.map((c) => disk.matching(c, plainStars)))).flat().map(([dir]) => dir) : could;
       const real = (await Promise.all(known.map(async (dir) => (await disk.list(dir)) !== null && dir))).filter(Boolean);
       // One that does not exist yet may be made by the same command.
-      for (const dir of real.length > 0 || guess ? real : known.slice(-1)) if (folders.has(dir) || folders.size < MAX_FOLDERS) folders.set(dir, Math.max(use, folders.get(dir) ?? NAMED));
+      for (const dir of real.length > 0 || guess ? real : known.slice(-1)) {
+        folders.set(dir, Math.max(use, folders.get(dir) ?? NAMED));
+        if (moves || real.length > 0 || (missing += 1) < MAX_FOLDERS) bases.add(dir);
+      }
     }
   };
 
-  const scripts = nestedCommands(command);
-  const steps = scripts.flatMap(({ commands }) => commands.map((c, i) => readStep(c, /^\|&?$/.test(commands[i - 1]?.op ?? ''))));
+  const steps = scripts.flatMap(({ commands }) => commands.map((c, i) => readStep(c, /^\|&?$/.test(commands[i - 1]?.op ?? ''), reading)));
   const loops = steps.flatMap((s) => s.loops);
   const inLoop = (word) => /\$_\b|\{\}/.test(word) || loops.some((name) => word.includes(`$${name}`) || word.includes(`$\{${name}`));
   // A variable that this command does not set cannot hold something that it listed.
   const picks = steps.flatMap((s) => s.picks);
-  const names = new Set(picks.length === 0 ? [] : scripts.flatMap(({ text }) => text.match(NAMES) ?? []).map((n) => n.toLowerCase()));
+  const names = new Set(picks.length + steps.flatMap((s) => s.showsNames).length === 0 ? [] : scripts.flatMap(({ text }) => text.match(NAMES) ?? []).map((n) => n.toLowerCase()));
   // Something is run whose name comes from a list, so everything that is listed counts as run.
   const anything = picks.some((n) => names.has(n)) || steps.some((s) => s.loose || s.folders.some(({ raw, whole }) => inLoop(raw) && (whole || !s.harmless)));
-  const passedOn = steps.some((s) => s.passesOn || (!s.harmless && s.words.some(({ raw }) => inLoop(raw))));
+  // The same for what is shown, as in `find skills -name SKILL.md | xargs cat`.
+  const shows = steps.some((s) => s.shows && (s.showsList || s.showsNames.some((n) => names.has(n)) || s.words.some(({ raw }) => inLoop(raw))));
+  const passedOn = shows || steps.some((s) => s.passesOn || (!s.harmless && s.words.some(({ raw }) => inLoop(raw))));
 
   for (const step of steps) {
     for (const { word, whole } of step.folders) await enter(word, whole || !step.harmless ? RUN : NAMED);
-    for (const { word } of step.settings) await enter(word, NAMED);
-    const literal = step.reads && !anything ? NAMED : RUN;
+    for (const { word } of onlyUse && step.onlySets ? [] : step.settings) await enter(word, NAMED, false);
+    const named = !anything && (step.reads || (reading && runsNothing)) ? NAMED : RUN;
     const pattern = anything ? RUN : step.harmless && !passedOn ? IGNORED : NAMED;
-    for (const { word, runs } of step.words) for (const piece of piecesOf(word)) mention(piece, runs ? RUN : literal, runs ? RUN : pattern, runs ? RUN : NAMED);
+    for (const { word, runs, shown } of onlyUse && step.onlySets ? [] : step.words) {
+      const least = shown || shows ? SHOWN : IGNORED;
+      for (const piece of piecesOf(word)) mention(piece, runs ? RUN : Math.max(named, least), runs ? RUN : Math.max(pattern, least), runs ? RUN : Math.max(NAMED, least));
+    }
+    if (step.searches) mention('./', SHOWN, IGNORED, IGNORED);
     // Something written into a skill is a change, which is asked about when the skill is used.
     for (const word of step.output) mention(word, NAMED, IGNORED, NAMED);
     if (looks) continue;
-    if (anything || passedOn) for (const word of step.lists) mention(`${word}/**`, NAMED, pattern, NAMED);
-    for (const { text, runs } of step.texts) for (const piece of pathsInText(text, runs)) mention(piece, runs ? RUN : NAMED, runs ? RUN : IGNORED, NAMED);
+    // Text that nothing runs changes nothing, and neither does code that only reads.
+    if (onlyUse) step.texts = step.texts.filter((t) => t.code && CHANGES_FILES.test(t.text)).map((t) => ({ ...t, runs: true }));
+    if (anything || passedOn) for (const word of step.lists) mention(`${word}/**`, NAMED, shows ? Math.max(pattern, SHOWN) : pattern, NAMED);
+    for (const { text, runs, code } of step.texts) for (const piece of pathsInText(text, runs || (reading && code))) mention(piece, runs ? RUN : reading && code ? SHOWN : NAMED, runs ? RUN : IGNORED, NAMED);
   }
   return { mentions, folders, above };
 }
@@ -161,12 +239,14 @@ async function readLine(command, { cwd, home }, disk, looks) {
  * One command: its words, which of them it runs, and the folders it moves to.
  * @param {import('./shell-syntax.js').Command} command
  * @param {boolean} piped whether another command writes to it
+ * @param {boolean} reading whether it matters what is shown
  */
-function readStep(command, piped) {
+function readStep(command, piped, reading) {
   const own = withoutKeywords(command).words;
-  const { words } = withoutWrapper(command);
+  const { words, folders: startsIn } = withoutWrapper(command);
   const program = fileName(words[0]?.text ?? '').toLowerCase();
   const harmless = isHarmless(command);
+  const shows = reading && harmless && !onlyLists({ text: '', commands: [command], odd: false }, { piped });
   // In PowerShell, `iex (Get-Content x)` and `node (Join-Path a b)` take what comes out of the brackets.
   const opens = command.op === '(';
   const byXargs = command.words.some((w) => fileName(w.text) === 'xargs');
@@ -210,10 +290,10 @@ function readStep(command, piped) {
   const turned = isUsuallyHarmless(program) && !isHarmless({ ...command, words: command.words.map((w) => ({ ...w, inner: [] })) });
   const texts = [];
   for (const w of [...command.words, ...command.input]) {
-    if (w.given || /[\s(]/.test(w.text)) texts.push({ text: w.text, runs: turned || (code.has(w) && RUNS_MORE.test(w.text)) });
+    if (w.given || /[\s(]/.test(w.text)) texts.push({ text: w.text, runs: turned || (code.has(w) && RUNS_MORE.test(w.text)), code: code.has(w) });
   }
 
-  const folders = [];
+  const folders = startsIn.map((word) => ({ word, raw: word }));
   const settings = [];
   command.words.forEach((w, i) => {
     const next = command.words[i + 1];
@@ -230,13 +310,21 @@ function readStep(command, piped) {
   if (program === 'join-path') settings.push({ word: words.slice(1).map((w) => w.path).filter((p) => !p.startsWith('-')).join('/') });
 
   const [first, ...names] = own.map((w) => w.text);
+  const files = shows ? words.slice(1).filter((w) => !w.text.startsWith('-')) : [];
+  if (HAS_PROGRAM.test(program) && !words.some((w) => /^-[ef]|^--(?:regexp|expression|file)/.test(w.text))) files.shift();
   return {
     harmless,
+    // `x=1`, `for` and `cd` name a place for a later command. By themselves they do nothing to it.
+    onlySets: own.length === 0 || own[0].text === 'for' || CHANGES_FOLDER.test(own[0].text),
     reads: harmless && onlyReads(command),
+    shows,
+    showsList: shows && (byXargs || (piped && READS_LISTED.test(program)) || started.length > 0 || files.some((w) => FILLED_IN.test(w.path) && !FROM_VARIABLE.test(w.path))),
+    showsNames: files.map((w) => FROM_VARIABLE.exec(w.path)?.[1]?.toLowerCase()).filter(Boolean),
+    searches: shows && !piped && (SEARCHES.test(program) || (program === 'grep' && words.some((w) => /^-[a-zA-Z]*[rR]|^--(?:dereference-)?recursive$/.test(w.text)))),
     loose,
     picks,
     passesOn: !harmless && (byXargs || started.length > 0),
-    words: [...command.words, ...command.input.filter((w) => !w.given)].filter((w) => w !== words[0] || /[\\/=]/.test(w.path)).map((w) => ({ word: w.path, raw: w.text, runs: runs.has(w) })),
+    words: [...command.words, ...command.input.filter((w) => !w.given)].filter((w) => w !== words[0] || /[\\/=]/.test(w.path)).map((w) => ({ word: w.path, raw: w.text, runs: runs.has(w), shown: shows && (files.includes(w) || !words.includes(w)) })),
     output: command.output.map((w) => w.path),
     texts,
     folders,
@@ -284,6 +372,54 @@ function pathsInText(text, isCode) {
 }
 
 /**
+ * `~/.codex/$d/SKILL.md` as it is, and with the values of `d` that are more than one folder. For the others, a
+ * look at the disk with `$d` as a pattern does the same. `every` is for when there is no such look.
+ */
+function filledIn(word, values, work, every) {
+  const out = [[word, []]];
+  if (values.size === 0 || word.length > MAX_LENGTH || !word.includes('$')) return [word];
+  const add = (text, used) => {
+    work(1 + text.length / 50);
+    out.push([text, used]);
+  };
+  for (const [text, used] of out) {
+    const name = [...text.matchAll(/\$\{?([A-Za-z_]\w*)/g)].map((m) => m[1].toLowerCase()).find((n) => !used.includes(n) && values.has(n));
+    if (name === undefined) continue;
+    const at = new RegExp(`\\$(?:\\{${name}(?:\\[[^\\]{}]{0,20}\\])?\\}|${name}(?!\\w))`, 'gi');
+    let more = false;
+    for (const value of values.get(name)) {
+      if (!(every || /[\\/]/.test(value)) || text.length + value.length > MAX_LENGTH) continue;
+      more = true;
+      add(text.replace(at, () => value), [...used, name]);
+    }
+    // Another variable in the same word may still hold more.
+    if (!more || values.get(name).size > 1) add(text, [...used, name]);
+  }
+  return [...new Set(out.map(([text]) => text))];
+}
+
+/**
+ * Windows opens `hooks.json.`, `hooks.json::$DATA` and `\\localhost\C$\x` as the plain file on this machine. The
+ * drive of any other machine is taken for one of this one, because only asking that machine would tell.
+ */
+export function plainPath(p, platform = process.platform) {
+  if (platform !== 'win32') return p;
+  const here = p
+    // A volume can be named without its letter. The one with Windows on it is where a home folder nearly always is.
+    .replace(/^([\\/]{2}[?.][\\/])(?:Volume\{[^\\/]*\}|(?:GLOBALROOT[\\/]Device[\\/])?HarddiskVolume\d+)(?=[\\/])/i, (_, start) => start + (process.env.SystemDrive ?? 'C:'))
+    .replace(/^[\\/]{2}[?.][\\/](?:GLOBALROOT[\\/](?:(?:GLOBAL)?\?\?|DosDevices)[\\/])?(?:Global[\\/])*(?:UNC[\\/])?(?=[^\\/])/i, (m) => (/unc.$/i.test(m) ? '//' : ''))
+    .replace(/^[\\/]{2}[^\\/]+[\\/]([A-Za-z])\$(?=[\\/]|$)/, '$1:');
+  const drive = /^[A-Za-z]:/.exec(here)?.[0] ?? '';
+  const parts = here.slice(drive.length).split(/([\\/])/).map((part) => {
+    const name = part.split(':', 1)[0];
+    let end = name.length;
+    while (end > 0 && /[. ]/.test(name[end - 1])) end -= 1;
+    return end === 0 ? part : name.slice(0, end);
+  });
+  return drive + parts.join('');
+}
+
+/**
  * A word as paths this machine understands.
  * @returns {Array<[string, boolean]>} `true` marks a guess: the word starts with something unknown, such as
  *   `$ROOT/x`, and what follows has to be looked for
@@ -296,14 +432,16 @@ export function spellings(word, home) {
     .replace(/^\$\{\w+:?-([^}]*)\}/, '$1')
     .replace(/^(?:~|\$(?:env:)?(?:HOME|USERPROFILE)\b|\$\{(?:env:)?(?:HOME|USERPROFILE)\}|%USERPROFILE%)(?=[\\/]|$)/i, () => home)
     .replace(/^(?:\$(?:env:)?PWD\b|\$\{(?:env:)?PWD\}|%CD%)(?=[\\/]|$)/i, '.')
-    // `${NAME##*/}` has no folder in it.
-    .replace(/\$\{[^}]*\}/g, '$_');
+    // `${NAME##*/}` has no folder in it, and `$@` and `$!` are mostly empty.
+    .replace(/\$\{[^}]*\}|\$[@!]/g, '$_');
   if (process.platform === 'win32') {
-    // Git Bash, Cygwin and WSL write C:\ as /c/, /cygdrive/c/ and /mnt/c/.
-    p = p
-      .replace(/^\/tmp(?=[\\/]|$)/, () => tmpdir())
-      .replace(/^\/(?=[A-Za-z]:[\\/])/, '')
-      .replace(/^\/(?:mnt\/|cygdrive\/)?([A-Za-z])(?=[\\/]|$)/, '$1:/');
+    // Git Bash, Cygwin and WSL write C:\ as /c/, /cygdrive/c/ and /mnt/c/, and in /proc it is once more.
+    p = plainPath(
+      p
+        .replace(/^\/tmp(?=[\\/]|$)/, () => tmpdir())
+        .replace(/^\/(?=[A-Za-z]:[\\/])/, '')
+        .replace(/^\/(?:mnt\/|(?:proc\/)?cygdrive\/|proc\/self\/root\/)?([A-Za-z])(?=[\\/]|$)/, '$1:/'),
+    );
   }
   const unknown = /^(?:[$`]|%\w+%)[^\\/]*(?=[\\/])/.exec(p);
   const out = unknown ? [[p, false], [`.${p.slice(unknown[0].length)}`, true]] : [[p, false]];
@@ -312,7 +450,7 @@ export function spellings(word, home) {
 }
 
 /** Looks at folders, each once. */
-export function reader(project) {
+export function reader(project, places = inAgentFolder) {
   const lists = new Map();
   const enclosings = new Map();
   let left = MAX_WORK;
@@ -321,7 +459,10 @@ export function reader(project) {
     if (left < 0) throw new Error('it names too many places');
   };
   const list = (dir) => {
-    if (!lists.has(dir)) lists.set(dir, readdir(dir, { withFileTypes: true }).catch(() => null));
+    if (!lists.has(dir)) {
+      work(LOOK);
+      lists.set(dir, readdir(dir, { withFileTypes: true }).catch(() => null));
+    }
     return lists.get(dir);
   };
   const isSkill = async (dir) => Boolean((await list(dir))?.some((e) => e.name.toLowerCase() === 'skill.md'));
@@ -331,20 +472,20 @@ export function reader(project) {
     return names.get(dir).has(name.toLowerCase());
   };
   /** Compares only what comes before and after the unknown part, which is quick and never misses one. */
-  const matches = async (dir, part) => {
+  const matches = async (dir, part, plainStars) => {
     const text = part.toLowerCase();
     const start = text.split(WILDCARD)[0];
     // Where the name of a variable ends is not known, so nothing is assumed about what follows it.
     const end = /[$`%]/.test(text) ? '' : text.slice(Math.max(...['*', '?', ']', '}'].map((c) => text.lastIndexOf(c))) + 1);
     const all = (await list(dir)) ?? [];
     work(1 + all.length / 10);
-    return all.map((e) => e.name).filter((n) => n.toLowerCase().startsWith(start) && n.toLowerCase().endsWith(end));
+    return all.map((e) => e.name).filter((n) => n.toLowerCase().startsWith(start) && n.toLowerCase().endsWith(end) && !(plainStars && n.startsWith('.') && /^[*?]/.test(part)));
   };
   /**
    * A place for skills. A pattern over a whole project says nothing about the skills in it, also when
    * the project itself is in a folder called "skills".
    */
-  const holdsSkills = (dir) => /[\\/]\.(?:claude|agents)(?:[\\/]|$)/i.test(dir) || /(?:^|[\\/])skills(?:[\\/]|$)/i.test(project ? path.relative(project, dir) : dir);
+  const holdsSkills = (dir) => places(dir) || /(?:^|[\\/])skills(?:[\\/]|$)/i.test(project ? path.relative(project, dir) : dir);
   return {
     list,
     has,
@@ -364,8 +505,8 @@ export function reader(project) {
         return found;
       }
     },
-    /** What a pattern such as `.claude/skills/ev*` or `skills/$NAME/run.sh` can mean, each with the skill it is in. */
-    async matching(pattern) {
+    /** What a pattern such as `.claude/skills/ev*` or `skills/$NAME/run.sh` can mean, each with the skill it is in. `plainStars` when a `*` does not stand for a dot in front. */
+    async matching(pattern, plainStars = false) {
       const { root } = path.parse(pattern);
       const parts = pattern.slice(root.length).split(/[\\/]+/).filter(Boolean);
       let at = [[root, null]];
@@ -377,7 +518,7 @@ export function reader(project) {
         }
         const next = [];
         for (const [dir, skill] of at) {
-          if (WILDCARD.test(part)) for (const name of await matches(dir, part)) next.push([path.join(dir, name), skill]);
+          if (WILDCARD.test(part)) for (const name of await matches(dir, part, plainStars)) next.push([path.join(dir, name), skill]);
           else if (!guessed || (await has(dir, part))) next.push([path.join(dir, part), skill]);
         }
         guessed ||= WILDCARD.test(part);

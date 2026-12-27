@@ -4,7 +4,7 @@ import { spawn } from 'node:child_process';
 import { cp, mkdir, readdir, readFile, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
-import { approve, approveExisting, revoke } from '../src/approve-cli.js';
+import { approve, approveExisting, revoke, setTrust } from '../src/approve-cli.js';
 import { allowPrints, approvedAtInstall, loadApprovals, recordAnswer, rememberQuestion, rememberTyped, typedAgain, updateApprovals } from '../src/approvals.js';
 import { sessionNotice } from '../src/guard.js';
 import { BAD, bash, FETCH_AND_RUN, gitIn, iocs, mcp, ROOT, skill, SKILL, world, write } from './fixtures/guard-world.js';
@@ -57,6 +57,13 @@ test('names: a header that cannot be read makes a built-in name a question, once
     const typed = { hook_event_name: 'UserPromptExpansion', expansion_type: 'slash_command', command_name: 'review', command_source: 'bundled' };
     assert.equal((await w.see(typed)).decision, 'allow', 'Claude Code says itself that this one is built in');
     assert.doesNotMatch((await w.see(skill('tidy'))).reason, /of its own/);
+  }));
+
+test('names: a header with many lists and keys inside each other is not read, so the skill can have any name', () =>
+  world({ [IN]: headed('"name": x\ny:\n  ? - ? - ? - z', 'Tidy.') }, async (w) => {
+    assert.equal((await w.see(skill('verify'))).decision, 'ask');
+    await write(w.dir, { [IN]: headed('"name": x\ny:\n  - - - z', 'Tidy.') });
+    assert.equal((await w.see(skill('verify'))).decision, 'allow');
   }));
 
 test('names: a header that is only untidy does not make built-in names a question', () =>
@@ -285,6 +292,20 @@ test('elsewhere: a git worktree goes by what was approved in the main checkout',
       assert.equal(v.decision, 'ask');
       assert.match(v.reason, /has changed since you approved it/);
     }
+  }));
+
+test('elsewhere: trust in a folder also counts for its copy in a git worktree', () =>
+  world({ 'proj/.claude/skills/tidy/SKILL.md': SKILL('tidy'), 'proj/.claude/commands/ship.md': 'Ship it.\n' }, async (w) => {
+    const git = gitIn(w.cwd);
+    git('init', '-q');
+    git('add', '-A');
+    git('commit', '-qm', 'x');
+    git('worktree', 'add', '-q', '../beside');
+    const cwd = path.join(w.dir, 'beside');
+    await write(cwd, { '.claude/skills/tidy/SKILL.md': SKILL('tidy', 'Second draft.') });
+    await setTrust('./.claude/skills', true, w);
+    assert.equal((await w.see({ ...skill('tidy'), cwd })).decision, 'allow');
+    assert.equal((await w.see({ ...skill('ship'), cwd })).decision, 'ask', 'outside the folder');
   }));
 
 test('elsewhere: a worktree counts as the same project when that was opened by a link', () =>
