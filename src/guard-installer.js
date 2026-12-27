@@ -7,6 +7,8 @@ import { claudeDir, otherClaudeDir } from './claude-dir.js';
 const TAG = '--patient-zero';
 const MARKER = /(?:bin[\\/]cli\.js|patient-zero)"? guard$|\s--patient-zero$/;
 const DENY_EDITS = 'Edit(~/.patient-zero/**)';
+// Monitor runs a shell command as well.
+const MATCHER = 'Bash|PowerShell|Monitor|Skill|mcp__.*';
 /** PreSkillShellCommand is the newest event used here. */
 export const MIN_CLAUDE_CODE = '2.1.332';
 
@@ -32,9 +34,9 @@ export function cleanStart(words, plat = process.platform, systemRoot = process.
 }
 
 /** `program` is a command with a list of arguments, so no shell has to understand the quoting. */
-function hooksFor(program) {
-  // Monitor runs a shell command as well.
-  const matcher = 'Bash|PowerShell|Monitor|Skill|mcp__.*';
+function hooksFor(program, managed) {
+  const matcher = MATCHER;
+  const quick = { hooks: [{ type: 'command', ...program, timeout: 30 }] };
   // Only records an answer you already gave, so it never makes Claude wait.
   const recorder = { matcher, hooks: [{ type: 'command', ...program, timeout: 60, async: true }] };
   return {
@@ -44,8 +46,24 @@ function hooksFor(program) {
     PostToolUse: recorder,
     // What you said yes to can fail, and that is no reason to ask again.
     PostToolUseFailure: recorder,
-    SessionStart: { hooks: [{ type: 'command', ...program, timeout: 30 }] },
+    SessionStart: quick,
+    // Someone takes the guard out of the settings, see guard-watch.js. Nobody can do that to the machine's settings from here.
+    ...(managed ? {} : { ConfigChange: quick, FileChanged: quick }),
   };
+}
+
+/** Without one of these, something gets past the guard or nobody hears that it is gone. The first three have to stop things. */
+const NEEDED = ['PreToolUse', 'UserPromptExpansion', 'PreSkillShellCommand', 'ConfigChange', 'SessionStart'];
+
+const isOurs = (hook) => MARKER.test([hook?.command, ...(Array.isArray(hook?.args) ? hook.args : [])].join(' '));
+
+/** Which of those hooks does this settings file not have, or not in a way that works? The version of the guard and the place of Node don't matter. */
+export function missingHooks(settings) {
+  const works = (hook, event) => isOurs(hook) && hook.type === 'command' && !hook.async && hook.if === undefined && (NEEDED.indexOf(event) > 2 || hook.onFailure === 'block');
+  return NEEDED.filter((event) => {
+    const groups = settings?.hooks?.[event];
+    return !(Array.isArray(groups) && groups.some((g) => [undefined, '', '*', event === 'PreToolUse' ? MATCHER : ''].includes(g?.matcher) && Array.isArray(g?.hooks) && g.hooks.some((h) => works(h, event))));
+  });
 }
 
 /**
@@ -68,7 +86,7 @@ export async function installGuard({ guardPath, project = false, managed = false
   const existed = strip(settings);
   settings.hooks ??= {};
   const other = otherClaudeDir(home);
-  for (const [event, group] of Object.entries(hooksFor(cleanStart([await lastingNode(nodePath), guardPath, ...(other ? ['--claude-dir', other] : []), TAG])))) {
+  for (const [event, group] of Object.entries(hooksFor(cleanStart([await lastingNode(nodePath), guardPath, ...(other ? ['--claude-dir', other] : []), TAG]), managed))) {
     settings.hooks[event] ??= [];
     settings.hooks[event].push(group);
   }
@@ -76,6 +94,11 @@ export async function installGuard({ guardPath, project = false, managed = false
   settings.permissions.deny = [...new Set([...(settings.permissions.deny ?? []), DENY_EDITS])];
   await save(file, settings);
   return { path: file, action: existed ? 'updated' : 'created' };
+}
+
+/** Is there a guard in these settings, of any version? @throws when the file has a mistake */
+export async function hasGuard({ project = false, managed = false, cwd = process.cwd(), home = homedir(), managedDir = MANAGED[process.platform] } = {}) {
+  return strip((await load({ project, managed, cwd, home, managedDir })).settings);
 }
 
 export async function removeGuard({ project = false, managed = false, cwd = process.cwd(), home = homedir(), managedDir = MANAGED[process.platform] }) {
@@ -131,7 +154,7 @@ function strip(settings) {
     const kept = groups
       .map((g) => {
         if (!Array.isArray(g?.hooks)) return g;
-        const hooks = g.hooks.filter((h) => !MARKER.test([h?.command, ...(Array.isArray(h?.args) ? h.args : [])].join(' ')));
+        const hooks = g.hooks.filter((h) => !isOurs(h));
         if (hooks.length === g.hooks.length) return g;
         found = true;
         return { ...g, hooks };

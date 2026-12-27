@@ -3,7 +3,7 @@ import path from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import * as codex from './agents/codex.js';
 import { opinionLines } from './ai-lines.js';
-import { allowPrints, anyVersion, forgetRecent, keyFor, loadApprovals, stillCounts, stoppedEarlier, updateApprovals } from './approvals.js';
+import { allowPrints, anyVersion, forgetRecent, keyFor, loadApprovals, rememberGuarded, sealApprovals, sealTrust, stillCounts, stoppedEarlier, updateApprovals, withoutSeal } from './approvals.js';
 import { allVersions, approvedElsewhere } from './approved-elsewhere.js';
 import { DOWNLOAD_AND_RUN } from './capabilities.js';
 import { claudeDir } from './claude-dir.js';
@@ -283,10 +283,10 @@ export async function setTrust(what, on, { home, cwd, codexHome }) {
   const changed = await updateApprovals(home, (doc) => {
     const others = doc.trusted.filter((t) => !isIt(t));
     const known = others.length < doc.trusted.length;
-    if (!on) doc.trusted = others;
-    else if (!known) doc.trusted.push(value);
+    doc.trusted = on ? [...others, value] : others;
     return known !== on;
   });
+  await sealTrust(home, value, on, isIt);
   return { value, kind: owner ? 'GitHub account' : 'folder', ...(on ? {} : { changed }) };
 }
 
@@ -323,6 +323,24 @@ const EXISTING = {
   },
   codex: { name: 'Codex', dir: ({ codexHome }) => codexHome, plugins: codex.plugins, skills: codex.personalSkills, servers: codex.servers, serverEntry: codexServerEntry, isTrusted: codex.isTrustedInCodex },
 };
+
+/**
+ * From now on only approvals that patient-zero wrote itself count. When this is the update that brings that, nothing older
+ * has a seal, and all of it is kept. At any other time something else wrote what has none. A script can take the guard out
+ * and add an approval in one go, and the person who then puts the guard back must not make that approval good.
+ * @param {{ update: boolean, confirm?: (names: string[]) => Promise<boolean> }} options `update` when an older guard is there
+ * @returns {Promise<string[]>} what does not count, when nobody could be asked
+ */
+export async function sealExisting(home, { update, confirm }) {
+  const { on, names } = await withoutSeal(home);
+  if (names.length === 0 || (!on && update)) await sealApprovals(home, 'keep');
+  else if (confirm) await sealApprovals(home, (await confirm(names)) ? 'keep' : 'drop');
+  else {
+    await sealApprovals(home, 'leave');
+    return names;
+  }
+  return [];
+}
 
 /**
  * What is already installed when the guard is added. Approve what passes, so day one is not all
@@ -378,5 +396,6 @@ export async function approveExisting(iocs, { home, codexHome = path.join(home, 
     Object.assign(doc.approved, ...passed.map((p) => p.records));
     doc.guarded = [...new Set([...doc.guarded, folder])];
   });
+  await rememberGuarded(home, folder);
   return { passed: passed.map((p) => p.name), waiting, revoked, review, failed };
 }

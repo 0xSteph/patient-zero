@@ -58,6 +58,9 @@ export async function installCodexGuard(options) {
   return { path: file, action: existed ? 'updated' : 'created', notes: await settingsNotes(options) };
 }
 
+/** Is there a guard, of any version? @throws when the file has a mistake */
+export const hasCodexGuard = async (options) => Object.values((await load(hooksFile(options))).hooks ?? {}).some((groups) => groups.some((g) => Array.isArray(g.hooks) && g.hooks.some(isOurHook)));
+
 /** `moved` is true when hooks listed after ours changed position, which makes Codex ask about them again. */
 export async function removeCodexGuard(options) {
   const file = hooksFile(options);

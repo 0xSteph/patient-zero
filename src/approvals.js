@@ -6,7 +6,8 @@ import { setTimeout as sleep } from 'node:timers/promises';
 /**
  * Remembers what a person has approved, tied to a location and the exact files, never to a name.
  * Malware already running as this user could edit these files; they protect against what is
- * about to run, not against a machine that is already compromised.
+ * about to run, not against a machine that is already compromised. A script that an agent writes to
+ * "fix" a question by adding an approval is stopped by the seals below.
  */
 
 const TYPED_WINDOW_MS = 10 * 60_000;
@@ -26,24 +27,120 @@ export const stateDir = (home) => path.join(home, '.patient-zero');
 
 const approvalsFile = (home) => path.join(stateDir(home), 'approvals.json');
 
+/**
+ * What counts. `unsealed` and `unsealedTrust` are in the file as well, but something other than patient-zero put them there.
+ */
 export async function loadApprovals(home) {
-  return approvalsIn(await readState(approvalsFile(home)));
+  const [saved, config] = await Promise.all([approvalsFile(home), configFile(home)].map(readState));
+  const doc = { ...approvalsIn(saved), unsealed: {}, unsealedTrust: [] };
+  const { guarded = [], trusted: seals = {} } = config.sealed ?? {};
+  if (Array.isArray(guarded)) doc.guarded = [...new Set([...doc.guarded, ...guarded])];
+  if (!needsSeals(saved, config)) return doc;
+  const [good, bad] = split(Object.entries(doc.approved), ([key, approval]) => isSealed(key, approval));
+  const [known, unknown] = split(doc.trusted, (value) => DEFAULT_TRUSTED.includes(value) || seals?.[value] === sealOf(`trust:${value}`));
+  return { ...doc, approved: Object.fromEntries(good), trusted: known, unsealed: Object.fromEntries(bad.filter(([, approval]) => stillCounts(approval))), unsealedTrust: unknown };
 }
+
+const split = (list, test) => [list.filter(test), list.filter((x) => !test(x))];
 
 /** `revoked` is what was taken back, by key. `guarded` lists the settings folders where install-guard has been run. */
 const approvalsIn = (doc) => ({ approved: doc.approved ?? {}, trusted: Array.isArray(doc.trusted) ? doc.trusted : [...DEFAULT_TRUSTED], revoked: doc.revoked ?? {}, guarded: Array.isArray(doc.guarded) ? doc.guarded : [] });
 
-/** Change the approvals file. `change` receives the current contents and edits them in place. */
-export function updateApprovals(home, change) {
+/**
+ * Change the approvals file. `change` receives the current contents and edits them in place. It also gets what has no seal,
+ * and that stays without one. Whatever it adds is an answer of the person.
+ */
+export async function updateApprovals(home, change) {
+  const config = await readState(configFile(home));
   return updateState(approvalsFile(home), (saved) => {
     const doc = approvalsIn(saved);
+    const before = { ...doc.approved };
+    const seals = needsSeals(saved, config);
     const result = change(doc);
-    for (const [key, approval] of Object.entries(doc.approved)) if (!stillCounts(approval)) delete doc.approved[key];
-    const back = new Set(Object.keys(doc.approved).map(anyVersion));
+    for (const [key, approval] of Object.entries(doc.approved)) {
+      if (!stillCounts(approval)) delete doc.approved[key];
+      else if (seals && approval !== before[key]) doc.approved[key] = sealed(key, approval);
+    }
+    // One that something else wrote must not undo that the person took it back.
+    const back = new Set(Object.keys(doc.approved).filter((key) => !seals || isSealed(key, doc.approved[key])).map(anyVersion));
     for (const key of Object.keys(doc.revoked)) if (back.has(anyVersion(key))) delete doc.revoked[key];
     return { doc: { version: 1, ...doc }, result };
   });
 }
+
+// ---------- seals ----------
+
+/**
+ * Every approval carries a seal, made from what it says and where it is kept. One that a script wrote into the file, or
+ * changed there, has none that fits, so it does not count and the person is asked. This is no secret: a program written
+ * against patient-zero can make one too. The seals are for everything that is not.
+ *
+ * install-guard switches them on for an account, in config.json. That is not done by the version of the program, because
+ * after an update everything approved before would stop counting. Where that file is gone, a seal in the other one still tells.
+ */
+const sealOf = (key, approval = {}) => {
+  const { seal, ...rest } = approval;
+  return createHash('sha256').update(`patient-zero ${key}\n${JSON.stringify(rest)}`).digest('hex');
+};
+const isSealed = (key, approval) => approval?.seal === sealOf(key, approval);
+const sealed = (key, approval) => ({ ...approval, seal: sealOf(key, approval) });
+const needsSeals = (saved, config) => Boolean(config.sealed) || Object.values(saved.approved ?? {}).some((v) => v?.seal !== undefined);
+
+/** Everything in the file that has no seal, also before they are switched on. */
+export async function withoutSeal(home) {
+  const [saved, config] = await Promise.all([approvalsFile(home), configFile(home)].map(readState));
+  const { approved, trusted } = approvalsIn(saved);
+  return {
+    on: needsSeals(saved, config),
+    names: [
+      ...Object.entries(approved).filter(([key, v]) => stillCounts(v) && !isSealed(key, v)).map(([key, v]) => String(v.name ?? key)),
+      ...trusted.filter((t) => !DEFAULT_TRUSTED.includes(t) && config.sealed?.trusted?.[t] !== sealOf(`trust:${t}`)).map((t) => `trust in ${t}`),
+    ],
+  };
+}
+
+/** Switch the seals on. What has none yet gets one with `keep`, is taken out with `drop`, and with `leave` stays without. */
+export async function sealApprovals(home, what) {
+  if (what === 'leave') return updateSeals(home, () => {});
+  const keep = what === 'keep';
+  const config = await readState(configFile(home));
+  const { trusted, guarded } = await updateState(approvalsFile(home), (saved) => {
+    const doc = approvalsIn(saved);
+    for (const [key, approval] of Object.entries(doc.approved)) {
+      if (isSealed(key, approval)) continue;
+      if (keep && stillCounts(approval)) doc.approved[key] = sealed(key, approval);
+      else delete doc.approved[key];
+    }
+    if (!keep) doc.trusted = doc.trusted.filter((t) => DEFAULT_TRUSTED.includes(t) || config.sealed?.trusted?.[t] === sealOf(`trust:${t}`));
+    return { doc: { version: 1, ...doc }, result: doc };
+  });
+  return updateSeals(home, (seals) => {
+    seals.trusted = Object.fromEntries(trusted.filter((t) => !DEFAULT_TRUSTED.includes(t)).map((t) => [t, sealOf(`trust:${t}`)]));
+    seals.guarded = [...new Set([...seals.guarded, ...guarded])];
+  });
+}
+
+/** Trust is a list of names, so its seals are kept apart. `isIt` finds the other spellings of the same account. */
+export async function sealTrust(home, value, on, isIt) {
+  await ifSealed(home, (seals) => {
+    for (const t of Object.keys(seals.trusted)) if (isIt(t)) delete seals.trusted[t];
+    if (on) seals.trusted[value] = sealOf(`trust:${value}`);
+  });
+}
+
+/** That install-guard was run for this settings folder. Also here, since the list in the other file goes when somebody deletes that. */
+export const rememberGuarded = (home, folder) => ifSealed(home, (seals) => void (seals.guarded = [...new Set([...seals.guarded, folder])]));
+
+async function ifSealed(home, change) {
+  if ((await withoutSeal(home)).on) await updateSeals(home, change);
+}
+
+const updateSeals = (home, change) => updateState(configFile(home), (doc) => {
+  const { trusted, guarded } = doc.sealed ?? {};
+  const seals = { trusted: { ...trusted }, guarded: Array.isArray(guarded) ? guarded : [] };
+  change(seals);
+  return { doc: { ...doc, version: 1, sealed: seals } };
+});
 
 /**
  * Is this approval still good? One without files says nothing about what it covers, and that can
@@ -182,7 +279,7 @@ export async function listedFolders(home) {
 
 /** Turn the second opinion on with `{ model?, command? }`, or off with null. */
 export async function setAi(home, ai) {
-  await writeState(configFile(home), { ...(await readState(configFile(home))), version: 1, ai: ai ? { on: true, ...ai } : { on: false } });
+  await updateState(configFile(home), (doc) => ({ doc: { ...doc, version: 1, ai: ai ? { on: true, ...ai } : { on: false } } }));
   return configFile(home);
 }
 
