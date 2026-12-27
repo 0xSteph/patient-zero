@@ -155,7 +155,7 @@ For packages you ask for from a GitHub repository (`github:owner/repo`), the ins
 ## In CI
 
 ```yaml
-- uses: 0xSteph/patient-zero@v0.6.0
+- uses: 0xSteph/patient-zero@v0.7.0
   with:
     fail-on: medium   # critical | high | medium | low | info
 
