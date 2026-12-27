@@ -565,7 +565,7 @@ async function runInstallCodexGuard(where, home, opts) {
   }
   if (!where.managed) print(pc.bold('\nOne more step: open Codex, type /hooks, and trust the patient-zero hooks. Codex skips them until you do.\n'));
   else print(`\nCodex trusts this file without a review. To stop projects from switching hooks off, also put this in ${path.join(path.dirname(file), 'requirements.toml')}:\n  [features]\n  hooks = true\n`);
-  print(pc.dim('\nCodex support is experimental. It follows the Codex docs and source, but has not been tested with the real program.\n'));
+  print(pc.dim('\nCodex support is experimental. It has only been tested with Codex 0.180.0 on Windows.\n'));
   if (!where.managed) print(pc.dim('A project you trust in Codex can switch hooks off in its own settings.\n'));
   print(howToRemove(opts, where.codexHome && 'CODEX_HOME'));
 }

@@ -293,7 +293,7 @@ In `claude -p` scripts nobody sees the question, but the model is still asked.
 
 `patient-zero install-guard --agent codex` adds hooks to `~/.codex/hooks.json` (or `$CODEX_HOME`). `--project` does not work here: Codex has one hooks file per project, `.codex/hooks.json`, which a team shares, and the hooks hold paths from your machine. Your other hooks stay where they are, and `config.toml` is never written. If `hooks.json` cannot be read, nothing is changed.
 
-This was written from the [Codex docs](https://learn.chatgpt.com/docs/hooks) and the [source of version 0.180.0](https://github.com/openai/codex/tree/rust-v0.180.0/codex-rs/hooks). It has not been tested with the real program. If something does not work, please open an issue.
+This was written from the [Codex docs](https://learn.chatgpt.com/docs/hooks) and the [source of version 0.180.0](https://github.com/openai/codex/tree/rust-v0.180.0/codex-rs/hooks). It was tested with the real Codex CLI 0.180.0 on Windows, with a stand-in for the model. Other versions, macOS and Linux have not been tested. If something does not work, please open an issue.
 
 **You have to trust the hooks once.** Codex asks for it when it starts, and `/hooks` shows them at any time. Until then Codex skips them, and `codex exec` does so without a word. It asks again when the hook itself changes, for example after Node moves to another folder and you run `install-guard` again.
 
