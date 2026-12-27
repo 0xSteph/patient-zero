@@ -1,0 +1,110 @@
+# The gatekeeper for Claude Code
+
+`patient-zero install-guard` adds hooks to Claude Code that check skills, plugins and MCP servers before they are used. This page is about using it. How it judges things, and every detail of what it follows, is in [How patient-zero checks agent skills](SKILLS.md).
+
+- [Install it](#install-it)
+- [What it does](#what-it-does)
+- [Manage your approvals](#manage-your-approvals)
+- [MCP servers](#mcp-servers)
+- [Mods](#mods)
+- [A second opinion in the question](#a-second-opinion-in-the-question)
+- [Limits](#limits)
+- [Codex (experimental)](#codex-experimental)
+
+## Install it
+
+```sh
+npm install -g patient-zero
+patient-zero install-guard
+```
+
+Then restart open Claude Code sessions. You need Claude Code 2.1.332 or later, and Node.js 18 or later.
+
+The first `install-guard` approves what you already have, if it passes the check, and lists it. When you run it again, for example after an update, it asks before it approves what arrived since, and leaves out what you took back.
+
+If you move Claude Code's settings with `CLAUDE_CONFIG_DIR`, add and remove the guard [in a terminal where that is set](SKILLS.md#the-claude-code-guard).
+
+**To take it out**, run this before you uninstall patient-zero. Otherwise Claude Code will block actions, because the check is missing:
+
+```sh
+patient-zero install-guard --remove
+```
+
+## What it does
+
+Before Claude Code loads a skill, runs one, installs one or calls an MCP server's tools, patient-zero checks it:
+
+| | |
+|---|---|
+| **Looks malicious, or can't be checked** | Blocked |
+| **New to you** | You are asked, with a summary of what it can do |
+| **Changed since you approved it** | You are asked again, and shown what is new |
+| **Approved and unchanged** | Nothing happens |
+| **Has no files to check**, such as a skill from an MCP server | You are asked once per session |
+
+If you type a new skill's command yourself, it is stopped once with the summary. Send it again in the same session to approve it.
+
+Nobody can be asked in `claude -p` scripts. There, anything you have not approved is refused.
+
+## Manage your approvals
+
+```sh
+patient-zero approvals              # what you have approved
+patient-zero approve <name>         # review something and approve it
+patient-zero revoke <name>          # take an approval back
+patient-zero trust github:<owner>   # stop asking about a publisher
+patient-zero trust ./my-skills      # stop asking about a folder where you write skills
+```
+
+Skills from your own claude.ai account and plugins from Anthropic's marketplace are trusted from the start, but not [every plugin of somebody else](SKILLS.md#the-claude-code-guard) that is listed there. Trusted things are still checked for threats. For an MCP server that means how it starts and the package it comes from, not a script behind it.
+
+## MCP servers
+
+For an MCP server, "changed" covers how it starts and signs in, its environment settings, the script it runs, and the registry that its project takes the package from. When that script can't be found from the command, the question says so.
+
+If the server comes from npm or PyPI, that package is looked up in the malware lists too, and again once a day while you use it. You are told when the project gets it from another registry.
+
+Servers that come with your claude.ai account, the app or your administrator are left alone.
+
+## Mods
+
+A plugin, or a skill folder that is also a plugin, can bring a [mod](SKILLS.md#mods): code that runs inside Claude Code itself. A mod can approve actions for you and switch this guard off. So it is never approved automatically, not even from someone you trust. You are asked again when a file it came with changes, whatever its name, and when a new one arrives that its code names.
+
+## A second opinion in the question
+
+Off unless you turn it on:
+
+```sh
+patient-zero install-guard --ai     # run it again without --ai to turn it off
+```
+
+Before you are asked about something new or changed, Claude Code reads its files and adds any concerns to the question. It cannot answer the question for you. It sends the contents of the files to Anthropic through your own login and counts towards your plan. A question can take up to a minute longer. `--ai-command` asks your own model instead. [Details and limits](SKILLS.md#the-second-opinion-in-the-guard).
+
+## Limits
+
+- **A plugin or MCP server you install yourself can start before patient-zero sees it**, because Claude Code has no event for that. Run `patient-zero check` first. You are told about unapproved and changed ones when a session starts.
+- **A project can switch off all hooks in its own settings**, this guard included. `check` reports that setting. To prevent that, run `patient-zero install-guard --managed` as administrator.
+- **A script that Claude writes and runs can change your files, the guard's included.** An approval it adds does not count, and when it takes the guard out, the open session keeps it and tells you. A program written against patient-zero can get around both. [Details](SKILLS.md#when-a-script-changes-the-guard-or-the-approvals).
+- **Once a malicious mod is running, the guard cannot be relied on.** It can overrule the guard and hide its warnings. With `--managed` it can do neither, but it still runs with your rights and can change any of your files, its own approval included. So check first. [Details](SKILLS.md#mods).
+- **Without anyone to ask**, such as in `claude -p` scripts, anything you have not approved is refused.
+- **Rules can be evaded.** See [what it can miss](SKILLS.md#what-it-can-miss).
+
+## Codex (experimental)
+
+```sh
+patient-zero install-guard --agent codex
+```
+
+Then open Codex. It says that hooks need review: look at them and trust the four from patient-zero. You can also type `/hooks`. **Codex skips them until you do,** and `codex exec` does not mention that.
+
+The checks and the approvals are the same as for Claude Code. One thing is different: a Codex hook can stop something but cannot ask you about it. So anything new or changed is stopped, with the summary and the command that allows it:
+
+```text
+patient-zero: the skill "tidy" is new and you have not approved it yet.
+No known threats were found.
+  Runs         1 script (Node)
+It was stopped, because only the user can allow it. Tell them to run this in a terminal, in /home/me/project, and wait for them:
+  patient-zero approve tidy
+```
+
+It is experimental because it has only been tested with Codex 0.180.0 on Windows, with a stand-in for the model. It needs Codex 0.173.0 or later. Older versions carry on when a check fails. To take it out, run `patient-zero install-guard --agent codex --remove`, with `--managed` too if you added it with that. [What it covers and what it does not](SKILLS.md#the-codex-guard-experimental).

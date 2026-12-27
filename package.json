@@ -1,7 +1,7 @@
 {
   "name": "patient-zero",
   "version": "0.7.0",
-  "description": "Scans Node, Python, and AI-agent configs for indicators of compromise from npm and PyPI supply-chain attacks.",
+  "description": "Security scanner and gatekeeper for Claude Code. Checks agent skills, plugins and MCP servers before they are used, and finds known npm and PyPI supply chain attacks.",
   "type": "module",
   "bin": {
     "patient-zero": "bin/cli.js",
@@ -30,16 +30,28 @@
     "start": "node bin/cli.js"
   },
   "keywords": [
-    "supply-chain",
-    "security",
-    "npm",
-    "pypi",
+    "claude-code",
+    "claude-code-security",
+    "claude-code-hooks",
+    "claude-skills",
+    "claude",
+    "agent-skills",
+    "skill-scanner",
     "mcp",
-    "ioc",
-    "scanner",
-    "cli",
+    "mcp-security",
+    "mcp-scanner",
+    "ai-agent-security",
+    "agent-security",
+    "ai-security",
+    "security-scanner",
+    "malware-scanner",
+    "supply-chain-security",
+    "supply-chain-attack",
+    "npm-security",
     "shai-hulud",
-    "agent-security"
+    "pypi",
+    "security",
+    "cli"
   ],
   "homepage": "https://github.com/0xSteph/patient-zero#readme",
   "bugs": {
