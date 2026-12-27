@@ -186,7 +186,7 @@ async function aboutSettings(name, event, where, finish) {
   const { home } = where;
   try {
     if (name === 'ConfigChange') {
-      const wrong = await settingsChanged(event, { ...where, shown: (await import('./text.js')).shown });
+      const wrong = await settingsChanged(event, where);
       return finish(wrong ? 2 : 0, process.stderr, wrong);
     }
     // Others can have files watched too.
@@ -206,7 +206,8 @@ export async function runGuard(args = []) {
   } catch {
     process.exit(0); // not a hook call
   }
-  // These come from the hook's own command line in the user's settings. All but --claude-dir are for tests.
+  if (!event || typeof event !== 'object') process.exit(0);
+  // These come from the hook's own command line in the user's settings. All but --claude-dir and --sealed are for tests.
   const home = option(args, '--home') ?? realHome();
   const offline = args.includes('--offline');
   const moved = option(args, '--claude-dir') ?? null;
@@ -231,6 +232,7 @@ export async function runGuard(args = []) {
 
   try {
     const guard = await import('./guard.js');
+    if (args.includes('--sealed')) await (await import('./approvals.js')).keepSealsOn(home).catch(() => {});
     const lists = { offline, ignoreEnv: true, cacheDir: path.join(home, '.patient-zero/cache') };
     if (name === 'SessionStart') {
       const timeUp = new Promise((resolve) => setTimeout(resolve, NOTICE_MS));

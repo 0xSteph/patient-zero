@@ -5,6 +5,8 @@ import { claudeDir, otherClaudeDir } from './claude-dir.js';
 
 // Also matches the hook written by 0.3.0, so an upgrade replaces it.
 const TAG = '--patient-zero';
+/** Tells the guard that the approvals had seals when it was installed. Not for the machine's guard, since other accounts can have none yet. */
+const SEALED = '--sealed';
 const MARKER = /(?:bin[\\/]cli\.js|patient-zero)"? guard$|\s--patient-zero$/;
 const DENY_EDITS = 'Edit(~/.patient-zero/**)';
 // Monitor runs a shell command as well.
@@ -53,16 +55,18 @@ function hooksFor(program, managed) {
 }
 
 /** Without one of these, something gets past the guard or nobody hears that it is gone. The first three have to stop things. */
-const NEEDED = ['PreToolUse', 'UserPromptExpansion', 'PreSkillShellCommand', 'ConfigChange', 'SessionStart'];
+export const NEEDED = ['PreToolUse', 'UserPromptExpansion', 'PreSkillShellCommand', 'ConfigChange', 'SessionStart'];
 
 const isOurs = (hook) => MARKER.test([hook?.command, ...(Array.isArray(hook?.args) ? hook.args : [])].join(' '));
+
+const covers = (matcher, event) => [undefined, '', '*'].includes(matcher) || (event === 'PreToolUse' && MATCHER.split('|').every((name) => String(matcher).split('|').includes(name)));
 
 /** Which of those hooks does this settings file not have, or not in a way that works? The version of the guard and the place of Node don't matter. */
 export function missingHooks(settings) {
   const works = (hook, event) => isOurs(hook) && hook.type === 'command' && !hook.async && hook.if === undefined && (NEEDED.indexOf(event) > 2 || hook.onFailure === 'block');
   return NEEDED.filter((event) => {
     const groups = settings?.hooks?.[event];
-    return !(Array.isArray(groups) && groups.some((g) => [undefined, '', '*', event === 'PreToolUse' ? MATCHER : ''].includes(g?.matcher) && Array.isArray(g?.hooks) && g.hooks.some((h) => works(h, event))));
+    return !(Array.isArray(groups) && groups.some((g) => covers(g?.matcher, event) && Array.isArray(g?.hooks) && g.hooks.some((h) => works(h, event))));
   });
 }
 
@@ -86,7 +90,7 @@ export async function installGuard({ guardPath, project = false, managed = false
   const existed = strip(settings);
   settings.hooks ??= {};
   const other = otherClaudeDir(home);
-  for (const [event, group] of Object.entries(hooksFor(cleanStart([await lastingNode(nodePath), guardPath, ...(other ? ['--claude-dir', other] : []), TAG]), managed))) {
+  for (const [event, group] of Object.entries(hooksFor(cleanStart([await lastingNode(nodePath), guardPath, ...(other ? ['--claude-dir', other] : []), ...(managed ? [] : [SEALED]), TAG]), managed))) {
     settings.hooks[event] ??= [];
     settings.hooks[event].push(group);
   }
@@ -96,9 +100,14 @@ export async function installGuard({ guardPath, project = false, managed = false
   return { path: file, action: existed ? 'updated' : 'created' };
 }
 
-/** Is there a guard in these settings, of any version? @throws when the file has a mistake */
+/**
+ * Is there a guard in these settings? @returns {Promise<'sealed'|'other'|null>} `other` for one that says nothing about seals
+ * @throws when the file has a mistake
+ */
 export async function hasGuard({ project = false, managed = false, cwd = process.cwd(), home = homedir(), managedDir = MANAGED[process.platform] } = {}) {
-  return strip((await load({ project, managed, cwd, home, managedDir })).settings);
+  const { settings } = await load({ project, managed, cwd, home, managedDir });
+  const isSealed = Object.values(settings.hooks ?? {}).flat().flatMap((g) => g?.hooks ?? []).some((h) => isOurs(h) && Array.isArray(h.args) && h.args.includes(SEALED));
+  return isSealed ? 'sealed' : strip(settings) ? 'other' : null;
 }
 
 export async function removeGuard({ project = false, managed = false, cwd = process.cwd(), home = homedir(), managedDir = MANAGED[process.platform] }) {

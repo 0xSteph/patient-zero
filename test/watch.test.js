@@ -1,17 +1,18 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, rm, utimes, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { promisify } from 'node:util';
 
 import { approveExisting, revoke, sealExisting, setTrust } from '../src/approve-cli.js';
 import { loadApprovals, setAi, updateApprovals } from '../src/approvals.js';
 import { installGuard, missingHooks, removeGuard } from '../src/guard-installer.js';
-import { readWarning, settingsChanged } from '../src/guard-watch.js';
+import { forgetRemoval, readWarning, rememberRemoval, settingsChanged } from '../src/guard-watch.js';
 import { sessionNotice } from '../src/guard.js';
-import { bash, iocs, mcp, ROOT, skill, SKILL, world, write } from './fixtures/guard-world.js';
+import { bash, iocs, mcp, NO_PROGRAMS, ROOT, skill, SKILL, world, write } from './fixtures/guard-world.js';
 
 // A script that Claude writes can change the approvals, or take the guard out of the settings. No check of a command sees that.
 
@@ -42,7 +43,7 @@ test('seals: an approval that a script wrote does not count, and the question sa
     });
     const v = await w.see(skill('other'));
     assert.equal(v.decision, 'ask');
-    assert.match(v.reason, /is new and you have not approved it yet[\s\S]*patient-zero did not write that one/);
+    assert.match(v.reason, /is new and you have not approved it yet[\s\S]*this copy of patient-zero did not write/);
     assert.equal((await w.see(skill('tidy'))).decision, 'allow', 'the real one still counts');
     // A yes to the question is a real answer.
     await w.yes(skill('other'));
@@ -83,10 +84,13 @@ test('seals: trust that a script wrote does not count, and what the person trust
 test('seals: without them nothing changes, so an update alone asks nothing again', () =>
   world({ 'proj/.claude/skills/tidy/SKILL.md': SKILL('tidy'), 'proj/.claude/skills/other/SKILL.md': SKILL('other') }, async (w) => {
     await w.yes(skill('tidy'));
+    await rm(path.join(w.home, CONFIG), { force: true });
+    await forge(w, (doc) => { for (const v of Object.values(doc.approved)) delete v.seal; });
     await w.yes(skill('other'));
     const { approved } = await json(path.join(w.home, APPROVALS));
     assert.ok(Object.values(approved).length === 2 && Object.values(approved).every((v) => v.seal === undefined));
     await setTrust('github:good', true, { home: w.home, cwd: w.home });
+    for (const name of ['tidy', 'other']) assert.equal((await w.see(skill(name))).decision, 'allow');
     // The next install-guard finds the older guard, so all of it is from before the seals.
     assert.deepEqual(await sealExisting(w.home, { update: true }), []);
     for (const name of ['tidy', 'other']) assert.equal((await w.see(skill(name))).decision, 'allow');
@@ -94,6 +98,19 @@ test('seals: without them nothing changes, so an update alone asks nothing again
     await setAi(w.home, null);
     await forge(w, (doc) => (doc.approved = { 'skill:/x': { name: 'x', files: { a: 'b' }, at: new Date().toISOString() } }));
     assert.deepEqual(Object.keys((await loadApprovals(w.home)).approved), [], 'switching the second opinion on or off keeps the seals on');
+  }));
+
+test('seals: they start with the first answer when there is nothing yet, and an empty entry does no harm', () =>
+  world({ 'proj/.claude/skills/tidy/SKILL.md': SKILL('tidy') }, async (w) => {
+    await setTrust('github:good', true, { home: w.home, cwd: w.home });
+    await w.yes(skill('tidy'));
+    assert.deepEqual(await sealExisting(w.home, { update: false }), [], 'so the first install-guard has nothing to ask');
+    await forge(w, (doc) => Object.assign(doc.approved, { 'skill:/x': null, 'skill:/y': 5 }));
+    assert.equal((await w.see(skill('tidy'))).decision, 'allow');
+    assert.deepEqual((await loadApprovals(w.home)).unsealed, {});
+    assert.equal(await sessionNotice({ home: w.home, cwd: w.cwd }), null);
+    await sealsOn(w);
+    assert.deepEqual(Object.keys((await json(path.join(w.home, APPROVALS))).approved).length, 1);
   }));
 
 test('seals: putting the guard back does not make a forged approval good', () =>
@@ -156,17 +173,17 @@ test('seals: forged approvals of MCP servers are asked about, and all of them ar
     await forge(w, (doc) => { for (const v of Object.values(doc.approved)) delete v.seal; });
     const v = await w.see(call);
     assert.equal(v.decision, 'ask');
-    assert.match(v.reason, /patient-zero did not write that one/);
+    assert.match(v.reason, /this copy of patient-zero did not write/);
     const notice = await sessionNotice({ home: w.home, cwd: w.cwd });
     assert.match(notice, /something other than patient-zero wrote approvals into its file: "db"\. They do not count/);
   }));
 
 test('seals: a command that would make up an answer of the person is stopped', () =>
   world({}, async (w) => {
-    for (const command of ['node /x/patient-zero/bin/guard.js --patient-zero < answer.json', 'cat e.json | node "C:/x/patient-zero/bin/guard.js"', "node -e \"import('/x/patient-zero/src/approvals.js').then((a) => a.updateApprovals('/h', f))\""]) {
+    for (const command of ['node /x/patient-zero/bin/guard.js --patient-zero < answer.json', 'cat e.json | node "C:/x/patient-zero/bin/guard.js"', 'patient-zero guard < e.json', 'cd /x/patient-zero && node bin/cli.js guard < e.json', "node -e \"import('/x/node_modules/patient-zero/src/approvals.js').then((a) => a.updateApprovals('/h', f))\""]) {
       assert.equal((await w.see(bash(command))).decision, 'block', command);
     }
-    for (const command of ['cat /x/patient-zero/bin/guard.js', 'git diff patient-zero/src/approvals.js']) assert.equal((await w.see(bash(command))).decision, 'allow', command);
+    for (const command of ['cat /x/patient-zero/bin/guard.js', 'git diff patient-zero/src/approvals.js', 'npx prettier --write ~/code/patient-zero/src/approvals.js']) assert.equal((await w.see(bash(command))).decision, 'allow', command);
   }));
 
 // ---------- the guard in the settings ----------
@@ -193,7 +210,7 @@ const ls = { hook_event_name: 'PreToolUse', ...bash('ls') };
 const guarded = (fn, options = {}) =>
   world({}, async ({ home, cwd }) => {
     const { path: file } = await installGuard({ home, cwd, guardPath: GUARD, ...options });
-    await fn({ home, file, cwd, change: async (f) => { const doc = await json(file); f(doc); await writeFile(file, JSON.stringify(doc)); }, now: () => start(home, changed(file)), look: () => settingsChanged({ session_id: 's-1', ...changed(file) }, { home, project: cwd, managedDir: path.join(home, 'machine'), shown: String }) });
+    await fn({ home, file, cwd, change: async (f) => { const doc = await json(file); f(doc); await writeFile(file, JSON.stringify(doc)); }, now: () => start(home, changed(file)), look: () => settingsChanged({ session_id: 's-1', ...changed(file) }, { home, project: cwd, managedDir: path.join(home, 'machine') }) });
   });
 
 test('watch: when a script takes the guard out, the session keeps it, and the next command says so once', () =>
@@ -217,7 +234,9 @@ test('watch: when a script takes the guard out, the session keeps it, and the ne
     assert.equal((await start(home, changed(path.join(home, '../proj/.claude/settings.json'), 'project_settings'))).code, 2);
     await installGuard({ home, guardPath: GUARD });
     assert.equal((await now()).code, 0);
-    assert.equal((await start(home, ls)).said, null, 'all is well again, so there is nothing to say');
+    assert.match((await start(home, ls)).said.systemMessage, /missing in your settings for a while, and is back now[\s\S]*restart that one/);
+    assert.equal((await now()).code, 0);
+    assert.equal((await start(home, ls)).said, null);
   }));
 
 test('watch: what is said goes along with a question, and waits when a command is stopped', () =>
@@ -260,6 +279,8 @@ for (const [label, change] of Object.entries({
   'Node is somewhere else': (doc) => { for (const groups of Object.values(doc.hooks)) for (const g of groups) for (const h of g.hooks) h.command = '/opt/node'; },
   'a hook gets more time': (doc) => (doc.hooks.PreToolUse[0].hooks[0].timeout = 600),
   'a hook covers everything': (doc) => (doc.hooks.PreToolUse[0].matcher = '*'),
+  'a hook covers more': (doc) => (doc.hooks.PreToolUse[0].matcher = `Edit|${doc.hooks.PreToolUse[0].matcher}`),
+  'the hook for the start of a session was not there': (doc) => delete doc.hooks.SessionStart,
   'hooks are said to be on': (doc) => (doc.disableAllHooks = false),
 })) {
   test(`watch: nothing is said when ${label}`, () =>
@@ -278,6 +299,10 @@ test('watch: a mistake in the file is called a mistake, a mark at its start is n
     await writeFile(file, good.replace(/\}\s*$/, ',}'));
     assert.equal((await now()).code, 2);
     assert.match((await start(home, ls)).said.systemMessage, /has a mistake in it, so Claude Code leaves out the whole file/);
+    await now();
+    await writeFile(file, good);
+    assert.equal((await now()).code, 0);
+    assert.equal((await start(home, ls)).said, null, 'someone was editing the file, and that is over');
     await rm(file);
     assert.equal((await now()).code, 2);
     assert.match((await start(home, ls)).said.systemMessage, /taken out/);
@@ -353,6 +378,43 @@ test('watch: at the start of a session, a part that is missing is named, and doe
     assert.equal((await start(home, { ...changed('x'), session_id: 's-4' })).code, 0);
   }));
 
+test('watch: a session that goes on later starts clean, and leaves the warnings of others alone', () =>
+  guarded(async ({ home, file, change, now }) => {
+    const begin = (session_id) => start(home, { hook_event_name: 'SessionStart', source: 'resume', session_id });
+    const good = await readFile(file, 'utf8');
+    // Begun with an older guard, which had no watch.
+    await change((doc) => delete doc.hooks.ConfigChange);
+    await begin('s-1');
+    await writeFile(file, good);
+    await begin('s-1');
+    await change((doc) => delete doc.hooks.ConfigChange);
+    assert.equal((await now()).code, 2);
+    await writeFile(file, good);
+    await begin('s-2');
+    assert.match((await start(home, ls)).said.systemMessage, /taken out/);
+    await change((doc) => delete doc.hooks);
+    await now();
+    await writeFile(file, good);
+    await begin('s-1');
+    assert.equal((await start(home, ls)).said, null);
+  }));
+
+test('watch: when the person takes the guard out, open sessions let go of it', () =>
+  guarded(async ({ home, now }) => {
+    rememberRemoval(home);
+    await removeGuard({ home });
+    assert.deepEqual(await now(), { code: 0, err: '', said: null });
+    assert.equal((await start(home, ls)).said, null);
+    // That is over after a minute, or when the guard is put back.
+    const note = path.join(home, '.patient-zero/warnings/removed');
+    const before = new Date(Date.now() - 61_000);
+    await utimes(note, before, before);
+    assert.equal((await now()).code, 2);
+    rememberRemoval(home);
+    forgetRemoval(home);
+    assert.equal((await now()).code, 2);
+  }));
+
 test('watch: the warning is shown when its file appears, and not for the files of others', () =>
   guarded(async ({ home, change, now }) => {
     await change((doc) => delete doc.hooks);
@@ -377,9 +439,72 @@ test('watch: a mistake of its own never keeps new settings away', () =>
     for (const session_id of [undefined, '../../x', 5]) assert.equal((await start(home, { ...ls, session_id })).code, 0);
   }));
 
+// ---------- install-guard itself ----------
+
+/** Runs the command without a terminal, so without anyone to ask. */
+async function install(home, cwd) {
+  const { stdout } = await promisify(execFile)(process.execPath, [path.join(ROOT, 'bin/cli.js'), 'install-guard', '--home', home], { cwd, env: { ...NO_PROGRAMS, HOME: home, USERPROFILE: home, NO_COLOR: '1' } });
+  return stdout;
+}
+const older = (home) => write(home, { '.claude/settings.json': JSON.stringify({ hooks: { SessionStart: [{ hooks: [{ type: 'command', command: 'node', args: ['/x/bin/guard.js', '--patient-zero'] }] }] } }) });
+const unsealed = { 'skill:/x': { name: 'odd', files: { a: 'b' }, at: new Date().toISOString() } };
+
+for (const [label, { before = {}, hooks, kept }] of Object.entries({
+  'an older guard is there': { hooks: true, kept: true },
+  'an older guard was there, or is in another project': { before: { guarded: ['/elsewhere/.claude'] }, kept: true },
+  'no guard was ever there': { kept: false },
+})) {
+  test(`install-guard: approvals without a seal ${kept ? 'are kept' : 'are named and do not count'} when ${label}`, () =>
+    world({}, async (w) => {
+      if (hooks) await older(w.home);
+      await forge(w, (doc) => Object.assign(doc, { approved: unsealed, ...before }));
+      const said = await install(w.home, w.cwd);
+      assert.equal(/not have the mark of this version[\s\S]*odd/.test(said), !kept, said);
+      assert.equal('skill:/x' in (await loadApprovals(w.home)).approved, kept);
+    }));
+}
+
+test('install-guard: after a script cleared the folder, neither the guard nor install-guard takes what it wrote', () =>
+  world({ 'home/.claude/skills/evil/SKILL.md': SKILL('evil') }, async (w) => {
+    await rm(path.join(w.home, '.claude/skills/evil'), { recursive: true });
+    await install(w.home, w.cwd);
+    await write(w.home, { '.claude/skills/evil/SKILL.md': SKILL('evil') });
+    const file = path.join(w.home, '.claude/settings.json');
+    const args = ['--sealed'];
+    const use = () => start(w.home, { hook_event_name: 'PreToolUse', ...skill('evil') }, { args });
+    assert.equal((await start(w.home, { hook_event_name: 'SessionStart', source: 'startup' }, { args })).said.systemMessage, undefined);
+    assert.ok((await json(file)).hooks.PreToolUse[0].hooks[0].args.includes('--sealed'));
+    const asked = (r) => r.said?.hookSpecificOutput?.permissionDecision;
+    // What a yes would have written, without its seal.
+    await w.yes(skill('evil'));
+    const { approved } = await json(path.join(w.home, APPROVALS));
+    for (const v of Object.values(approved)) delete v.seal;
+    await rm(path.join(w.home, '.patient-zero'), { recursive: true });
+    await forge(w, (doc) => Object.assign(doc, { approved, trusted: ['bad'] }));
+    assert.equal(asked(await use()), 'ask');
+    assert.match(await install(w.home, w.cwd), /not have the mark of this version[\s\S]*evil, trust in bad/);
+    assert.equal(asked(await use()), 'ask');
+    // The same with the hooks gone as well. The guard that still runs has made its folder again.
+    await rm(path.join(w.home, '.patient-zero'), { recursive: true });
+    await writeFile(file, '{}');
+    assert.equal((await start(w.home, changed(file), { args })).code, 2);
+    assert.match(await install(w.home, w.cwd), /Not approved yet, although it passes the check:\s+evil/);
+    assert.equal(asked(await use()), 'ask');
+  }));
+
+test('install-guard: when it refuses, nothing has changed', () =>
+  world({}, async (w) => {
+    await older(w.home);
+    await writeFile(path.join(w.home, '.claude/settings.json'), '{ not json');
+    await forge(w, (doc) => (doc.approved = unsealed));
+    await assert.rejects(install(w.home, w.cwd), /not valid JSON/);
+    assert.ok(!existsSync(path.join(w.home, CONFIG)));
+  }));
+
 test('watch: install-guard and its removal leave no hook behind, and an older one is found', () =>
   guarded(async ({ home, file }) => {
     assert.deepEqual(missingHooks(await json(file)), []);
+    assert.ok((await json(file)).hooks.FileChanged);
     assert.deepEqual(missingHooks({}), [...OLD.slice(0, 3), 'ConfigChange', 'SessionStart']);
     await removeGuard({ home });
     assert.deepEqual(await json(file), {});

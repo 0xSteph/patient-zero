@@ -242,7 +242,7 @@ It stops the action if it fails, times out or is missing. It ignores `NODE_OPTIO
 
 Some skills have no files on your machine, such as those served by an MCP server. Their content can't be seen and may change at any time, so a yes to one counts for that session and project only, and for 24 hours at most.
 
-**Where it looks for a skill:** your home folder, the project and its subfolders (see below), the main checkout of a git worktree, installed plugins, the machine-wide folder, and `additionalDirectories` in settings. Claude Code does not tell hooks about folders added with `--add-dir`, so add those yourself as `folders` in `~/.patient-zero/config.json`:
+**Where it looks for a skill:** your home folder, the project and its subfolders (see below), the main checkout of a git worktree, installed plugins, the machine-wide folder, and `additionalDirectories` in settings. Claude Code does not tell hooks about folders added with `--add-dir`, so add those yourself as `folders` in `~/.patient-zero/config.json`. If the file is already there, add this line to it and leave the rest as it is:
 
 ```json
 { "folders": ["/home/me/shared-tools"] }
@@ -270,7 +270,7 @@ A package can turn out to be malware after you approved it. Before every call, a
 
 Some changes are not noticed beforehand: those by a script or a program for managing dotfiles, by `git pull` or a switch to another branch, by an archive that is unpacked in the project itself, by a patch in a file that was there before the command, and by a command in a spelling the guard cannot follow. If one of these takes the guard out, [you are told afterwards](#when-a-script-changes-the-guard-or-the-approvals).
 
-`revoke` takes the same names as `approve`, also a path or the name of a link. It also forgets the installs you allowed in the last day, and running `install-guard` again leaves out what you took back. Only a new yes from you brings the approval back. With `revoke plugin:skill`, only the skill in that plugin loses its approval. An MCP server whose settings can't be found is remembered like a skill without files.
+`revoke` takes the same names as `approve`, also a path or the name of a link. It also forgets the installs you allowed in the last day, and running `install-guard` again leaves out what you took back. Only a new yes from you brings the approval back, or an older copy of the approvals file that is put back. With `revoke plugin:skill`, only the skill in that plugin loses its approval. An MCP server whose settings can't be found is remembered like a skill without files.
 
 **With permission prompts off** (`bypassPermissions`), nobody can be asked, so the guard stops everything it would ask about. The message says what you can do yourself: the `patient-zero approve` command for something that is installed, or running an install or a change to the settings in your own terminal.
 
@@ -281,21 +281,23 @@ Claude cannot approve anything itself: `patient-zero approve`, `trust` and `inst
 The guard sees commands and not what a script does. A script that Claude writes and then runs can change any of your files, also to get rid of a question that is in its way. Two things make sure that this does not go unnoticed:
 
 - **An approval only counts when patient-zero wrote it.** Each has a seal, made from what it says and where it is for. One that a script added or changed has none that fits. You are asked as if you never approved it, and the question says that there is one on file. The same goes for the people and folders you trust. `patient-zero approvals` and the start of a session list what does not count, and `install-guard` asks what to do with it.
-- **The guard notices when it is taken out of the settings.** That is when its hooks are gone, no longer stop anything or cover less, when `disableAllHooks` is set, or when the file gets a mistake for which Claude Code leaves out all of it. The session that is open then keeps the guard it has, and you are told with the next command that Claude runs. If there is none, a message shows for a moment.
+- **The guard notices when something takes it out of the settings.** That is when its hooks are gone, no longer stop anything or cover less, when `disableAllHooks` is set, or when the file gets a mistake for which Claude Code leaves out all of it. The session that is open then keeps the guard it has, and you are told with the next command that Claude runs. If there is none, a message shows for a moment. You are also told when the guard was gone for a while and is back, since a session that was started in between runs without it.
 
-If you took the guard out yourself, restart Claude Code. Until you do, that session also ignores other changes to its settings, because Claude Code can only take over all of them or none.
+Until you restart Claude Code, that session also ignores other changes to its settings, because Claude Code can only take over all of them or none. When you take the guard out with `install-guard --remove`, open sessions let go of it as well. If you do it by editing the settings, restart Claude Code.
 
 What this does not cover:
 
-- **A program that was written to get around patient-zero.** The seals are no secret, so it can make them too, and it can change patient-zero itself. Only `install-guard --managed`, with patient-zero installed where your account cannot write, holds against that.
+- **A program that was written to get around patient-zero.** The seals are no secret, so it can make them too, and it can change patient-zero itself. With `install-guard --managed`, and patient-zero installed where your account cannot write, it cannot take the guard out or change it. It can still make up approvals.
 - **The next session.** When the guard is out of the settings, no guard runs there, so nothing can warn you again. Act on the first message.
-- **A change while no session is open,** or that a script makes after the last one ended.
+- **A change while no session is open.**
+- **A script that clears everything in one go.** When it takes the guard out and then deletes `~/.patient-zero` or uninstalls patient-zero, the message can be gone before you see it.
+- **Other projects.** When the guard goes from your own settings, but the project you are in has one too, nothing is said, because this session keeps its guard.
 - **A permission rule that is saved in the open session,** for example with "don't ask again". Claude Code then reads all settings again without asking the guard, and it is gone from there on. The message comes with the next command, which is usually before that.
 - **Some mistakes in a settings file.** Claude Code leaves out the whole file for almost any value of the wrong kind, and the guard only knows the common ones.
 - **A hook that answers permission prompts for you** (`PermissionRequest`). It may answer those of the guard as well.
 - **Codex.** Approvals without a seal don't count there either, but nothing watches its settings.
 
-The seals start with the first `install-guard` of a version that has them. It keeps everything you approved before. In an account that only has the machine-wide guard of an administrator, run `install-guard` once as well to get them. An older copy of patient-zero on the same machine, for example with another version of Node, writes approvals without a seal, and those are asked about once more.
+The seals start with the first `install-guard` of a version that has them. It keeps everything you approved before, when a guard was there. Otherwise it lists the approvals and asks whether to keep them. In an account that only has the machine-wide guard of an administrator, run `install-guard` once as well to get them. An older copy of patient-zero on the same machine, for example with another version of Node, writes approvals without a seal, and those are asked about once more.
 
 ### The second opinion in the guard
 

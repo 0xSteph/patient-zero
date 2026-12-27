@@ -104,7 +104,7 @@ test('installer: the hook starts without a shell, so quoting cannot break it', (
     await installGuard({ home, guardPath: GUARD });
     const { hooks } = JSON.parse(await readFile(path.join(home, '.claude/settings.json'), 'utf8'));
     for (const [event, [{ hooks: [hook] }]] of Object.entries(hooks)) {
-      assert.deepEqual(hook.args.slice(-2), [GUARD, '--patient-zero'], event);
+      assert.deepEqual(hook.args.slice(-3), [GUARD, '--sealed', '--patient-zero'], event);
       assert.ok(path.isAbsolute(hook.command));
       const r = spawnSync(hook.command, hook.args, { input: '{"tool_name":"Bash","tool_input":{"command":"ls"}}' });
       assert.equal(r.status, 0, String(r.stderr));

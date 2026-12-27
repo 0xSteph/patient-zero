@@ -55,7 +55,7 @@ export async function updateApprovals(home, change) {
   return updateState(approvalsFile(home), (saved) => {
     const doc = approvalsIn(saved);
     const before = { ...doc.approved };
-    const seals = needsSeals(saved, config);
+    const seals = needsSeals(saved, config) || hasNothing(doc);
     const result = change(doc);
     for (const [key, approval] of Object.entries(doc.approved)) {
       if (!stillCounts(approval)) delete doc.approved[key];
@@ -75,16 +75,24 @@ export async function updateApprovals(home, change) {
  * changed there, has none that fits, so it does not count and the person is asked. This is no secret: a program written
  * against patient-zero can make one too. The seals are for everything that is not.
  *
- * install-guard switches them on for an account, in config.json. That is not done by the version of the program, because
- * after an update everything approved before would stop counting. Where that file is gone, a seal in the other one still tells.
+ * install-guard switches them on for an account, in config.json, and so does the first answer when there is nothing yet. That
+ * is not done by the version of the program, because after an update everything approved before would stop counting. Where
+ * that file is gone, a seal in the other one still tells, and where both are, the guard's own command line does.
  */
-const sealOf = (key, approval = {}) => {
-  const { seal, ...rest } = approval;
+const sealOf = (key, approval) => {
+  const { seal, ...rest } = approval ?? {};
   return createHash('sha256').update(`patient-zero ${key}\n${JSON.stringify(rest)}`).digest('hex');
 };
 const isSealed = (key, approval) => approval?.seal === sealOf(key, approval);
 const sealed = (key, approval) => ({ ...approval, seal: sealOf(key, approval) });
 const needsSeals = (saved, config) => Boolean(config.sealed) || Object.values(saved.approved ?? {}).some((v) => v?.seal !== undefined);
+const hasNothing = ({ approved, trusted }) => !Object.values(approved).some(stillCounts) && trusted.every((t) => DEFAULT_TRUSTED.includes(t));
+
+/** For a guard that was installed with the seals on. When they are off now, somebody cleared the folder, and what is there since has none. */
+export async function keepSealsOn(home) {
+  const [saved, config] = await Promise.all([approvalsFile(home), configFile(home)].map(readState));
+  if (!needsSeals(saved, config)) await sealApprovals(home, 'leave');
+}
 
 /** Everything in the file that has no seal, also before they are switched on. */
 export async function withoutSeal(home) {
@@ -120,7 +128,7 @@ export async function sealApprovals(home, what) {
   });
 }
 
-/** Trust is a list of names, so its seals are kept apart. `isIt` finds the other spellings of the same account. */
+/** Trust is a list of names, so its seals are kept apart. To be called before the list changes. `isIt` finds the other spellings of the same account. */
 export async function sealTrust(home, value, on, isIt) {
   await ifSealed(home, (seals) => {
     for (const t of Object.keys(seals.trusted)) if (isIt(t)) delete seals.trusted[t];
@@ -132,7 +140,8 @@ export async function sealTrust(home, value, on, isIt) {
 export const rememberGuarded = (home, folder) => ifSealed(home, (seals) => void (seals.guarded = [...new Set([...seals.guarded, folder])]));
 
 async function ifSealed(home, change) {
-  if ((await withoutSeal(home)).on) await updateSeals(home, change);
+  const { on, names } = await withoutSeal(home);
+  if (on || names.length === 0) await updateSeals(home, change);
 }
 
 const updateSeals = (home, change) => updateState(configFile(home), (doc) => {

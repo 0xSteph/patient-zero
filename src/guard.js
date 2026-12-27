@@ -530,8 +530,8 @@ function approvesItself(command, cwd) {
   const parts = nestedCommands(command);
   if (parts.some(({ text }) => /(?:\bpatient-zero(?:@[\w.-]+)?|\bp0|patient-zero[\\/]bin[\\/]cli\.js["']?)\s+(?:approve|trust|install-guard)(?![\w.-])/.test(text))) return true;
   // A made-up event for the guard would be recorded as an answer of the person.
-  if (parts.some(({ text }) => /patient-zero[\\/](?:bin[\\/]guard|src[\\/]approv[\w-]*)(?:\.js)?(?![\w.-])/.test(text))) return true;
-  if (guardCommands(command, cwd).some((name) => /^(?:approve|trust|install-guard|\?)$/.test(name))) return true;
+  if (parts.some(({ text }) => /patient-zero[\\/]bin[\\/]guard(?:\.js)?(?![\w.-])|node_modules[\\/]patient-zero[\\/]src[\\/]approv/.test(text))) return true;
+  if (guardCommands(command, cwd).some((name) => /^(?:approve|trust|install-guard|guard|\?)$/.test(name))) return true;
   // Python can pretend to be a terminal, which is what these commands ask for.
   return [/\bpty\b/, /\bpatient-zero\b/, /\b(?:approve|trust|install-guard)\b/].every((re) => re.test(command.text));
 }
@@ -775,7 +775,7 @@ async function lookUpCalled(event, ctx) {
 }
 
 /** Someone who did approve it, with an older copy of patient-zero for example, wonders why this is asked. Anyone else has to know. */
-const notByUs = (approval) => (approval ? ['  Careful      an approval for it is on file, but patient-zero did not write that one, so it does not count. If you don\'t know this, say no'] : []);
+const notByUs = (approval) => (approval ? ['  Careful      the file with your approvals has one for it that this copy of patient-zero did not write, so it does not count. If you did not approve it yourself, say no'] : []);
 
 export async function checkServer(s, { approved, trusted, unsealed }, ctx) {
   const words = [s.command, ...s.args];

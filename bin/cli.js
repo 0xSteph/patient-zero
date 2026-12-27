@@ -27,8 +27,9 @@ import { loadApprovals, loadConfig, setAi, stillCounts } from '../src/approvals.
 import { approve, approveExisting, askInTerminal, needPerson, revoke, sealExisting, setTrust } from '../src/approve-cli.js';
 import { describe } from '../src/capabilities.js';
 import { claudeDirFrom, otherClaudeDir, useClaudeDir } from '../src/claude-dir.js';
-import { hasGuard, installGuard, MIN_CLAUDE_CODE, removeGuard } from '../src/guard-installer.js';
+import { assertPermanent, hasGuard, installGuard, MIN_CLAUDE_CODE, removeGuard } from '../src/guard-installer.js';
 import { realHome, runGuard } from '../src/guard-run.js';
+import { forgetRemoval, rememberRemoval } from '../src/guard-watch.js';
 import { checkStarted, judgeFolder } from '../src/judge.js';
 import { within } from '../src/paths.js';
 import { execProgram } from '../src/programs.js';
@@ -473,7 +474,7 @@ async function runApprovals() {
   const rows = Object.entries(approved).map(([key, v]) => `  ${key.split(':')[0].padEnd(8)}${clean(v.name).padEnd(32)}${String(v.at).slice(0, 10)}${stillCounts(v) ? '' : '  expired'}`);
   print(`${rows.length > 0 ? `Approved\n${rows.sort().join('\n')}` : 'Nothing approved yet.'}\n\nTrusted: ${trusted.map(shown).join(', ') || 'nobody'}\n`);
   const others = [...Object.values(unsealed).map((v) => String(v.name)), ...unsealedTrust.map((t) => `trust in ${t}`)];
-  if (others.length > 0) print(pc.yellow(`\nAlso in the file, but not written by patient-zero, so it does not count:\n  ${others.map(shown).join(', ')}\nTo settle this, run "patient-zero install-guard" again.\n`));
+  if (others.length > 0) print(pc.yellow(`\nAlso in the file, but not written by patient-zero, so it does not count:\n  ${others.map(shown).join(', ')}\nTo keep or remove them, run "patient-zero install-guard" again, with the options you used before.\n`));
 }
 
 function runTrust(on) {
@@ -512,6 +513,7 @@ async function runInstallGuard(opts) {
     if (opts.remove) {
       needPerson('removing the guard');
       if (opts.agent === 'codex') return await runRemoveCodexGuard({ ...where, codexHome: codexHome(opts.home) });
+      rememberRemoval(home);
       const { removed, path: file } = await removeGuard(where);
       print(removed ? pc.green(`✅  Guard removed from ${file}\n`) : pc.dim(`No guard found in ${file}\n`));
       return;
@@ -576,16 +578,20 @@ async function runInstallCodexGuard(where, home, opts) {
 
 /** See `sealExisting`. Before the hooks, because the new ones expect it. */
 async function sealFirst(home, where, agent = 'claude') {
-  // This also finds a mistake in the settings, before anything is changed.
+  // These two also find what would stop the installation, before anything is changed.
+  assertPermanent(HERE, `patient-zero install-guard${agent === 'codex' ? ' --agent codex' : ''}`);
   const here = await (agent === 'codex' ? hasCodexGuard(where) : hasGuard(where));
+  forgetRemoval(home);
   // The approvals are for every guard of this account, so an older one somewhere else counts as well.
   const { home: own } = where;
   const others = [{}, { project: true }, { managed: true }].flatMap((place) => [() => hasGuard({ home: own, ...place }), ...(place.project ? [] : [() => hasCodexGuard({ home: own, codexHome: codexHome(own), ...place })])]);
-  const update = here || (await Promise.all(others.map((look) => look().catch(() => false)))).includes(true);
-  const list = (names) => `\npatient-zero did not write ${names.length > 1 ? 'these approvals' : 'this approval'} in its file. Something else did, or an older copy of patient-zero:\n  ${names.map(shown).join(', ')}\n`;
+  const guards = [here, ...(await Promise.all(others.map((look) => look().catch(() => null))))];
+  // One from before the seals can also be in another project, or be gone since. It wrote down that it was there.
+  const update = !guards.includes('sealed') && (guards.some(Boolean) || (await loadApprovals(home)).guarded.length > 0);
+  const list = (names) => `\n${names.length > 1 ? 'These approvals do' : 'This approval does'} not have the mark of this version. An older copy of patient-zero wrote ${names.length > 1 ? 'them' : 'it'}, or something else did:\n  ${names.map(shown).join(', ')}\n`;
   const inTerminal = process.stdin.isTTY && process.stdout.isTTY;
-  const left = await sealExisting(home, { update, confirm: inTerminal ? (names) => askInTerminal(`${list(names)}Keep ${names.length > 1 ? 'them' : 'it'}? With no, you are asked when it is used. [y/N] `) : undefined });
-  if (left.length > 0) print(pc.yellow(`${list(left)}So ${left.length > 1 ? 'they do' : 'it does'} not count, and you are asked when it is used.\n`));
+  const left = await sealExisting(home, { update, confirm: inTerminal ? (names) => askInTerminal(`${list(names)}Keep ${names.length > 1 ? 'them? With no, you are asked again when you use them.' : 'it? With no, you are asked again when you use it.'} [y/N] `) : undefined });
+  if (left.length > 0) print(pc.yellow(`${list(left)}${left.length > 1 ? 'They do not count. You are asked when you use them.' : 'It does not count. You are asked when you use it.'}\n`));
 }
 
 /** A machine-wide guard is for every account, so it is not told about the folders that this one has moved. */

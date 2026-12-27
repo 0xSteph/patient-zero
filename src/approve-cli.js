@@ -9,6 +9,7 @@ import { DOWNLOAD_AND_RUN } from './capabilities.js';
 import { claudeDir } from './claude-dir.js';
 import { collect } from './components.js';
 import { facts, inspect, isTrusted, malicious, modWarning, oddities, record } from './guard.js';
+import { watchFolder } from './guard-watch.js';
 import { judgePlugin } from './judge.js';
 import { checkServerPackage, commandsOf, describeServer, pluginServers, serverKey, serverName, serverParts, serversOnDisk } from './mcp-servers.js';
 import { within } from './mods.js';
@@ -280,13 +281,13 @@ export async function setTrust(what, on, { home, cwd, codexHome }) {
   if (installed) throw new Error(`"${what}" is also a ${installed} on this machine. To approve that: patient-zero approve ${what}. To trust everything from the GitHub account of that name: patient-zero trust github:${what}`);
   const value = owner ?? folder;
   const isIt = (t) => (owner ? t.toLowerCase() === owner.toLowerCase() : t === folder);
+  await sealTrust(home, value, on, isIt);
   const changed = await updateApprovals(home, (doc) => {
     const others = doc.trusted.filter((t) => !isIt(t));
     const known = others.length < doc.trusted.length;
     doc.trusted = on ? [...others, value] : others;
     return known !== on;
   });
-  await sealTrust(home, value, on, isIt);
   return { value, kind: owner ? 'GitHub account' : 'folder', ...(on ? {} : { changed }) };
 }
 
@@ -361,7 +362,9 @@ export async function approveExisting(iocs, { home, codexHome = path.join(home, 
   const review = [];
   const revoked = [];
   const { approved, trusted, revoked: takenBack, guarded } = await loadApprovals(home);
-  const first = !again && !guarded.includes(folder);
+  // A guard was running here, and nothing is known about it any more. The person is putting back what a script took out.
+  const wasCleared = guarded.length === 0 && (await stat(watchFolder(home)).then(() => true, () => false));
+  const first = !again && !wasCleared && !guarded.includes(folder);
   const arrived = ({ shared }) => !first || (shared && guarded.length > 0);
   const left = new Set(Object.keys(takenBack).map(locationOf));
   const add = (entry, name) => {

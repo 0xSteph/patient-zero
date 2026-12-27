@@ -13,12 +13,15 @@ import { setTimeout as sleep } from 'node:timers/promises';
  */
 
 const DAY_MS = 24 * 60 * 60_000;
-const RESTART = 'The guard still runs in this session until you restart Claude Code or save a permission rule. Until then, this session also ignores other changes to your settings.';
+const REMOVED_MS = 60_000;
+const RESTART = 'The guard still runs in this session until you restart Claude Code or save a permission rule, for example with "don\'t ask again". Until then, this session also ignores other changes to your settings.';
 const AGAIN = 'run "patient-zero install-guard" again in your own terminal, with the options you used before';
+const BACK = 'patient-zero: the guard was switched off or missing in your settings for a while, and is back now. It kept running in this session. If another Claude Code session was started in that time, it runs without the guard, so restart that one.';
+const MISTAKE = 'has a mistake in it, so Claude Code leaves out the whole file, and the guard with it.';
 
-const folder = (home) => path.join(home, '.patient-zero', 'warnings');
+export const watchFolder = (home) => path.join(home, '.patient-zero', 'warnings');
 /** Each session has its own, since another one can have other settings. */
-const fileOf = (home, session, kind) => (/^[\w-]{1,100}$/.test(session ?? '') ? path.join(folder(home), `${session}.${kind}`) : null);
+const fileOf = (home, session, kind) => (/^[\w-]{1,100}$/.test(session ?? '') ? path.join(watchFolder(home), `${session}.${kind}`) : null);
 
 export const warningFile = (home, session) => fileOf(home, session, 'txt');
 
@@ -33,6 +36,15 @@ export function readWarning(home, session) {
 
 export const forgetWarning = (home, session) => quietly(() => rmSync(warningFile(home, session), { force: true }));
 
+/**
+ * The person takes the guard out, which only works in a terminal. Open sessions then let go of it too. If they kept it, every
+ * command there would be stopped once patient-zero is uninstalled. Sessions notice within seconds, so this counts for a minute.
+ */
+const removedFile = (home) => path.join(watchFolder(home), 'removed');
+export const rememberRemoval = (home) => write(home, removedFile(home), '');
+export const forgetRemoval = (home) => quietly(() => rmSync(removedFile(home), { force: true }));
+const removedByPerson = (home) => quietly(() => Math.abs(Date.now() - statSync(removedFile(home)).mtimeMs) < REMOVED_MS) ?? false;
+
 function quietly(work) {
   try {
     return work();
@@ -44,7 +56,7 @@ function quietly(work) {
 function write(home, file, text) {
   if (!file) return;
   quietly(() => {
-    mkdirSync(folder(home), { recursive: true, mode: 0o700 });
+    mkdirSync(watchFolder(home), { recursive: true, mode: 0o700 });
     writeFileSync(file, text, { mode: 0o600 });
   });
 }
@@ -101,25 +113,29 @@ export async function lookForGuard({ home, moved, project, managedDir }) {
   };
 }
 
-/** At the start of a session: what is not there now was not taken out during it. */
+/** At the start of a session: only what is there now can be taken out during it. */
 export async function startWatching(event, where) {
   const { home } = where;
+  const { NEEDED } = await import('./guard-installer.js');
   const { missing, managed } = await lookForGuard(where);
   const id = event.session_id;
   if (managed) return {};
-  quietly(() => mkdirSync(folder(home), { recursive: true, mode: 0o700 }));
+  quietly(() => mkdirSync(watchFolder(home), { recursive: true, mode: 0o700 }));
   sweep(home);
-  // After /clear or a summary the same program goes on, perhaps with settings that it refused before.
+  // After /clear or a summary the same program goes on, perhaps without settings that it refused before.
   const isNew = !['clear', 'compact'].includes(event.source);
-  if (isNew && missing.length > 0) write(home, fileOf(home, id, 'known'), missing.join('\n'));
+  if (isNew) {
+    forgetWarning(home, id);
+    write(home, fileOf(home, id, 'hooks'), NEEDED.filter((e) => !missing.includes(e)).join('\n'));
+  }
   // Not in any file: someone starts it another way, such as with --settings.
   const notice = isNew && missing.length > 0 && missing.length < 5 ? `patient-zero: part of the guard is missing from your settings (${missing.join(', ')}), so it does not notice everything. That is so after an update, or when something changed them. To repair it, ${AGAIN}.` : null;
   return { notice, watch: missing.includes('ConfigChange') ? null : warningFile(home, id) };
 }
 
 function sweep(home) {
-  for (const name of quietly(() => readdirSync(folder(home))) ?? []) {
-    const file = path.join(folder(home), name);
+  for (const name of quietly(() => readdirSync(watchFolder(home))) ?? []) {
+    const file = path.join(watchFolder(home), name);
     quietly(() => Date.now() - statSync(file).mtimeMs > 7 * DAY_MS && rmSync(file, { force: true }));
   }
 }
@@ -127,16 +143,18 @@ function sweep(home) {
 /**
  * The settings changed. @returns {Promise<string|null>} what is wrong with them, for the person, or null when they can be used
  */
-export async function settingsChanged(event, { shown, ...where }) {
+export async function settingsChanged(event, where) {
+  const { shown } = await import('./text.js');
   const { home } = where;
   const id = event.session_id;
-  const known = (quietly(() => readFileSync(fileOf(home, id, 'known'), 'utf8')) ?? '').split('\n');
+  // Without this list the start of the session was not noticed, or the hook for it was not there.
+  const had = quietly(() => readFileSync(fileOf(home, id, 'hooks'), 'utf8'))?.split('\n');
   const look = async () => {
     const { missing, off, broken } = await lookForGuard(where);
-    const lost = missing.filter((e) => !known.includes(e));
-    if (off) return `patient-zero: ${shown(off)} now has "disableAllHooks", which switches this guard off. ${RESTART} If you did not do this, take that line out before you start another session.`;
-    if (lost.length > 0 && broken) return `patient-zero: ${shown(broken)} has a mistake in it, so Claude Code leaves out the whole file, and the guard with it. ${RESTART} Repair the file before you start another session.`;
-    return lost.length > 0 ? `patient-zero: the guard was taken out of your settings, or changed so that it no longer works${event.file_path ? ` (${shown(event.file_path)})` : ''}. ${RESTART} If you did not do this, ${AGAIN}, before you start another session.` : null;
+    const lost = removedByPerson(home) ? [] : missing.filter((e) => (had ? had.includes(e) : e !== 'SessionStart'));
+    if (off) return `patient-zero: ${shown(off)} now has "disableAllHooks", which switches this guard off. ${RESTART} If you did not do this, take that line out before you start another session. If you did, restart Claude Code.`;
+    if (lost.length > 0 && broken) return `patient-zero: ${shown(broken)} ${MISTAKE} ${RESTART} Repair the file before you start another session.`;
+    return lost.length > 0 ? `patient-zero: the guard was taken out of your settings, or changed so that it no longer works${event.file_path ? ` (${shown(event.file_path)})` : ''}. ${RESTART} If you did not do this, ${AGAIN}. Do that before you start another session. If you did, restart Claude Code.` : null;
   };
   let wrong = await look();
   // Somebody can be in the middle of writing the file.
@@ -144,7 +162,10 @@ export async function settingsChanged(event, { shown, ...where }) {
     await sleep(250);
     wrong = await look();
   }
+  const waiting = readWarning(home, id);
   if (wrong) write(home, warningFile(home, id), wrong);
+  // Nobody has heard of it yet. A mistake is what someone makes who edits the file by hand, and that is over.
+  else if (waiting && !waiting.includes(MISTAKE)) write(home, warningFile(home, id), BACK);
   else forgetWarning(home, id);
   return wrong;
 }
