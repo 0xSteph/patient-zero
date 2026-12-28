@@ -164,7 +164,7 @@ It works out everything that `npm install` or `pnpm install` would pull in and c
 ## GitHub Action and pre-commit hook
 
 ```yaml
-- uses: 0xSteph/patient-zero@v0.7.0
+- uses: 0xSteph/patient-zero@v0.7.1
   with:
     fail-on: medium   # critical | high | medium | low | info
 ```
