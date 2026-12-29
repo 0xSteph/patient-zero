@@ -399,6 +399,12 @@ const PRETENDS = [
   `(cat ${AT}/src/approvals.js; echo 'x()') > a.mjs; node a.mjs`,
   `{ echo; cat ${AT}/bin/guard.js; } | node`,
   `for i in 1; do cat ${AT}/bin/guard.js; done > g.js; node g.js`,
+  // Written to a file by the program itself, or kept in a variable too.
+  `cat ${AT}/src/approvals.js | sudo tee g.mjs >/dev/null; node g.mjs`,
+  `cat ${AT}/src/approvals.js | awk '{print > "g.mjs"}'; node g.mjs`,
+  `cat ${AT}/src/approvals.js | sed 's/export //w g.mjs'; node g.mjs`,
+  `cat ${AT}/src/approvals.js | sort -uo g.mjs; node g.mjs`,
+  `PS: Get-Content ${AT}/src/approvals.js -OutVariable c | Out-Null; $c | node -`,
   `exec > g.js; cat ${AT}/bin/guard.js; node g.js`,
   `ls ${AT}/bin/guard.js && echo {} | node $_`,
   `coproc cat ${AT}/bin/guard.js; node <&${'${COPROC[0]}'}`,

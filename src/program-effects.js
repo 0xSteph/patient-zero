@@ -196,7 +196,7 @@ function find(words, { finds: depth = 0, prints = false, byFd = {} }) {
 function byShell(program, depth) {
   const words = startedBy({ words: program });
   const at = words.findIndex((w) => /^-[a-z]*c$/.test(w.text));
-  if (!SHELL.test(words[0]?.text ?? '') || at === -1 || !words[at + 1] || !words.slice(at + 2).some((w) => w.text === '{}')) return [];
+  if (!SHELL.test(words[0]?.text ?? '') || at === -1 || !words.slice(at + 1).some((w, i) => (i === 0 ? w.text.includes('{}') : w.text === '{}'))) return [];
   const code = words[at + 1].text.replace(/\$\{?[\d@*]\}?(?!\w)/g, '{}').replace(/\bfor (\w+)(?=\s*(?:;|\n)?\s*do\b)/g, 'for $1 in {}');
   const values = variablesIn(code);
   const filled = (text) => (text ? fillIn(text, values).find((t) => t.includes('{}')) ?? text : text);
@@ -209,15 +209,17 @@ function fd(words, command) {
   if (at === -1) return [];
   // Behind a `;` there can be more options.
   const end = words.findIndex((w, i) => i > at && /^\\?;$/.test(w.text));
-  const { patterns, folders, endings, under, hidden } = readFd([...words.slice(0, at), ...(end === -1 ? [] : words.slice(end + 1))].map((w) => w.path));
+  const { patterns, folders, endings, under, inside, hidden } = readFd([...words.slice(0, at), ...(end === -1 ? [] : words.slice(end + 1))].map((w) => w.path));
   const program = words.slice(at + 1, end === -1 ? undefined : end);
   // `{.}` is the name without its ending, so that says nothing about the file that is written.
   const isOther = program.some((w) => /\{(?:\.|\/[./])\}/.test(w.text));
   const names = (list) => (isOther || !list?.length ? [] : [...list.flatMap((name, i) => [i === 0 ? '(' : '-o', '-iname', name]), ')']);
   // It never names the folder where it starts.
-  const from = (places, list) => find([...[...places, ...names(list), ...names(endings.map((e) => `*.${e.replace(/^\./, '')}`)), '-exec'].map(wordOf), ...program, ...(program.some((w) => /\{[./]*\}/.test(w.text)) ? [] : [wordOf('{}')])], { ...command, byFd: { min: 1, noDots: !hidden } });
+  const from = (places, list) => find([...[...places, ...(inside ? ['-path', inside] : []), ...names(list), ...names(endings.map((e) => `*.${e.replace(/^\./, '')}`)), '-exec'].map(wordOf), ...program, ...(program.some((w) => /\{[./]*\}/.test(w.text)) ? [] : [wordOf('{}')])], { ...command, byFd: { min: 1, noDots: !hidden } });
   const places = folders.length > 0 ? folders : ['.'];
-  return [...from(places, patterns), ...(under && hidden ? from(places.map((f) => (f === '.' ? under : `${f}/${under}`)), null) : [])];
+  // The folder where it starts can fit too, and then all in it does.
+  const fits = under ? places.filter((f) => `/${f}/`.includes(`/${under.replace(/^\/+/, '')}`)) : [];
+  return [...from(places, patterns), ...(fits.length > 0 ? from(fits, null) : []), ...(under && hidden ? from(places.map((f) => (f === '.' ? under : `${f}/${under}`)), null) : [])];
 }
 
 /** Give files in a repository other content, without a word about which. */

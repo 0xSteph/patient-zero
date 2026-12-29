@@ -43,6 +43,8 @@ function looseNames(text) {
     if (sign !== '\\') return [sign];
     const next = text[i] ?? '';
     i += 1;
+    // `\x2e` and `\p{L}`
+    if (/[xuUpP]/.test(next)) throw new Error('not known');
     return /[bB<>AzZ]/.test(next) ? [''] : /[\w*?[\]{}\\]/.test(next) || next === '' ? ['?'] : [next];
   };
   const row = () => {
@@ -87,7 +89,7 @@ function asNames(text) {
 
 /** What the names end in that fit a regular expression for a whole path, such as `.*\.\(js\|ts\)`, or null when that takes more than a look at its end. */
 function endingsOf(pattern) {
-  if (/\$[\w({]|[`%]/.test(pattern)) return null;
+  if (/\$[\w({]|[`%]|\\[+?'`]/.test(pattern)) return null;
   const [, end] = /^(?:[^|\\]|\\[^|])*?\\\.((?:[^\\/.]|\\[^./])*)$/.exec(pattern) ?? [];
   // Some kinds write `(` for a letter and `\(` for a bracket, and others the other way round.
   return end ? (asNames(`^${end.replace(/\\([(|){}])/g, '$1').replace(/\$$/, '')}$`)?.filter((name) => name !== '') ?? null) : null;
@@ -246,7 +248,7 @@ function folderIn(pattern) {
 /**
  * The words of `fd` in front of `-x`. The first one that belongs to no option is the pattern, and folders come behind it.
  * @param {string[]} words
- * @returns {{ patterns: string[]|null, folders: string[], endings: string[], under: string|null, hidden: boolean }} a name has to fit one of the `patterns` for
+ * @returns {{ patterns: string[]|null, folders: string[], endings: string[], under: string|null, inside: string|null, hidden: boolean }} a name has to fit one of the `patterns` for
  *   `-iname`, which are null when nobody can tell. All in the folder `under` fits too. `hidden` when it goes into folders with a dot in front as well
  */
 export function readFd(words) {
@@ -277,11 +279,11 @@ export function readFd(words) {
   // With `-p` it has to fit the whole path, so the part behind the last `/` is about the name.
   const [, front, own] = /^(.*\/)?([^/]*)$/s.exec(asked);
   const part = isPath ? own : asked;
-  const isWhole = isPath && (!front || !own || /[[({]/.test(front));
+  const isWhole = isPath && (!front || !own || /[[({|]/.test(front));
   const patterns = isAny || isOpen || isFolder || isWhole ? null : isGlob ? withoutBraces(part) : isFixed ? [`${front ? '' : '*'}${part}*`] : asNames(front ? `^${part}` : part);
   const all = [...folders, ...bases.flatMap((base) => (folders.length > 0 ? folders.map((f) => `${base}/${f}`) : [base]))];
   // `-e $EXT` can be anything.
-  return { patterns, folders: all, endings: endings.some((e) => /[$`]/.test(e)) ? [] : endings, under: isPath && !isGlob && !asked.endsWith('$') ? folderIn(asked) : null, hidden: hidden || isOpen };
+  return { patterns, folders: all, endings: endings.some((e) => /[$`]/.test(e)) ? [] : endings, under: isPath && !isGlob && !asked.endsWith('$') ? folderIn(asked) : null, inside: isPath && !isGlob && !own && /^(?:[\w@/-]|\\?\.)+$/.test(front ?? '') ? `*${front.replace(/\\/g, '')}*` : null, hidden: hidden || isOpen };
 }
 
 const UNKNOWN = /^(?:\$\{[^}]*\}|\$\(\)|\$\w*|`[^`]*`|%\w+%)/;

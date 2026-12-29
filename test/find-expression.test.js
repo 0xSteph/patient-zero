@@ -108,16 +108,20 @@ test('fd: the pattern, the folders and the names are told apart', () => {
     // Nobody can tell what these fit, or how many words they are.
     ['(js|ts)* x', { folders: ['x'] }],
     ['(?i)set', {}],
+    ['settings\\x2ejson', {}],
+    ['\\p{L}+\\.json', {}],
+    ['-p settings\\.json$|skills/.*md$', {}],
     ['a(b', {}],
     ['-p [/]x', {}],
     ['-p src/.*js', { patterns: ['*js*'], under: 'src' }],
     ['-Fp src/a.js', { patterns: ['a.js*'], under: 'src/a.js' }],
     ['-p .*/\\.claude/skills', { patterns: ['skills*'], under: '.claude/skills' }],
+    ['-Hp \\.config/nvim/ ~', { folders: ['~'], under: '.config/nvim', inside: '*.config/nvim/*', hidden: true }],
     ['-H -e $EXT . x', { folders: ['x'], hidden: true }],
     ['-g a{b', {}],
     ['$ARGS', { folders: ['.', '$ARGS'], hidden: true }],
     ['$ARGS src', { folders: ['src', '$ARGS'], hidden: true }],
-  ]) assert.deepEqual(read(line), { patterns: null, folders: [], endings: [], under: null, hidden: false, ...wanted }, line);
+  ]) assert.deepEqual(read(line), { patterns: null, folders: [], endings: [], under: null, inside: null, hidden: false, ...wanted }, line);
 });
 
 test('find: a condition that is made to be slow gets an answer', () => {

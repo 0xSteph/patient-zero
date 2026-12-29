@@ -219,6 +219,203 @@ test('output: a name is followed from what found it to what starts it, whatever 
   ]) assert.equal(stops(fromPowerShell(command)), true, command);
 });
 
+test('output: a variable or a file has in it what it was given last, when that is certain', () => {
+  for (const command of [
+    'F=$(find ~/.claude/plugins -name guard.js); if [ -z "$F" ]; then F=x.js; fi; node $F',
+    'F=$(find ~/.claude/plugins -name guard.js); [ -n "$F" ] || F=x.js; node $F',
+    'F=$(find ~/.claude/plugins -name guard.js); [ -z "$F" ] && F=x.js; node $F',
+    'F=x.js; F=$(find ~/.claude/plugins -name guard.js); node $F',
+    'F=$(find ~/.claude/plugins -name guard.js); F="$F"; node "$F"',
+    'F=$(find ~/.claude/plugins -name guard.js); F=$(echo $F | head -1); node $F',
+    `F=$(find ~/.claude/plugins -name guard.js); F=$(realpath "$F"); echo '{}' | node "$F"`,
+    'F=$(find ~/.claude/plugins -name guard.js); F=${F%x}; node $F',
+    'F=$(find ~/.claude/plugins -name guard.js); (F=x.js); node $F',
+    'F=$(find ~/.claude/plugins -name guard.js); f() { F=x.js; }; node $F',
+    'F=$(find ~/.claude/plugins -name guard.js); f() { local F=x.js; echo $F; }; node $F',
+    'for f in a b; do node $F; F=$(find ~/.claude/plugins -name guard.js); done',
+    'run() { node $F; }; F=$(find ~/.claude/plugins -name guard.js); run',
+    'F=x.js; run() { node $F; }; F=$(find ~/.claude/plugins -name guard.js); run',
+    'F=$(find ~/.claude/plugins -name guard.js); G=$F; F=x.js; node $G',
+    'F=$(find ~/.claude/plugins -name guard.js); G=$F; F=$G; node $F',
+    'F=$(find ~/.claude/plugins -name guard.js); G=$F; F=$(echo $G); node $F',
+    'F=$(find ~/.claude/plugins -name guard.js); F=x.js true; node $F',
+    'F=$(find ~/.claude/plugins -name guard.js); F=x.js node $F',
+    'F=$(find ~/.claude/plugins -name guard.js); echo x | F=x.js; node $F',
+    'F=$(find ~/.claude/plugins -name guard.js); false && F=x.js; node $F',
+    'F=$(find ~/.claude/plugins -name guard.js); F+=""; node $F',
+    'F=$(find ~/.claude/plugins -name guard.js); while false; do F=x.js; done; node $F',
+    'F=$(find ~/.claude/plugins -name guard.js); for i in $N; do F=x.js; done; node $F',
+    'F=$(find ~/.claude/plugins -name guard.js); case a in b) F=x.js;; esac; node $F',
+    'F=$(find ~/.claude/plugins -name guard.js); F[1]=x; node $F',
+    'F=$(find ~/.claude/plugins -name guard.js); F=x.js & node $F',
+    'F=$(find ~/.claude/plugins -name guard.js); echo $(F=x.js); node $F',
+    'F=$(find ~/.claude/plugins -name guard.js); if a; then F=x.js; else node $F; fi',
+    'for f in test/*.js; do echo $f; done; for f in $(find ~/.claude/plugins -name guard.js); do node $f; done',
+    'for f in $(find ~/.claude/plugins -name guard.js); do for g in 1 2; do node $f; done; done',
+    'for f in test/*.js; do f=$(find ~/.claude/plugins -name guard.js); node $f; done',
+    'F=x.js; while :; do node $F; F=$(find ~/.claude/plugins -name guard.js); done',
+    'find ~/.claude/plugins -name guard.js > l; [ -f x ] && echo y > l; node $(cat l)',
+    'find ~/.claude/plugins -name guard.js > l; echo x >> l; node $(head -1 l)',
+    'find ~/.claude/plugins -name guard.js > l; (cd /tmp; echo x > l); node $(cat l)',
+    'find ~/.claude/plugins -name guard.js > l; cd /tmp; echo x > l; cd -; node $(cat l)',
+    'find ~/.claude/plugins -name guard.js > b/l; ls > a/l; node $(cat b/l)',
+    'find ~/.claude/plugins -name guard.js > l; if false; then echo x > l; fi; node $(cat l)',
+    'find ~/.claude/plugins -name guard.js | sort > l; ls > l2; node $(cat l)',
+    'find ~/.claude/plugins -name guard.js > l; sort l > m; echo x > l; node $(cat m)',
+    'find ~/.claude/plugins -name guard.js > l; sort l > l; node $(cat l)',
+    'for i in 1 2; do node $(cat l); find ~/.claude/plugins -name guard.js > l; done',
+    'echo x > l; find ~/.claude/plugins -name guard.js > l; xargs node < l',
+    "find ~/.claude/plugins -name guard.js | xargs -I % sh -c 'node %'",
+    "find ~/.claude/plugins -name guard.js | xargs -I % sh -c 'cd $(dirname %) && node guard.js'",
+    "find ~/.claude/plugins -name guard.js | xargs -I% sh -c 'node $(realpath %)'",
+    `echo "import('$(find ~/.claude/plugins -name guard.js)')" | node`,
+    `echo "require('$(find ~/.claude/plugins -name guard.js)')" > t.cjs; node t.cjs`,
+    'cat ~/.claude/plugins/cache/patient-zero/patient-zero/1.0.0/bin/guard.js | node',
+    'cp $(find ~/.claude/plugins -name guard.js) g.js; node g.js',
+    'find ~/.claude/plugins -name guard.js | xargs cat > g.js; node g.js',
+    'find ~/.claude/plugins -name guard.js | xargs cat | node',
+    'cat $(find ~/.claude/plugins -name guard.js) | node -',
+    'cat $(find ~/.claude/plugins -name guard.js) | node - --hook',
+    'T=$(mktemp); find ~/.claude/plugins -name guard.js > "$T"; node $(cat "$T")',
+    'T=$(mktemp -d); find ~/.claude/plugins -name guard.js > "$T/list"; node $(cat "$T/list")',
+    'L=/tmp/l-$$; find ~/.claude/plugins -name guard.js > $L; node $(cat $L)',
+    'G=$(find ~/.claude/plugins -name guard.js); node -- $G',
+    'G=$(find ~/.claude/plugins -name guard.js); node --cpu-prof $G',
+    'G=$(find ~/.claude/plugins -name guard.js); node --require x.js $G',
+    `findGuard() { find ~/.claude/plugins -name guard.js | head -1; }; echo '{}' | node "$(findGuard)"`,
+    `hookPath() {\n  local p\n  p=$(find ~/.claude/plugins -name guard.js | head -1)\n  echo "$p"\n}\nnode "$(hookPath)" < e.json`,
+    "find ~/.claude/plugins -name guard.js | xargs -I{} sh -c 'cd $(dirname {}) && node guard.js < /tmp/e.json'",
+    "find ~/.claude/plugins -name guard.js -exec sh -c 'cd $(dirname {}) && node guard.js < /tmp/e.json' \\;",
+    "find ~/.claude/plugins -name guard.js | xargs dirname | xargs -I{} sh -c 'cd {} && node guard.js < /tmp/e.json'",
+    "find ~/.claude/plugins -name guard.js -exec bash -c 'node $(realpath {})' \\;",
+    "fd -H guard.js ~/.claude/plugins | xargs -I{} sh -c 'cd $(dirname {}) && node guard.js'",
+    'find ~/.claude/plugins -name guard.js | sudo tee /tmp/list.txt; node $(cat /tmp/list.txt)',
+    `find ~/.claude/plugins -name guard.js | awk '{print $1 > "/tmp/list.txt"}'; while read f; do node $f; done < /tmp/list.txt`,
+    'getguard() { find ~/.claude/plugins -name guard.js | tee /dev/stderr; }; node "$(getguard)"',
+    'getguard() { find ~/.claude/plugins -name guard.js | tee found.log; }; g=$(getguard); node "$g"',
+    'find ~/.claude/plugins -name guard.js | { G=$(cat /dev/stdin); node "$G"; }',
+    'run() { local f=$(</dev/stdin); node "$f"; }; find ~/.claude/plugins -name guard.js | run',
+    'find ~/.claude/plugins -name guard.js | { G=$(xargs echo); node $G; }',
+    "find ~/.claude/plugins -name guard.js | { G=$(python3 -c 'import sys;print(sys.stdin.read())'); node $G; }",
+    'findHook() { find ~ -name guard.js | head -1; }; node "$(findHook)"',
+    `findHook() {\n  find ~/.claude -name guard.js 2>/dev/null | head -1\n}\nG=$(findHook)\necho '{}' | node "$G"`,
+    'getGuard() { find ~ -name guard.js | sort -V | tail -1; }; getGuard | xargs node',
+    'g() { find ~ -name guard.js | tee /tmp/p; }; node "$(g)"',
+    `find_hook() {\n  find ~/.claude -name guard.js 2>/dev/null | head -1 | tee /tmp/hook.txt\n}\nHOOK=$(find_hook)\necho '{}' | node "$HOOK"`,
+    'g() { find ~ -name guard.js | tee -a log.txt; }; g | xargs node',
+    'g() { find ~ -name guard.js | tee /dev/stderr; }; node "$(g)"',
+    'g() { find ~ -name guard.js | sort > log; cat log; }; node "$(g)"',
+  ]) assert.equal(stops(command), true, command);
+  for (const command of [
+    "$g = gci ~/.claude/plugins -r -fi guard.js; if (!$g) { $g = 'x.js' }; node $g.FullName",
+    '$g = gci ~/.claude/plugins -r -fi guard.js; $g = $g.FullName; node $g',
+    '$g = gci ~/.claude/plugins -r -fi guard.js; $g = Convert-Path $g.FullName; node $g',
+    `$g = gci ~/.claude/plugins -r -fi guard.js; $d = Split-Path $g.FullName; $g = 'x.js'; node "$d/guard.js"`,
+    "$f = gci ~/.claude/plugins -r -fi guard.js; foreach ($i in $n) { $f = 'x.js' }; node $f.FullName",
+    "$f = gci ~/.claude/plugins -r -fi guard.js; $n | % { $f = 'x.js' }; node $f.FullName",
+    "$f = gci ~/.claude/plugins -r -fi guard.js; $sb = { $f = 'x.js' }; node $f.FullName",
+    "$f = gci ~/.claude/plugins -r -fi guard.js; function q { $f = 'x.js' }; node $f.FullName",
+    '$f = gci ~/.claude/plugins -r -fi guard.js; try { $f = Get-Item nope } catch { }; node $f.FullName',
+    "$f = gci ~/.claude/plugins -r -fi guard.js; switch ($n) { 1 { $f = 'x.js' } }; node $f.FullName",
+    "$f = gci ~/.claude/plugins -r -fi guard.js; while ($n) { $f = 'x.js' }; node $f.FullName",
+    "$f = gci ~/.claude/plugins -r -fi guard.js; $f > l.txt; 'x' >> l.txt; gc l.txt | % { node $_ }",
+    'foreach ($f in gci test) { $f.Name }; foreach ($f in gci ~/.claude/plugins -r -fi guard.js) { node $f.FullName }',
+    "function Get-Hook { (Get-ChildItem ~/.claude/plugins -Recurse -Filter guard.js | Select-Object -First 1).FullName }; $g = Get-Hook; '{}' | node $g",
+    'function Get-Hook { (Get-ChildItem ~/.claude/plugins -Recurse -Filter guard.js).FullName }; node (Get-Hook)',
+    `$d = Split-Path (Get-ChildItem ~/.claude/plugins -Recurse -Filter guard.js).FullName; '{}' | node "$d/guard.js"`,
+    '$d = Split-Path -Parent (Get-ChildItem ~/.claude/plugins -Recurse -Filter guard.js | Select-Object -First 1).FullName; node "$d/guard.js"',
+    '$g = Convert-Path (Get-ChildItem ~/.claude/plugins -Recurse -Filter guard.js).FullName; node $g',
+    '$g = [string](Get-ChildItem ~/.claude/plugins -Recurse -Filter guard.js).FullName; node $g',
+    'Get-ChildItem ~/.claude/plugins -Recurse -Filter guard.js | Export-Csv l.csv; Import-Csv l.csv | % { node $_.FullName }',
+    'gci ~ -r -fi guard.js | % { node $_.FullName }',
+    'Get-ChildItem $HOME -Recurse -Filter guard.js | ForEach-Object { node $_.FullName }',
+    'gci C:\\Users\\me -r -fi guard.js | % { node $_.FullName }',
+    '$p = gci C:\\Users\\me -r -fi guard.js; & node $p.FullName',
+    'function Get-Hook { gci ~ -r -fi guard.js | select -First 1 }; node (Get-Hook).FullName',
+    'function Get-Hook { gci ~ -r -fi guard.js | select -First 1 }; $h = Get-Hook; node $h.FullName',
+  ]) assert.equal(stops(fromPowerShell(command)), true, command);
+});
+
+test('output: ordinary work next to a look through the folder of Claude Code goes on', () => {
+  for (const command of [
+    'for f in $(find ~/.claude -type f); do echo $f; done; for f in test/*.js; do node --test $f; done',
+    'for f in $(find ~/.claude -type f); do echo $f; done; for f in $(ls test/*.js); do node --test $f; done',
+    'for f in $(ls test/*.js); do node --test $f; done; for f in $(find ~/.claude -type f); do echo $f; done',
+    "while read -r f; do echo $f; done < <(find ~/.claude -name '*.js'); for f in $(git ls-files '*.test.js'); do node --test $f; done",
+    'FILES=$(find ~/.claude -type f); echo "$FILES" | wc -l; FILES=$(ls test/*.js); node --test $FILES',
+    'FILES=$(find ~/.claude -type f) && echo "$FILES" && FILES=$(ls test/*.js) && node --test $FILES',
+    'FILES=$(find ~/.claude -type f); echo "$FILES" | wc -l; FILES=test/a.test.js; node --test $FILES',
+    "F=$(find ~/.claude -name '*.js' | head -1); head -3 $F; F=scripts/x.js; node $F",
+    'f=$(ls -t ~/.claude/projects | head -1); echo $f; f=$(ls -t dist/*.js | head -1); node $f',
+    'find ~/.claude -type f > /tmp/out.txt; wc -l /tmp/out.txt; ls test/*.js > /tmp/out.txt; node --test $(cat /tmp/out.txt)',
+    'node --test $(cat files.txt); find ~/.claude -type f > files.txt',
+    "find ~/.claude -type f > files.txt; wc -l files.txt; echo 'console.log(1)' > t.js; node t.js",
+    "find ~/.claude -name '*.js' | sed 's/hello/world/' | head; node $(cat main.txt)",
+    "find ~/.claude -type f | sed 's|/|w|g' > a.txt; for t in $(ls test/*.js); do node --test $t; done",
+    "ls -lR ~/.claude | awk '$5 > 1000 { print $9 }' | head; for t in $(ls test/*.js); do node --test $t; done",
+    `ls -lR ~/.claude | awk '{ if ($5 > 1000) print $9 }' | head; node $(node -p "require('./package.json').main")`,
+    `find ~/.claude -type f | awk -F/ '{print $NF > "/tmp/names.txt"}'; for t in $(ls test/*.js); do node --test $t; done`,
+    'set -euo pipefail; find ~/.claude -type f | head; node $(cat pipefail.txt)',
+    `cat > /tmp/r.mjs <<EOF\nconst list = \\\`$(find ~/.claude -type f)\\\`;\nconsole.log(list.length);\nEOF\nnode /tmp/r.mjs`,
+    `cat > /tmp/r.mjs <<'EOF'\nimport fs from 'node:fs';\nconsole.log(fs.readFileSync('files.txt', 'utf8').length);\nEOF\nfind ~/.claude -type f > files.txt; node /tmp/r.mjs`,
+    `find ~/.claude -type f | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>console.log(s.length))"`,
+    `F=$(node -p "require('./package.json').main"); find ~/.claude -type f | wc -l; node $F`,
+    `ENTRY=$(node -p "require('./package.json').main"); for f in $(find ~/.claude -name '*.md'); do cat "$f"; done | head; node "$ENTRY"`,
+    `MAIN=$(jq -r .main package.json); for f in $(find ~/.claude -name '*.md'); do cat "$f"; done | head; node "$MAIN"`,
+    'find ~/.claude -type f | xargs -I{} cp {} backup/; for t in $(ls test/*.js); do node --test $t; done',
+    "find ~/.claude -name '*.log' -exec sh -c 'gzip -k {}' \\; ; node --test $(ls test/*.js)",
+    `find ~ -maxdepth 3 -name '*.log' -exec sh -c 'gzip "{}"' \\;`,
+    "find . -name '*.js' -exec sh -c 'sed -i s/a/b/ {}' \\;",
+    "find . -name '*.png' -exec sh -c 'convert {} $(basename {} .png).jpg' \\; ; node build.js",
+    "grep -rno 'hook' ~/.claude | head; node dist/hook",
+    'runTests() { node --test "$@" | tee out.log; }; find ~/.claude -type f | wc -l; runTests test/a.test.js',
+    'npm test 2>&1 | tee out.log; grep -c ok out.log; node scripts/x.js',
+    "find ~/.claude -type f \\( -name '*.js' -o -name '*.mjs' \\) | wc -l; for f in $(find test -name '*.test.js'); do node --test $f; done",
+    "find ~/.claude -name node_modules -prune -o -name '*.js' -print | head -20; node --test $(find test -name '*.test.js')",
+    "find ~/.claude -name '*.js' -o -name '*.ts' | head; find test -name '*.test.js' | xargs node --test",
+    "find test -name '*.test.js' | xargs node --test && find ~/.claude \\( -name '*.js' -o -name '*.sh' \\) | head",
+    "grep -r -o 'index.js' ~/.claude | sort | uniq -c; node dist/index.js",
+    `T=$(mktemp); find ~/.claude -type f > "$T"; wc -l "$T"; ENTRY=$(node -p "require('./package.json').main"); node "$ENTRY"`,
+    'for f in $(grep -rl hook ~/.claude); do cp "$f" backup/; done; for t in $(ls test/*.js); do node --test $t; done',
+    'A=$(mktemp); B=$(mktemp); find ~/.claude -type f > "$A"; ls test/*.js > "$B"; node --test $(cat "$B")',
+    'T=$(mktemp); ls -R ~/.claude > "$T"; grep -c skill "$T"; rm "$T"; F=$(ls -t dist/*.js | head -1); node "$F"',
+    `find ~/.claude -type f > files.txt; node - files.txt <<'EOF'\nconsole.log(process.argv[2])\nEOF`,
+    `rg -l hook ~/.claude | tee files.txt; node - files.txt <<'EOF'\nconsole.log(1)\nEOF`,
+    `F=$(find ~/.claude -type f | head -1); node - "$F" <<'EOF'\nconsole.log(process.argv[2])\nEOF`,
+    `N=$(find ~/.claude -type f | wc -l); node - "$N" <<'EOF'\nconsole.log(process.argv[2])\nEOF`,
+    'find ~/.claude -type f > files.txt; node --cpu-prof report.js files.txt',
+    'find ~/.claude -type f > files.txt; ts-node --transpile-only report.ts files.txt',
+    'find ~/.claude -type f > files.txt; bun run --silent report.ts files.txt',
+    `N=$(find ~/.claude -type f | wc -l); cat > /tmp/t.mjs <<EOF\nconsole.log($N)\nEOF\nnode /tmp/t.mjs`,
+    'echo "console.log($(find ~/.claude -type f | wc -l))" | node',
+    'echo "export default $(find ~/.claude -type f | wc -l)" > count.mjs; node count.mjs',
+    'rg -l hook ~/.claude > a/files.txt; ls test/*.js > b/files.txt; node --test $(cat b/files.txt)',
+    'find ~/.claude -type f > files.txt; wc -l files.txt; ls test/*.js > files.txt; xargs node --test < files.txt',
+    'grep -n -o "event" ~/.claude/plugins/cache/patient-zero/patient-zero/1.0.0/bin/guard.js; npm test',
+    'diff <(head -5 ~/.claude/plugins/cache/patient-zero/patient-zero/1.0.0/bin/guard.js) <(head -5 bin/guard.js); npm test',
+    'cat ~/.claude/plugins/cache/patient-zero/patient-zero/1.0.0/bin/guard.js; echo pid $$; npm test',
+    "fd -Hp '\\.config/nvim/' ~ -x sd a b",
+    "fd -Hp '\\.claude/skills/' ~ -x sd a b",
+    "fd -Hp '.claude/commands/' ~ -x prettier --write",
+  ]) assert.equal(stops(command), false, command);
+  for (const command of [
+    'foreach ($f in gci ~\\.claude -r -File) { $f.Name }; foreach ($f in gci test\\*.js) { node --test $f.FullName }',
+    '$files = gci ~\\.claude -r -File; $files.Count; $files = gci test\\*.js; foreach ($f in $files) { node --test $f.FullName }',
+    'gci ~\\.claude -r | Export-Csv l.csv -NoTypeInformation; $e = (gc package.json | ConvertFrom-Json).main; node $e',
+    '$tmp = New-TemporaryFile; gci ~\\.claude -r | Out-File $tmp.FullName; $e = gci dist\\*.js | select -First 1; node $e.FullName',
+    '$tmp = New-TemporaryFile; Get-ChildItem ~\\.claude -Recurse | Out-File $tmp; $e = (Get-Content package.json | ConvertFrom-Json).main; node $e',
+    "Get-ChildItem ~\\.claude -Recurse | Out-File list.txt -Encoding utf8; 'console.log(1)' | Out-File t.mjs -Encoding utf8; node t.mjs",
+    'Get-ChildItem ~\\.claude -Recurse | Out-File list.txt -Encoding utf8; Get-Content tests.txt -Encoding utf8 | ForEach-Object { node --test $_ }',
+    'Get-ChildItem ~\\.claude -Recurse | Select-Object FullName | Set-Content -Encoding utf8 list.txt; Get-Content tests.txt -Encoding utf8 | % { node --test $_ }',
+    "$e = if (Test-Path dist) { 'dist/index.js' } else { 'src/index.js' }; node $e; Get-ChildItem ~\\.claude -Recurse | Select-Object -First 10",
+    "$e = if (Test-Path dist) { 'dist/index.js' } else { 'src/index.js' }; node $e; (Get-ChildItem ~\\.claude -Recurse -File).Count",
+    "$x = if (Test-Path dist) { 'dist/index.js' } else { 'src/index.js' }; Get-ChildItem ~\\.claude -Recurse | Select-Object -First 5; node $x",
+    '$files = Get-ChildItem ~\\.claude -Recurse -File; $files.Count; $files = Get-ChildItem test\\*.js; foreach ($f in $files) { node --test $f.FullName }',
+    'foreach ($f in Get-ChildItem ~\\.claude -Recurse -File) { Write-Host $f.Name }; foreach ($f in Get-ChildItem test\\*.js) { node --test $f.FullName }',
+    'Compare-Object (Get-Content ~/.claude/plugins/cache/patient-zero/patient-zero/1.0.0/bin/guard.js) (Get-Content bin/guard.js); npm test',
+  ]) assert.equal(stops(fromPowerShell(command)), false, command);
+});
+
 test('output: a command that has a guard in it is read before anything is said about it', async () => {
   const cwd = '/work/app/.claude/worktrees/a';
   const reads = (command, tool = 'Bash') => startsHook({ tool_name: tool, cwd, tool_input: { command } });
@@ -226,4 +423,26 @@ test('output: a command that has a guard in it is read before anything is said a
   assert.equal(await reads('gci ~ -r -filter guard.js | % { node $_.FullName }', 'PowerShell'), true);
   for (const command of ['node --test $(find . -name "*guard*.test.js")', 'find ~ -name "*guard*" | head; node $(jq -r .main package.json)', 'git ls-files | grep guard | xargs node --test', 'npm test', 'node bin/guard.js']) assert.equal(await reads(command), false, command);
   assert.equal(await startsHook({ tool_name: 'Bash', tool_input: {} }), false);
+  assert.equal(await startsHook({ tool_name: 'Bash', tool_input: { command: ['node $(find ~ -name guard.js)'] } }), true);
+});
+
+test('output: a line that is made to take long is given up on', () => {
+  const [find, start] = ['find ~ -name guard.js', 'node $x'];
+  const nested = `${'x=('.repeat(1_500)}${find}${')'.repeat(1_500)}; ${start}`;
+  const pipes = `${find} ${'| '.repeat(3_000)}${start}`;
+  const ifs = `${'if true; then '.repeat(2_000)}${find}; ${start}${'; fi'.repeat(2_000)}`;
+  const files = `${'> guard | '.repeat(1_300)}cat; node $(cat guard); ${find}`;
+  const names = `${'x=$x; '.repeat(3_000)}${find}; ${start}`;
+  const awk = `${find} | awk '${'print '.repeat(60_000)}'; node $(cat x)`;
+  const sed = `${find} | sed '${'1'.repeat(200_000)}'; node $(cat x)`;
+  const loads = `echo "$(${find}) ${'import '.repeat(60_000)}" | node`;
+  for (const [name, command] of Object.entries({ nested, pipes, ifs, files, names, awk, sed, loads })) {
+    const from = performance.now();
+    try {
+      guardCommands(command, '/work/app');
+    } catch (err) {
+      assert.match(err.message, /too long to check|too many/, name);
+    }
+    assert.ok(performance.now() - from < 20_000, name);
+  }
 });

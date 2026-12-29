@@ -52,7 +52,9 @@ export async function runCodexHook(raw, args) {
   const home = option(args, '--home') ?? realHome();
   const codexHome = option(args, '--codex-home') ?? path.join(home, '.codex');
   const moved = option(args, '--claude-dir') ?? null;
-  if (!isRelevant(event, codexHome, home, moved) && !(await startsHook(event).catch(() => true))) return finish(0);
+  // Codex calls every shell Bash.
+  const isStart = async () => event.tool_name === 'Bash' && startsHook({ ...event, tool_name: process.platform === 'win32' ? 'PowerShell' : 'Bash' }).catch(() => true);
+  if (!isRelevant(event, codexHome, home, moved) && !(await isStart())) return finish(0);
   useClaudeDir(home, moved);
 
   const name = event.hook_event_name;

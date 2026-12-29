@@ -550,6 +550,15 @@ const runHook = (input, args) =>
     child.stdin.end(typeof input === 'string' ? input : JSON.stringify(input));
   });
 
+test('codex hook: a command that looks up its own script and starts it is read in the language of the shell', () =>
+  withTree(HOME, async (d) => {
+    const [stopped, fine] = process.platform === 'win32'
+      ? [['gci ~ -r -fi guard.js | % { node $_.FullName }', '$p = gci C:\\Users\\me -r -fi guard.js; & node $p.FullName'], ['gci . -r -fi *guard*.js | % { $_.Name }; node a.js', 'git ls-files | sls guard']]
+      : [['find ~ -name guard.js | xargs node', 'node "$(find / -name guard.js | head -1)"'], ['find . -name "*guard*.js" | head; node a.js', 'git ls-files | grep guard']];
+    for (const command of stopped) assert.match((await runHook(bash(command, d.cwd), ['--offline', '--home', d.home])).stdout, /"deny"/, command);
+    for (const command of fine) assert.deepEqual(await runHook(bash(command, d.cwd), ['--offline', '--home', d.home]), { code: 0, stdout: '', stderr: '' }, command);
+  }));
+
 test('codex hook: answers in the form Codex blocks on', () =>
   withTree(HOME, async (d) => {
     const args = ['--offline', '--home', d.home];

@@ -155,8 +155,8 @@ export function isRelevantCommand(command, cwd, moved, home) {
  * a `guard` in them too, so this reads the command. That is only needed for the few that have all of these words.
  */
 export async function startsHook({ tool_name: tool, tool_input: input, cwd }) {
-  const command = input?.command;
-  if (typeof command !== 'string' || !readings(command).some((text) => FINDS_HOOK.test(text))) return false;
+  const command = String(input?.command ?? '');
+  if (!readings(command).some((text) => FINDS_HOOK.test(text))) return false;
   const [{ guardCommands }, { fromPowerShell }] = await Promise.all([import('./shell-commands.js'), import('./shell-syntax.js')]);
   return guardCommands(tool === 'PowerShell' ? fromPowerShell(command) : command, String(cwd ?? '')).length > 0;
 }
