@@ -14,7 +14,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: 0xSteph/patient-zero@v0.7.1
+      - uses: 0xSteph/patient-zero@v0.8.0
         with:
           fail-on: medium   # critical | high | medium | low | info
 

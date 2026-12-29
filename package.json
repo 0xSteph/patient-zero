@@ -1,6 +1,6 @@
 {
   "name": "patient-zero",
-  "version": "0.7.1",
+  "version": "0.8.0",
   "description": "Security scanner and gatekeeper for Claude Code. Checks agent skills, plugins and MCP servers before they are used, and finds known npm and PyPI supply chain attacks.",
   "type": "module",
   "bin": {
