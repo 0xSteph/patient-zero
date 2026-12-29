@@ -188,6 +188,16 @@ for (const [label, list] of Object.entries(EVERYDAY)) {
   test(`everyday: ${label}`, () => world(TREE, async (w) => assert.deepEqual(await others(w, list), [])));
 }
 
+// On a Mac, the folder for temporary files is such a link too.
+test('everyday: a home folder behind a link is judged like any other', () =>
+  world({ 'a/b/me/x': '', 'a/b/me/.claude/settings.json': '{}', 'a/b/me/.patient-zero/approvals.json': '{}' }, async (w) => {
+    w.home = path.join(w.dir, 'me');
+    await symlink(path.join(w.dir, 'a/b/me'), w.home, 'junction');
+    const clean = ['find ~ -name node_modules -type d -prune -exec rm -rf {} +', 'find ~ -maxdepth 2 -type f -name "*.txt" -delete', 'fd . ~ -x rm', 'fd -HI .DS_Store ~ -X rm', 'find a -name "*.log" -delete'];
+    const real = slashes(path.join(w.dir, 'a/b/me'));
+    assert.deepEqual(await others(w, [['allow', '.', [...clean, ...clean.map((c) => c.replace('~', real))]], ['block', '.', ['find ~ -name "*.json" -delete', `find ${real} -name "*.json" -delete`, 'fd -H -e json . ~ -x rm']], ['ask', '.', ['rm -rf ~', `rm -rf ${real}`]]]), []);
+  }));
+
 const SETTINGS = /changes Claude Code's own settings/;
 const CODEX = (file) => `apply_patch <<'EOF'\n*** Begin Patch\n*** Update File: ${file}\n@@\n-{}\n+{"a":1}\n*** End Patch\nEOF`;
 const STOPPED = {

@@ -296,7 +296,8 @@ async function placesIn(command, { cwd, home, own, ownPlugin }) {
       }
       return [...all.values()];
     })()),
-    states: guards,
+    /** The ways to that folder which this place lies on. A home folder behind a link has two, and they can have different lengths. */
+    states: ({ written }) => guards.filter((target) => target.slice(0, written.length).every((name, i) => fits(written[i], name) > 0)),
 
     /** Is it a file with settings? 2 when it says so, 1 when it is among what a pattern covers. */
     settings(place) {
@@ -463,7 +464,7 @@ export async function changesIn(command, { cwd, home, own, ownPlugin }) {
       const isMetIn = (way) => isMet(way, 'd') || places.names.some((n) => isMet([...way, n], 'f'));
       const [guard, claude] = [places.guard(place), places.claude(place)];
       // One that asks for it by name can also mean the program itself.
-      const isState = () => names.some((n) => /patient-zero/i.test(n)) || places.states.some((way) => way.length < written.length || isMet(way, '?') || isMet([...way, 'approvals.json'], '?'));
+      const isState = () => names.some((n) => /patient-zero/i.test(n)) || places.states(place).some((way) => way.length < written.length || isMet(way, '?') || isMet([...way, 'approvals.json'], '?'));
       if (guard === 'named' || (guard && asks(['.patient-zero', 'approvals.json']) && isState())) reachesGuard('changes');
       else if (guard && removes && ((any && !finds.noDots) || isMet(written, '?') || isState())) reachesGuard('covers');
 
