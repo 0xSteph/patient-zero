@@ -460,7 +460,8 @@ export async function changesIn(command, { cwd, home, own, ownPlugin }) {
       /** Files with settings in the folder that is called this. */
       const isMetIn = (way) => isMet(way, 'd') || places.names.some((n) => isMet([...way, n], 'f'));
       const [guard, claude] = [places.guard(place), places.claude(place)];
-      const isState = () => places.states.some((way) => way.length < written.length || isMet(way, '?') || isMet([...way, 'approvals.json'], '?'));
+      // One that asks for it by name can also mean the program itself.
+      const isState = () => names.some((n) => /patient-zero/i.test(n)) || places.states.some((way) => way.length < written.length || isMet(way, '?') || isMet([...way, 'approvals.json'], '?'));
       if (guard === 'named' || (guard && asks(['.patient-zero', 'approvals.json']) && isState())) reachesGuard('changes');
       else if (guard && removes && (any || isMet(written, '?'))) reachesGuard('covers');
 
