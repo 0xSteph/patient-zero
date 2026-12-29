@@ -137,4 +137,4 @@ export function withCommand(text, command) {
 }
 
 /** Said once, in the first session with the plugin. */
-export const WELCOME = 'patient-zero is on. It checks skills, plugins and MCP servers before Claude uses them, and asks once about each one that you already have. To approve everything that passes the check in one go, run this in your own terminal: patient-zero approve --installed';
+export const WELCOME = 'patient-zero is on. It checks skills, plugins and MCP servers before Claude uses them, and asks once about each one that you already have. To approve all of your own that pass the check in one go, run this in your own terminal: patient-zero approve --installed';

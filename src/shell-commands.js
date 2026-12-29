@@ -730,7 +730,7 @@ export function changesNothing(command) {
 /** `patient-zero@latest`, `p0.cmd` or `.../patient-zero/bin/cli.js`. */
 const isOwnName = (word) => /^(?:npm:)?(?:patient-zero|p0)(?:\.(?:cmd|exe|ps1))?(?:@.*)?$/i.test(word.slice(Math.max(word.lastIndexOf('/'), word.lastIndexOf('\\')) + 1)) || (/bin[\\/]cli(?:\.js)?$/i.test(word) && /(?:^|[\\/])patient-zero[\\/]/i.test(word));
 /** The hook itself, in the package or in the plugin. A pattern can stand for the name and the version. */
-const HOOK_SCRIPT = /(?:^|[\\/])(?:node_modules|cache[\\/][^\\/]+)[\\/](?:patient-zero|[^\\/]*[*?[{$`][^\\/]*)[\\/](?:[^\\/]+[\\/])?bin[\\/]guard(?:\.js)?$/i;
+const HOOK_SCRIPT = /(?:^|[\\/])(?:node_modules|(?:cache|[^\\/]*[*?[{$`][^\\/]*)[\\/][^\\/]+)[\\/](?:patient-zero|[^\\/]*[*?[{$`][^\\/]*)[\\/](?:[^\\/]+[\\/])?bin[\\/]guard(?:\.js)?$/i;
 /** The folder of that, where code can name it without the way there. */
 const HOOK_FOLDER = /(?:^|[\\/])(?:node_modules|cache[\\/][^\\/]+)[\\/]patient-zero(?:[\\/][^\\/]+){0,2}$/i;
 /** In a word that only the shell knows the text of. */
@@ -759,10 +759,12 @@ function scriptsOf(words) {
  */
 export function guardCommands(command, cwd = '') {
   const out = [];
+  /** Does something here look up where that script is, and start node with what it finds? */
+  let [looksUp, startsFound] = [false, false];
   const values = variablesIn(command);
   const go = leadsTo(values);
   const all = walk(command, cwd.replace(/\\/g, '/'), go);
-  all.forEach(({ command: c, folders }, i) => {
+  all.forEach(({ command: c, folders, before }, i) => {
     const words = wordsOf(c);
     if (LOOKS.has(words[0]?.toLowerCase())) return;
     let next;
@@ -774,7 +776,11 @@ export function guardCommands(command, cwd = '') {
     const started = startedBy(c);
     const scripts = /^(?:node|bun|deno)$/.test(programName(started[0]?.text ?? '')) ? scriptsOf(started) : started.length > 0 ? [0] : [];
     if (scripts.some((n) => fillIn(started[n].path, values).some((t) => /guard(?:\.js)?$/i.test(t) && [t, ...folders.flatMap((from) => go(from, t))].some((p) => HOOK_SCRIPT.test(p))))) out.push('guard');
-    if (/^(?:node|bun|deno|python[\d.]*|py)$/.test(programName(started[0]?.text ?? '')) && folders.some((f) => HOOK_FOLDER.test(f)) && started.some((w) => /[(\s]/.test(w.text) && /\bguard(?:\.js)?\b|\bapprovals\b/.test(w.text))) out.push('guard');
+    if (/^(?:node|bun|deno|python[\d.]*|py)$/.test(programName(started[0]?.text ?? '')) && folders.some((f) => HOOK_FOLDER.test(f)) && [...started, ...c.input.filter((w) => w.given)].map((w) => w.text).concat(printed(before)).some((t) => /[(\s]/.test(t) && /\bguard(?:\.js)?\b|\bapprovals\b/.test(t))) out.push('guard');
+    const texts = c.words.map((w) => w.text);
+    looksUp ||= /^(?:find|fd|fdfind|ls|locate)$/.test(programName(started[0]?.text ?? '')) && texts.some((t) => /(?:^|[\\/])[*?]*guard[*?]*(?:\.[\w*?]+)?$/i.test(t)) && [...folders, ...texts].some((t) => /\.claude|patient-zero|node_modules/i.test(t));
+    const n = texts.findIndex((t) => /^(?:node|bun|deno)$/.test(programName(t)));
+    startsFound ||= n !== -1 && !texts.includes('--check') && (/^(?:xargs|find|fd|fdfind)$/.test(programName(texts[0] ?? '')) || c.words.slice(n + 1).some((w) => w.inner.length > 0 || /^["']?\$/.test(w.text)));
     const at = scripts.find((n) => isOwn(started[n])) ?? -1;
     // `& (gcm patient-zero) approve x`
     const byBrackets = all[i - 2]?.command.words[0]?.text === '.run' && all[i - 1].command.op === ')' && all[i - 1].command.words.some(isOwn);
@@ -784,7 +790,7 @@ export function guardCommands(command, cwd = '') {
     if (sub) out.push(...fillIn(asPath(sub), values).map((t) => t.trim().split(/\s/)[0]).map((t) => (t === '' || UNKNOWN_WORD.test(t) ? '?' : t)));
     else if (c.op === '(' || c.words.some((w) => fileName(w.text) === 'xargs')) out.push('?');
   });
-  return out;
+  return looksUp && startsFound ? [...out, 'guard'] : out;
 }
 
 /**

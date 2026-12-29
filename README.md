@@ -82,9 +82,9 @@ You need [Claude Code](https://code.claude.com/docs) 2.1.332 or later, and Node.
 /plugin install patient-zero --marketplace 0xSteph/patient-zero
 ```
 
-It asks once about each skill, plugin and MCP server you already have. To approve all that pass the check in one go, open a terminal in your home folder and run `npx patient-zero@latest approve --installed`.
+It asks once about each skill, plugin and MCP server you already have. To approve all of your own that pass the check in one go, open a terminal in your home folder and run `npx patient-zero@latest approve --installed`. You are asked about those that belong to a project when you use them there.
 
-**Or in your settings.** This guard is [harder to switch off](docs/GUARD.md#plugin-or-settings), and right away approves everything you already have that passes the check (if you used the plugin before, it asks first). Restart Claude Code afterwards:
+**Or in your settings.** This guard is [harder to switch off](docs/GUARD.md#plugin-or-settings), and right away approves everything of your own that passes the check, but not what belongs to a project (if you used the plugin before, it asks first). Restart Claude Code afterwards:
 
 ```sh
 npm install -g patient-zero

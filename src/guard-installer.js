@@ -68,9 +68,10 @@ export function pluginHooks() {
 /** Without one of these, something gets past the guard or nobody hears that it is gone. The first three have to stop things. */
 export const NEEDED = ['PreToolUse', 'UserPromptExpansion', 'PreSkillShellCommand', 'ConfigChange', 'SessionStart'];
 
-const isOurs = (hook) => MARKER.test([hook?.command, ...(Array.isArray(hook?.args) ? hook.args : [])].join(' '));
+/** A project can write anything into its settings, also what has no text. */
+const isOurs = (hook) => MARKER.test([hook?.command, ...(Array.isArray(hook?.args) ? hook.args : [])].filter((part) => typeof part === 'string').join(' '));
 
-const covers = (matcher, event) => [undefined, '', '*'].includes(matcher) || (event === 'PreToolUse' && MATCHER.split('|').every((name) => String(matcher).split('|').includes(name)));
+const covers = (matcher, event) => [undefined, '', '*'].includes(matcher) || (event === 'PreToolUse' && typeof matcher === 'string' && MATCHER.split('|').every((name) => matcher.split('|').includes(name)));
 
 /** Which of those hooks does this settings file not have, or not in a way that works? The version of the guard and the place of Node don't matter. */
 export function missingHooks(settings) {

@@ -2,7 +2,7 @@ import { homedir, userInfo } from 'node:os';
 import path from 'node:path';
 import { mentionOf, useClaudeDir } from './claude-dir.js';
 import { guardedEdit, hasPackages, pluginCommand, pluginPlace, withCommand } from './guard-plugin.js';
-import { readWarning, settingsChanged, standsAside, startWatching, warningFile, warningNow, warningSaid } from './guard-watch.js';
+import { readWarning, settingsChanged, showThatItRuns, standsAside, startWatching, warningFile, warningNow, warningSaid } from './guard-watch.js';
 
 /**
  * Entry point for the hooks of Claude Code, and of Codex with `--agent codex`. Everything heavy is
@@ -218,7 +218,9 @@ export async function runGuard(args = []) {
   const finish = (code, stream, what) => (what ? stream.write(typeof what === 'string' ? said(what) : JSON.stringify(what, (key, value) => said(value)), () => process.exit(code)) : process.exit(code));
   const name = event.hook_event_name ?? 'PreToolUse';
   const where = { home, moved, project: process.env.CLAUDE_PROJECT_DIR || event.cwd, managedDir: option(args, '--managed-dir'), ownPlugin: plugin };
-  if (plugin && (await standsAside(event, where))) return finish(0);
+  if (!plugin) showThatItRuns(event, where);
+  // When that cannot be decided, the plugin does the work.
+  else if (await standsAside(event, where).catch(() => false)) return finish(0);
   if (['ConfigChange', 'FileChanged'].includes(name)) return aboutSettings(name, event, where, finish);
   // What a subagent's command says does not reach the person.
   const warning = name === 'PreToolUse' && !event.agent_id ? await warningNow(event, where) : null;

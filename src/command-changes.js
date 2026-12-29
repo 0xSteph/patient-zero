@@ -271,8 +271,11 @@ async function placesIn(command, { cwd, home, own, ownPlugin }) {
         return written.length >= (top || target.length) && target.slice(0, written.length).every((name, i) => fits(written[i], name) > 0);
       }),
 
-    /** The names from this folder on to each part of the plugin that is below it. None when it is in there itself. */
-    waysToPlugin: ({ written, unknown }) => (unknown ? [] : ofPlugin.filter((target) => written.every((name, i) => i >= target.length || fits(name, target[i]) > 0)).map((target) => target.slice(written.length))),
+    /**
+     * The names from this folder on to each part of the plugin that is below it, none when it is in there itself, and what
+     * the folder is called. That is null when the command does not say which of the files in there it is.
+     */
+    waysToPlugin: ({ written, unknown }) => (unknown ? [] : ofPlugin.filter((target) => written.every((name, i) => i >= target.length || fits(name, target[i]) > 0)).map((target) => ({ self: written.length <= target.length ? target[written.length - 1] : WILDCARD.test(written.at(-1)) ? null : written.at(-1), way: target.slice(written.length) }))),
 
     /** Is it a file with settings? 2 when it says so, 1 when it is among what a pattern covers. */
     settings(place) {
@@ -445,18 +448,24 @@ export async function changesIn(command, { cwd, home, own, ownPlugin }) {
 
   /**
    * What `find` would have to be called off for: the folders on the way to the plugin, and what is in it, below this place.
-   * `hits` says which names it looks for, `skips` what it leaves out, and `depth` how far down it goes.
+   * `groups` says which names it looks for, `skips` what it leaves out, and `depth` how far down it goes.
    */
-  const findsPlugin = async ({ from, names, skips, depth }, place, hits) => {
-    if (names.length === 0) return places.plugin(place);
+  const findsPlugin = async ({ from, groups, wholes, skips, depth, filesOnly }, place) => {
+    const ways = places.waysToPlugin(place);
+    if (ways.length === 0) return false;
+    // Without a letter in it, a name fits anything. `*/x/*` is for what is in x.
+    const hits = (list) => groups.length === 0 || groups.some((g) => list.some((x) => g.some((n) => fits(n.toLowerCase(), x) === 2) || g.every((n) => fits(n.toLowerCase(), x) > 0)));
     const start = from.replace(/(?<=.)\/$/, '');
+    const inside = await namesOfPlugin();
+    const isMeant = (file) => wholes.some((p) => !/[?[\\$`~]/.test(p) && fitsPath(p.toLowerCase(), file.toLowerCase()));
     const isLeftOut = (file) => skips.some((p) => !/[$`~]/.test(p) && fitsPath(p, file));
-    for (const way of places.waysToPlugin(place)) {
-      const onTheWay = way.map((name, i) => [name, `${start}/${way.slice(0, i + 1).join('/')}`]).slice(0, depth);
-      if (onTheWay.some(([name, file]) => hits([name]) && !isLeftOut(file))) return true;
+    for (const { self, way } of ways) {
+      // It also finds the place where it starts.
+      const onTheWay = [[self, start], ...way.map((name, i) => [name, [start, ...way.slice(0, i + 1)].join('/')]).slice(0, depth)];
+      if (onTheWay.some(([name, file], i) => (!filesOnly || i === way.length) && (hits(name ? [name] : inside) || isMeant(file)) && !isLeftOut(file))) return true;
       // Nobody knows here what a file in there is called, so a pattern has to leave out all of them.
       const inIt = [start, ...way].join('/');
-      if (depth > way.length && hits(await namesOfPlugin()) && !['/\u0001', '/\u0001/\u0001'].every((rest) => isLeftOut(inIt + rest))) return true;
+      if (depth > way.length && (hits(inside) || inside.some((name) => isMeant(`${inIt}/${name}`))) && !['/\u0001', '/\u0001/\u0001'].every((rest) => isLeftOut(inIt + rest))) return true;
     }
     return false;
   };
@@ -485,12 +494,12 @@ export async function changesIn(command, { cwd, home, own, ownPlugin }) {
   const foundBelow = async (change, folders) => {
     const { from, names, paths = [], removes } = change;
     const hits = (list) => names.length === 0 || names.some((n) => list.some((x) => fits(n.toLowerCase(), x) === 2));
-    const all = names.length === 0 || names.some((n) => /^[*?]+$/.test(n));
+    const all = names.length === 0 || names.some((n) => !/\w/.test(n.replace(/\[[^\]]*\]/g, '')));
     for (const place of await places.of(from, folders)) {
       const [guard, claude] = [places.guard(place), places.claude(place)];
       if (guard === 'named' || (guard && names.length > 0 && hits(['.patient-zero', 'approvals.json']))) reachesGuard('changes');
       else if (guard && names.length === 0 && removes) reachesGuard('covers');
-      if (await findsPlugin(change, place, hits)) inPlugin(from);
+      if (await findsPlugin(change, place)) inPlugin(from);
       if (leavesOut(from, paths, place)) continue;
       // It can also start at the file itself.
       if (places.settings(place) && (all || hits([path.basename(place.full).toLowerCase()]))) inSettings(from);

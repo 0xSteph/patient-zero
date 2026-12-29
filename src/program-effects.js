@@ -19,13 +19,13 @@ import { ABSOLUTE, asPath, clonedBy, gitLeavesFiles, handsOver, isGitCommand, is
  *     an option that is not known, so that a folder counts as well
  *   found: files below `from`, with one of these `names` if there are any, and only those whose path fits `paths`: a list
  *     of patterns, each with `not` when it is for what is left out. `skips` are patterns for what is left out in any case,
- *     and `depth` says how many folders down it looks
+ *     `groups` has the names by condition and `wholes` the patterns for a whole path, `depth` says how many folders down it looks, and `filesOnly` that it finds no folders
  *   listed: whatever was printed before it
  *   code: a program in another language, as text
  *   runs: starts something that is not known, in the folder it is in
  *   updates: gives files in the folder `to` other content, such as `git pull`
  *   unclear: has options that are not known here, and one of them could write to a file
- * @typedef {{ how: string, to?: string, from?: string|null, contents?: boolean|'folder', deep?: boolean, replaces?: boolean, link?: boolean, move?: boolean, names?: string[], paths?: Array<{ not: boolean, pattern: string }>, skips?: string[], depth?: number, inPlace?: boolean, removes?: boolean, text?: string, folder?: boolean }} Change
+ * @typedef {{ how: string, to?: string, from?: string|null, contents?: boolean|'folder', deep?: boolean, replaces?: boolean, link?: boolean, move?: boolean, names?: string[], paths?: Array<{ not: boolean, pattern: string }>, skips?: string[], groups?: string[][], wholes?: string[], depth?: number, filesOnly?: boolean, inPlace?: boolean, removes?: boolean, text?: string, folder?: boolean }} Change
  */
 
 // ---------- what programs do ----------
@@ -150,6 +150,9 @@ const WITH_DOT = (all, sign) => (sign === '*' ? '{*,.*}' : '{?,.}');
 /** More than anybody writes of `find -exec find -exec`. */
 const MAX_FINDS = 5;
 
+/** The same as lastPart for a pattern, where a `?` is a letter and not what follows an address. */
+const lastName = (p) => p.replace(/[\\/]+$/, '').replace(/^.*[\\/]/, '');
+
 /** What `find` does with what it finds, also when it hands that to another program. */
 function find(words, { finds = 0 }) {
   const texts = words.map((w) => w.text);
@@ -166,28 +169,42 @@ function find(words, { finds = 0 }) {
     while (/^(?:!|-not)$/.test(texts[i - 1 - n])) n += 1;
     return n;
   };
-  // With one of these in it, a condition says nothing about the whole.
-  const paths = tests.some((t) => /^(?:-o|-or|,|-prune|\\?[()])$/.test(t)) ? [] : words.slice(0, at).flatMap((w, i) => {
+  let inside = false;
+  /** All words but those of the programs it starts. */
+  const mine = texts.filter((t, i) => {
+    if (inside) inside = !(t === ';' || (t === '+' && texts[i - 1] === '{}'));
+    else if (/^-(?:exec|ok)(?:dir)?$/.test(t)) inside = true;
+    else return true;
+    return false;
+  });
+  // With one of these in it, also behind the first thing it does, a condition says nothing about the whole.
+  const either = mine.some((t) => /^(?:-o|-or|,|\\?[()])$/.test(t));
+  const paths = either || tests.includes('-prune') ? [] : words.slice(0, at).flatMap((w, i) => {
     if (!/^-(?:path|wholename)$/.test(texts[i - 1])) return [];
     const not = nots(i - 1);
     // Without quotes the shell can put other names in the place of `*/x/*`.
     return not > 1 || (not === 1 && !w.quotes && /\*.*\//.test(w.text)) ? [] : [{ not: not === 1, pattern: w.path }];
   });
   // -prune is true for each file, so what is left out in front of it stays out.
-  const skips = tests.some((t) => /^(?:-o|-or|,|\\?[()])$/.test(t)) ? [] : words.slice(0, at).filter((w, i) => /^-(?:path|wholename)$/.test(texts[i - 1]) && nots(i - 1) === 1 && w.quotes).map((w) => w.path);
-  const depth = Number(texts.slice(0, at)[texts.indexOf('-maxdepth') + 1]);
-  const names = words.flatMap((w, i) => {
+  const skips = either ? [] : words.slice(0, at).filter((w, i) => /^-(?:path|wholename)$/.test(texts[i - 1]) && nots(i - 1) === 1 && w.quotes).map((w) => w.path);
+  const depths = mine.filter((_, i) => mine[i - 1] === '-maxdepth').map(Number);
+  const depth = depths.length === 1 && depths[0] >= 0 ? depths[0] : Infinity;
+  const filesOnly = !either && mine.some((t, i) => t === 'f' && mine[i - 1] === '-type' && !/^(?:!|-not)$/.test(mine[i - 2]));
+  // `*x*y*` can have folders where its stars are.
+  const wholes = words.filter((_, i) => /^-i?(?:path|wholename)$/.test(texts[i - 1]) && nots(i - 1) % 2 === 0).map((w) => w.path);
+  /** For each condition. A path that ends in stars has the folder in front of them as well. */
+  const groups = words.map((w, i) => {
     // What is left out is no name of what is found.
     if (!/^-i?(?:name|path|wholename)$/.test(texts[i - 1]) || nots(i - 1) % 2 === 1) return [];
-    const last = lastPart(w.path);
+    const last = lastName(w.path);
     // `-path "./x/*"` finds what is in x.
-    return [last, ...(/^[*?]+$/.test(last) ? [lastPart(w.path.slice(0, -last.length))] : [])].filter(Boolean).map((n) => n.replace(/^([*?])(?=[*?]*[^*?])/, WITH_DOT));
-  });
+    return [last, ...(/^[*?]+$/.test(last) ? [lastName(w.path.slice(0, -last.length))] : [])].filter(Boolean).map((n) => n.replace(/^([*?])(?=[*?]*[^*?])/, WITH_DOT));
+  }).filter((g) => g.length > 0);
   if (finds === MAX_FINDS) return [...given(words), { how: 'runs' }];
   const does = texts[at] === '-delete' ? [{ how: 'remove', to: '{}' }] : changesOf({ words: words.slice(at + 1).filter((w) => !/^[;+]$/.test(w.text)), input: [], output: [], op: '', finds: finds + 1 });
   const own = does.filter((d) => [d.to, d.from].some((p) => p?.includes('{}')) || d.how === 'listed');
   const changed = own.filter((d) => d.how !== 'copy' || d.move || d.to?.includes('{}'));
-  return [...out, ...does.filter((d) => !own.includes(d)), ...own.filter((d) => d.how === 'copy').map((d) => ({ ...d, from: null })), ...(changed.length > 0 ? (from.length > 0 ? from : ['.']).map((f) => ({ how: 'found', from: f, names, paths, skips, depth: texts.includes('-maxdepth') && depth >= 0 ? depth : Infinity, removes: changed.some((d) => d.how === 'remove' || d.removes || d.move) })) : [])];
+  return [...out, ...does.filter((d) => !own.includes(d)), ...own.filter((d) => d.how === 'copy').map((d) => ({ ...d, from: null })), ...(changed.length > 0 ? (from.length > 0 ? from : ['.']).map((f) => ({ how: 'found', from: f, names: groups.flat(), groups, wholes, paths, skips, depth, filesOnly, removes: changed.some((d) => d.how === 'remove' || d.removes || d.move) })) : [])];
 }
 
 /** `fd -e json . x -X rm` is `find x -exec rm {}`. A pattern, folders and the values of options can stand in any order. */

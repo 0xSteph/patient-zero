@@ -27,7 +27,7 @@ In Claude Code:
 
 Claude Code gets the plugin from npm. It is the same package that `npm install patient-zero` gives you, with the exact versions of what it needs.
 
-It asks once about each skill, plugin and MCP server you already have. To approve all that pass the check in one go, run this in your own terminal, in your home folder:
+It asks once about each skill, plugin and MCP server you already have. To approve all of your own that pass the check in one go, run this in your own terminal, in your home folder. What belongs to a project is not included:
 
 ```sh
 npx patient-zero@latest approve --installed
@@ -52,7 +52,7 @@ patient-zero install-guard
 
 Then restart open Claude Code sessions.
 
-The first `install-guard` approves what you already have, if it passes the check, and lists it. If you used the plugin before, it asks first, and without a terminal it approves nothing. When you run it again, for example after an update, it asks before it approves what arrived since, and leaves out what you took back.
+The first `install-guard` approves what you already have, if it passes the check, and lists it. It leaves out what belongs to a project. If you used the plugin before, it asks first, and without a terminal it approves nothing. When you run it again, for example after an update, it asks before it approves what arrived since, and leaves out what you took back.
 
 If you move Claude Code's settings with `CLAUDE_CONFIG_DIR`, add and remove the guard [in a terminal where that is set](SKILLS.md#the-claude-code-guard).
 
@@ -74,7 +74,7 @@ Both check the same things. The guard in your settings is harder to switch off:
 | **A project you trust changes how Node.js starts** (`NODE_OPTIONS`) | Reaches the plugin | Kept out | Kept out |
 | **Node.js is not on the `PATH`** | Claude cannot run commands, edit files or use skills until it is | Works | Works |
 
-When your settings have a guard as well, the plugin leaves the work to that one. A guard that only a project has does not count, so then both check, and you can be asked twice.
+When your settings have a guard as well, the plugin leaves the work to that one, as soon as it has shown that it runs. A guard that only a project has does not count, so then both check, and you can be asked twice.
 
 If Claude Code could not install the packages that the plugin needs, the plugin stops what it cannot check, and says how to repair it.
 
@@ -128,7 +128,7 @@ patient-zero install-guard --ai     # run it again without --ai to turn it off
 
 Before you are asked about something new or changed, Claude Code reads its files and adds any concerns to the question. It cannot answer the question for you. It sends the contents of the files to Anthropic through your own login and counts towards your plan. A question can take up to a minute longer. `--ai-command` asks your own model instead. [Details and limits](SKILLS.md#the-second-opinion-in-the-guard).
 
-The plugin has no switch for this. Install patient-zero with npm and run the command above. The plugin then leaves the work to that guard.
+The plugin has no switch for this, but goes by the last choice you made with `install-guard`. To change it, install patient-zero with npm and run the command above. The plugin then leaves the work to that guard. If you take that guard out again, the plugin keeps to the choice, so run `install-guard` without `--ai` first to turn it off.
 
 ## Limits
 

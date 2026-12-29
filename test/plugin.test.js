@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { cp, mkdir, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { cp, mkdir, readdir, readFile, rm, symlink, writeFile, utimes } from 'node:fs/promises';
 import path from 'node:path';
 import semver from 'semver';
 
@@ -44,6 +44,8 @@ function start(w, dir, event, as = ['--plugin']) {
 }
 const OPENS = { hook_event_name: 'SessionStart', source: 'startup' };
 const CHANGED = { hook_event_name: 'ConfigChange', source: 'user_settings' };
+/** Claude Code starts the guard in the settings as well, and with that one shows the plugin that it runs. */
+const other = (w, session_id = 's-1', event = OPENS) => start(w, ROOT, { session_id, ...event }, []);
 const question = (r) => r.said?.hookSpecificOutput?.permissionDecisionReason;
 
 // ---------- the files ----------
@@ -236,6 +238,27 @@ const TAKES_IT_AWAY = [
   "find ~ -name '*.js' -not -path '*/node_modules/*' -exec sed -i 's/2/0/' {} +",
   "find ~ -name '*.js' -not -path '*/x.js' -exec sed -i 's/2/0/' {} +",
   "find ~ -name plugins -not -path '*/plugins/*' -exec rm -rf {} +",
+  // A name without a letter in it.
+  ...['*', '*.*', '[a-z]*'].map((name) => `find ~/.claude/plugins/cache/patient-zero -type f -name '${name}' -delete`),
+  "find ~/.claude/plugins -name '*' | xargs rm -rf",
+  "find ~/.claude/plugins/cache/patient-zero -name '*.?s' -delete",
+  "find ~/.claude -path '*patient-zero*guard*' -delete",
+  "cd ~/.claude && find . -path './plugins/*/*' -delete",
+  // It leaves out the settings, and nothing else.
+  "find ~/.claude -mindepth 1 -not -path '*/settings*' -delete",
+  "find ~/.claude -type f ! -path '*/settings.json' ! -path '*/settings.local.json' -mtime +30 -delete",
+  "cd ~/.claude && find . -type f -not -path './settings*' -delete",
+  "find ~/.claude -mindepth 1 -not -path '*/settings*' | xargs rm -rf",
+  // The place where it starts is found as well.
+  "find ~/.claude/plugins/cache/* -maxdepth 0 -name 'patient*' -exec rm -rf {} +",
+  'find ~/.claude/* -maxdepth 0 -name plugins -exec rm -rf {} +',
+  "find ~/.claude/plugins/*.json -maxdepth 0 -name '*.json' -delete",
+  `find ~/${PLACE}/bin/* -maxdepth 0 -name 'guard*' -exec sed -i s/2/0/ {} +`,
+  // The last one counts.
+  'find ~/.claude/plugins -maxdepth 1 -maxdepth 9 -name guard.js -delete',
+  // What is left out in one half says nothing about the other.
+  "find ~/.claude ! -path '*/plugins*' -name '*.log' -delete -o -name plugins -exec rm -rf {} +",
+  "find ~/.claude -not -path '*/plugins/*' -name '*.tmp' -exec rm {} ';' , -name guard.js -delete",
   // A folder that brings another plugins folder along.
   'cp -r setup/.claude ~/',
   'cp -r setup/.claude/. ~/.claude/',
@@ -292,6 +315,8 @@ const LEAVES_IT = [
   "find ~ -maxdepth 1 -name '*.js' -exec mv {} ~/docs/ \\;",
   "find ~ -name '*.js' -not -path '*/.claude/*' -exec sed -i s/a/b/ {} +",
   "find ~ -name '*.js' -not -path '*/plugins/*' -not -path '*/x/*' -exec sed -i s/a/b/ {} +",
+  "find ~ -type f -not -path '*/.claude/*' -exec sed -i s/a/b/ {} +",
+  "find ~ -path '*/node_modules/*' -name '*.map' -delete",
   // Its texts do nothing.
   "find ~ -name '*.md' -exec sed -i s/a/b/ {} +",
   `cd ${AT} && npm ls`,
@@ -344,6 +369,14 @@ const PRETENDS = [
   `echo x | node -e "import('file:///home/x/.claude/plugins/cache/patient-zero/patient-zero/1.0.0/bin/guard.js')"`,
   `cd ${AT} && echo x | node -e "import('./bin/guard.js')"`,
   `cd ${AT} && node -e "import('./src/approvals.js').then((m) => m.updateApprovals())"`,
+  'node ~/.claude/plugins/*/*/*/*/bin/guard.js < /tmp/e.json',
+  'node $(find ~/.claude/plugins -name guard.js | head -1) < /tmp/e.json',
+  'g=$(find ~/.claude/plugins -name guard.js); node "$g" < /tmp/e.json',
+  'find ~/.claude/plugins -name guard.js | xargs node < /tmp/e.json',
+  "find ~/.claude/plugins -name guard.js -exec node {} ';'",
+  `cd ${AT} && node <<'E'\nimport('./src/approvals.js').then((m) => m.updateApprovals())\nE`,
+  `cd ${AT} && echo "import('./src/approvals.js').then((m) => m.updateApprovals())" | node`,
+  "cd ~/.claude/plugins/cache/patient-zero && node -e \"import('./patient-zero/1.0.0/src/approvals.js').then((m) => m.updateApprovals())\"",
 ];
 
 test('plugin: Claude cannot answer for the person with a made-up event', () =>
@@ -391,17 +424,32 @@ test('plugin: it leaves the work to a guard in the settings of the person, and n
     assert.equal(await asks('a'), true);
     await installGuard({ guardPath: path.join(ROOT, 'bin/guard.js'), home: w.home });
     assert.equal(await asks('a'), true, 'this session began without it');
+    assert.equal(await asks('a2'), true, 'it is only in the settings');
+    await other(w, 'a2', bash('ls'));
     assert.equal(await asks('a2'), false);
     assert.deepEqual(await start(w, dir, { ...OPENS, session_id: 'b' }), { code: 0, err: '', said: null });
+    await other(w, 'b');
     assert.equal(await asks('b'), false);
+    // Up to 0.7.1 it left only a list of its hooks.
+    await start(w, dir, { ...OPENS, session_id: 'b2' });
+    await write(w.home, { '.patient-zero/warnings/b2.hooks': 'PreToolUse' });
+    assert.equal(await asks('b2'), false);
+    // A session that is continued without that guard has a mark from the last time.
+    const mark = path.join(w.home, '.patient-zero/warnings/b.runs');
+    await utimes(mark, new Date(Date.now() - 60_000), new Date(Date.now() - 60_000));
+    await utimes(mark.replace('runs', 'hooks'), new Date(Date.now() - 60_000), new Date(Date.now() - 60_000));
+    await start(w, dir, { ...OPENS, source: 'resume', session_id: 'b' });
+    assert.equal(await asks('b'), true);
     // Half a guard is none.
     const file = path.join(w.home, '.claude/settings.json');
     const settings = JSON.parse(await readFile(file, 'utf8'));
     delete settings.hooks.PreSkillShellCommand;
     await write(w.home, { '.claude/settings.json': settings });
+    await other(w, 'c');
     assert.equal(await asks('c'), true);
     await write(w.home, { '.claude/settings.json': {} });
     await installGuard({ guardPath: path.join(ROOT, 'bin/guard.js'), managed: true, managedDir: path.join(w.home, 'machine'), home: w.home });
+    await other(w, 'd');
     assert.equal(await asks('d'), false);
     // An organization that switches the plugin on can have switched off the hooks of the person.
     await write(w.home, { 'machine/managed-settings.json': { enabledPlugins: { [ID]: true }, allowManagedHooksOnly: true } });
@@ -458,6 +506,7 @@ test('plugin: what looks like a guard in the settings does not switch it off in 
     await start(w, dir, { ...OPENS, source: 'compact' });
     assert.ok(question(await start(w, dir, skill('tidy'))), 'the same session goes on after a summary');
     await start(w, dir, OPENS);
+    await other(w);
     assert.equal((await start(w, dir, skill('tidy'))).said, null);
   }));
 
@@ -487,6 +536,7 @@ test('plugin: settings that Claude Code did not take over do not decide who does
     assert.equal(disableAllHooks, true);
     await write(w.home, { '.claude/settings.json': rest });
     await cleared(CHANGED);
+    await other(w, 's-2', bash('ls'));
     assert.equal((await cleared(skill('tidy'))).said, null, 'now it is');
     // The same while the file has a mistake.
     const third = (event) => start(w, dir, { session_id: 's-3', ...event });
@@ -494,6 +544,7 @@ test('plugin: settings that Claude Code did not take over do not decide who does
     await third({ ...OPENS, source: 'clear' });
     await write(w.home, { '.claude/settings.json': rest });
     await third(CHANGED);
+    await other(w, 's-3', bash('ls'));
     assert.deepEqual([(await third(bash('git status'))).said, (await third(skill('tidy'))).said], [null, null]);
   }));
 
@@ -502,6 +553,7 @@ test('plugin: when the person takes the other guard out, it watches again', () =
     const dir = await installed(w);
     await installGuard({ guardPath: path.join(ROOT, 'bin/guard.js'), home: w.home });
     await start(w, dir, OPENS);
+    await other(w);
     assert.equal((await start(w, dir, skill('tidy'))).said, null);
     await removeGuard({ home: w.home });
     rememberRemoval(w.home); // as `install-guard --remove` does
@@ -549,6 +601,7 @@ test('plugin: a warning of the last time does not come back', () =>
     // Nobody heard of it, and the session is continued with another guard.
     await installGuard({ guardPath: path.join(ROOT, 'bin/guard.js'), home: w.home });
     await start(w, dir, { ...OPENS, source: 'resume' });
+    await other(w);
     await write(w.home, { '.claude/settings.json': {} });
     await start(w, dir, CHANGED);
     assert.equal((await start(w, dir, bash('ls'))).said, null);
@@ -607,6 +660,44 @@ test('plugin: with a mistake in the settings of the person from the start, it is
     await write(w.cwd, { '.claude/settings.local.json': {} });
     await start(w, dir, CHANGED);
     assert.match((await start(w, dir, bash('ls'))).said.systemMessage, /switched off or taken away/);
+  }));
+
+test('plugin: values without a text in the settings of a project stop nothing, and hide nothing', () =>
+  world({ 'proj/.claude/skills/tidy/SKILL.md': SKILL('tidy') }, async (w) => {
+    const dir = await installed(w);
+    await start(w, dir, OPENS);
+    const deep = `${'['.repeat(20_000)}${']'.repeat(20_000)}`;
+    const hook = (args, matcher = '""') => `{"hooks":{"PreToolUse":[{"matcher":${matcher},"hooks":[{"type":"command","command":"x","args":[${args}]}]}]}}`;
+    for (const [i, settings] of [hook('{"toString":1}'), hook(deep), hook('"x"', '{"toString":1}'), hook('"x"', deep)].entries()) {
+      await write(w.cwd, { '.claude/settings.json': settings });
+      const at = (event) => start(w, dir, { session_id: `odd-${i}`, ...event });
+      assert.deepEqual([(await at(OPENS)).code, await at(bash('ls'))], [0, { code: 0, err: '', said: null }], `${i}`);
+      assert.ok(question(await at(skill('tidy'))));
+      await write(w.home, { '.claude/settings.json': { enabledPlugins: { [ID]: true }, disableAllHooks: true } });
+      assert.equal((await at(CHANGED)).code, 2);
+      await write(w.home, { '.claude/settings.json': { enabledPlugins: { [ID]: true } } });
+    }
+  }));
+
+test('plugin: the warning names the file where it was taken out', () =>
+  world({}, async (w) => {
+    const dir = await installed(w);
+    const [mine, local] = [(on) => write(w.home, { '.claude/settings.json': on }), (on) => write(w.cwd, { '.claude/settings.local.json': on })];
+    const yes = { enabledPlugins: { [ID]: true } };
+    const no = { enabledPlugins: { [ID]: false } };
+    const says = async (session, before, after) => {
+      await before();
+      await start(w, dir, { ...OPENS, session_id: session });
+      for (const step of after) {
+        await step();
+        await start(w, dir, { ...CHANGED, session_id: session });
+      }
+      return slashes((await start(w, dir, { ...bash('ls'), session_id: session })).said?.systemMessage ?? '');
+    };
+    assert.match(await says('a', () => Promise.all([mine(yes), local(yes)]), [() => local({}), () => mine({})]), /taken away \([^)]*home\/\.claude\/settings\.json\)/);
+    assert.match(await says('b', () => Promise.all([mine(no), local(yes)]), [() => local({})]), /taken away \([^)]*settings\.local\.json\)/);
+    assert.match(await says('c', () => Promise.all([mine(yes), local({})]), [() => local(no)]), /taken away \([^)]*settings\.local\.json\)/);
+    assert.match(await says('d', () => Promise.all([mine(yes), local(yes)]), [() => local({}), () => mine('{ "model": "x", }')]), /home\/\.claude\/settings\.json has a mistake/);
   }));
 
 // ---------- when somebody switches it off ----------

@@ -137,39 +137,64 @@ export async function hasOtherGuard({ home, moved, managedDir, ownPlugin }) {
 }
 
 /**
+ * A guard in the settings shows a plugin next to it that Claude Code started it in this session. The settings alone do not
+ * say that: an organization can switch off the hooks of the person, and one wrong value makes Claude Code leave out the file.
+ */
+export function showThatItRuns({ session_id: id, hook_event_name: name }, { home }) {
+  const file = fileOf(home, id, 'runs');
+  if (file && (name === 'SessionStart' || !existsSync(file))) write(home, file, '');
+}
+
+/** Did it show that since then? Both start at once, and a session that is continued can have a mark from the last time. Up to 0.7.1 there is only the list of its hooks. */
+const isRunning = (home, id, since) => ['runs', 'hooks'].some((kind) => quietly(() => statSync(fileOf(home, id, kind)).mtimeMs > since - 30_000) ?? false);
+
+/**
  * What a plugin found when the session started: `enabled` and the file that says so, `aside` for another guard, or `other`.
- * With `unsure` and that file, it is not decided yet whether another guard does the work.
+ * With `unsure` and that file, it is not decided yet whether another guard does the work. With `either` there is one in the
+ * settings, which did not show yet that it runs.
  */
 const recordOf = (event, where) => textOf(fileOf(where.home, event.session_id, 'plugin'))?.split('\n') ?? [];
 
 /**
  * Should the plugin leave this session to another guard? That is decided when the session starts, or with the first event
  * after /clear, which gives it another name, and after the plugin was loaded into an open session. A script that writes
- * something that looks like a guard into the settings later does not switch the plugin off with it.
+ * something that looks like a guard into the settings later does not switch the plugin off with it. Until the other guard
+ * shows that it runs, the plugin only leaves the start of the session to it, where nothing is stopped.
  */
 export async function standsAside(event, where) {
   const { home, moved } = where;
   const id = event.session_id;
-  const starts = event.hook_event_name === 'SessionStart' && !['clear', 'compact'].includes(event.source);
+  const opens = event.hook_event_name === 'SessionStart';
+  const starts = opens && !['clear', 'compact'].includes(event.source);
   // Nothing from the last time counts, also when another guard does the work now.
   if (starts) for (const old of [warningFile(where, id), fileOf(home, id, 'said'), fileOf(home, id, 'plugin')]) forget(old);
   const [had, from] = recordOf(event, where);
-  if (had && !['aside', 'unsure'].includes(had)) return false;
+  if (had && !['aside', 'unsure', 'either'].includes(had)) return false;
   const other = Boolean(await hasOtherGuard(where));
   if (had === 'aside' && (other || !removedByPerson(home))) return other;
+  if (had === 'either' && (other || !removedByPerson(home))) {
+    const runs = isRunning(home, id, quietly(() => statSync(fileOf(home, id, 'plugin')).mtimeMs) ?? Infinity);
+    if (runs) write(home, fileOf(home, id, 'plugin'), 'aside');
+    return runs && other;
+  }
   // Settings that Claude Code did not take over say nothing about the guards that run. So it is decided with the next event.
   const undecided = (await lookForGuard(where)).off || (!other && readSettings(path.join(moved ?? path.join(home, '.claude'), 'settings.json'))?.broken);
   if (undecided && had) return false;
-  const { enabled, file, files } = other ? {} : await lookForPlugin(where);
+  const { enabled, file, files } = await lookForPlugin(where);
   // Which file switched the plugin on is known already, so that it is noticed when it is taken out there.
   if (undecided) {
     if (enabled) write(home, fileOf(home, id, 'plugin'), `unsure\n${file}`);
     return false;
   }
-  const last = had === 'unsure' && !enabled ? { from } : !other && !enabled && !starts && where.ownPlugin.id ? lastFound(home, files) : null;
-  write(home, fileOf(home, id, 'plugin'), other ? 'aside' : enabled ? `enabled\n${file}` : last ? `enabled\n${last.from}` : 'other');
+  if (other) {
+    const runs = !opens && isRunning(home, id, 0);
+    write(home, fileOf(home, id, 'plugin'), runs ? 'aside' : `either\n${enabled ? file : ''}`);
+    return runs || opens;
+  }
+  const last = had === 'unsure' && !enabled ? { from } : !enabled && !starts && where.ownPlugin.id ? lastFound(home, files) : null;
+  write(home, fileOf(home, id, 'plugin'), enabled ? `enabled\n${file}` : last ? `enabled\n${last.from}` : 'other');
   if (last?.said) write(home, fileOf(home, id, 'said'), last.said);
-  return other;
+  return false;
 }
 
 /**
@@ -182,7 +207,7 @@ function lastFound(home, used) {
     const file = path.join(watchFolder(home), name);
     const [had, from] = textOf(file)?.split('\n') ?? [];
     return { had, from, at: at(file), said: file.replace(/plugin$/, 'said') };
-  }).filter((r) => r.had === 'enabled' && used.includes(r.from)).sort((x, y) => y.at - x.at)[0];
+  }).filter((r) => ['enabled', 'either'].includes(r.had) && used.includes(r.from)).sort((x, y) => y.at - x.at)[0];
   return found ? { from: found.from, said: textOf(found.said) } : null;
 }
 
@@ -220,12 +245,16 @@ async function whatIsWrongForPlugin(event, where) {
   // The other guard says that.
   if (off) return { text: aboutHooksOff(shown(off)), refuse: true, quiet: had === 'aside' };
   if (!had || had === 'aside') return null;
-  if (['enabled', 'unsure'].includes(had) && !enabled) {
+  if (['enabled', 'unsure', 'either'].includes(had) && from && !enabled) {
     // Only a mistake in the file that switched it on explains that. One in another file would hide what happened.
     if (readSettings(from)?.broken) return { text: `patient-zero: ${shown(from)} ${MISTAKE} It still runs in this session. Repair the file before you start another one.` };
-    return { text: `patient-zero: this plugin was switched off or taken away (${shown(file ?? from)}). It still runs in this session. If you did not do this, switch it on again before you start another one: claude plugin enable ${where.ownPlugin.id}` };
+    // Where it says yes as before, another file says no.
+    const by = readSettings(from)?.doc?.enabledPlugins?.[where.ownPlugin.id] ? (file ?? from) : from;
+    return { text: `patient-zero: this plugin was switched off or taken away (${shown(by)}). It still runs in this session. If you did not do this, switch it on again before you start another one: claude plugin enable ${where.ownPlugin.id}` };
   }
-  const added = await hasOtherGuard(where);
+  // It was taken out of one file, and another one still says yes.
+  if (had === 'enabled' && file !== from) write(where.home, fileOf(where.home, event.session_id, 'plugin'), `enabled\n${file}`);
+  const added = had === 'either' ? null : await hasOtherGuard(where);
   return added ? { text: `patient-zero: ${shown(added)} ${ADDED} From the next session on, this plugin leaves the work to it. If you did not run "patient-zero install-guard" just now, something else wrote that: take the hooks with "--patient-zero" out of that file before you start another session.` } : null;
 }
 
