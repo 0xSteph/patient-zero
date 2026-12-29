@@ -205,7 +205,18 @@ There is no such switch in your own settings. `disableAllHooks` stops mods, but 
 | `SessionStart` | Lists plugins, mods and MCP servers you have not approved, plugins that changed since, and known malware that a hook or server starts, approved or not, also when a lookup after an earlier call found it out. What stands behind `npm run` or in a script is looked at when the plugin is used. This gets 20 seconds. Known malware is looked for first, and the message says so when the list is not complete. Also names approvals that patient-zero did not write, and parts of the guard that are missing |
 | `ConfigChange`, `FileChanged` | [Notice when something takes the guard out of the settings](#when-a-script-changes-the-guard-or-the-approvals), and keep it on in the session that is open. Not with `--managed`, which needs neither |
 
-After you update patient-zero, run `install-guard` again. That adds events a newer version needs. Until you do, the guard works as before, and tells you at the start of a session.
+**As a plugin** of Claude Code, patient-zero has the same hooks, in `hooks/hooks.json`. What is different:
+
+- **It leaves the work to a guard in your own settings or in those of the machine,** if there is a whole one when the session starts. A script that adds something like it later does not switch the plugin off, and you are told. A guard that only a project has does not count.
+- **Claude's own tools for files cannot write to `~/.patient-zero`.** The guard in your settings has a permission rule for that. A plugin cannot have one, so it looks at each file that Claude writes.
+- **It asks before Claude changes the plugin itself,** the list of your plugins or the copy of the marketplace, and before `claude plugin disable` or `uninstall` takes it away.
+- **When it is switched off or uninstalled,** the session that is open keeps it, and you are told with the next command. It does not hold back the change to your settings then, except for `disableAllHooks`, which would stop it at once.
+- **Nothing is approved beforehand.** `npx patient-zero@latest approve --installed` does what the first `install-guard` does, and asks before it approves.
+- **It finds Claude Code's folder by the place it is in,** so `CLAUDE_CONFIG_DIR` needs nothing extra.
+
+What a project can do to a plugin and not to the guard in your settings is [in the guide](GUARD.md#plugin-or-settings).
+
+After you update patient-zero, run `install-guard` again. The plugin does not need that. It adds events a newer version needs. Until you do, the guard works as before, and tells you at the start of a session.
 
 **What you already have** is checked when you run `install-guard` for the first time, and approved if it passes, so that the first day is not all questions. The command lists what it approved, and what it left for you. Mods are always left for you. On later runs it lists what arrived since and asks once about all of it. Without a terminal it approves nothing then.
 

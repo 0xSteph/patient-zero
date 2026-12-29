@@ -948,8 +948,8 @@ const onlyMentions = (command) => isHarmless({ ...command, words: command.words.
  * @param {string|Script} command
  * @param {string} [cwd]
  * @param {string[]} [clis] agents whose own command line counts: `claude`, `codex`
- * @returns {Array<{ kind: 'source'|'plugin'|'mcp'|'opaque', value: string, command?: string, env?: Object, ref?: string, catalogue?: boolean, clone?: boolean, marketplace?: string, cli?: string }>}
- *   `ref` is the branch, tag or commit the command asks for. `catalogue` marks a plugin marketplace, and
+ * @returns {Array<{ kind: 'source'|'plugin'|'mcp'|'opaque'|'removal', value: string, command?: string, env?: Object, ref?: string, catalogue?: boolean, clone?: boolean, marketplace?: string, cli?: string }>}
+ *   `removal` takes the plugin of patient-zero away. `ref` is the branch, tag or commit the command asks for. `catalogue` marks a plugin marketplace, and
  *   `marketplace` is the one a plugin is taken from, and `cli` the agent a plugin or server is added to. `clone` marks a repository that git puts in a folder for
  *   skills, which can also be one of another kind
  */
@@ -965,7 +965,8 @@ export function agentInstalls(command, cwd = '', clis = ['claude']) {
     let read = 0;
     words.forEach((w, i) => {
       const name = w.replace(/^.*[\\/]/, '').replace(/\.(?:exe|cmd)$/i, '').replace(/@[\w.^~-]+$/, '');
-      const own = clis.includes(name) || (name === 'codex.js' && clis.includes('codex'));
+      // `npx @anthropic-ai/claude-code` is the same program.
+      const own = clis.includes(name) || (name === 'codex.js' && clis.includes('codex')) || (name === 'claude-code' && clis.includes('claude'));
       const script = name === CODEX_INSTALLER && clis.includes('codex');
       if (!own && !script && !INSTALLERS.test(name)) return;
       // Each of these reads the rest of the words, which adds up in a command written to be slow.
@@ -976,7 +977,7 @@ export function agentInstalls(command, cwd = '', clis = ['claude']) {
         if (value) found.push({ kind: 'source', value, ref: optionValue(words, i + 3, ['--pin', '--ref']) });
       } else if (/^claw(?:d)?hub$/.test(name) && /^(?:install|add)$/.test(at(i + 1))) {
         for (const value of positionals(words, i + 2)) found.push({ kind: 'opaque', value });
-      } else if (own) found.push(...cliInstalls(words, i, name.replace(/\.js$/, '')));
+      } else if (own) found.push(...cliInstalls(words, i, name.replace(/\.js$|-code$/, '')));
       else if (script) found.push(...skillInstaller(words, i + 1));
       else if (name === 'git' || name === 'gh') {
         const cloned = clonedBy(words.slice(i));
@@ -1013,6 +1014,12 @@ function cliInstalls(words, i, cli) {
     if (at(sub + 1) === 'marketplace' && at(sub + 2) === 'add') {
       const [value] = positionals(words, sub + 3);
       return value ? [{ kind: 'source', value, catalogue: true, ref: undefined, cli }] : [];
+    }
+    // Without a name, or with an option for all of them, this one is among them.
+    const off = /^(?:disable|uninstall|remove)$/.test(at(sub + 1)) ? sub + 2 : at(sub + 1) === 'marketplace' && /^(?:remove|rm)$/.test(at(sub + 2)) ? sub + 3 : null;
+    if (off !== null) {
+      const named = positionals(words, off);
+      return named.length === 0 || named.some((n) => /^patient-zero(?:@|$)|[$`*?[{]/i.test(n)) || words.slice(off).some((w) => /^(?:-a|--all)$/.test(w)) ? [{ kind: 'removal', value: named[0] ?? 'all plugins', cli }] : [];
     }
     if (/^(?:install|i)$/.test(at(sub + 1))) return positionals(words, sub + 2).map((value) => ({ kind: 'plugin', value, marketplace: optionValue(words, sub + 2, ['--marketplace']), cli }));
   } else if (at(sub) === 'mcp' && /^add(?:-json)?$/.test(at(sub + 1))) return serverAdded(words, sub + 2, cli);

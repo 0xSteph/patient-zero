@@ -1,8 +1,9 @@
 # The gatekeeper for Claude Code
 
-`patient-zero install-guard` adds hooks to Claude Code that check skills, plugins and MCP servers before they are used. This page is about using it. How it judges things, and every detail of what it follows, is in [How patient-zero checks agent skills](SKILLS.md).
+The gatekeeper is a set of hooks in Claude Code that check skills, plugins and MCP servers before they are used. This page is about using it. How it judges things, and every detail of what it follows, is in [How patient-zero checks agent skills](SKILLS.md).
 
 - [Install it](#install-it)
+- [Plugin or settings](#plugin-or-settings)
 - [What it does](#what-it-does)
 - [Manage your approvals](#manage-your-approvals)
 - [MCP servers](#mcp-servers)
@@ -13,12 +14,39 @@
 
 ## Install it
 
+You need Claude Code 2.1.332 or later, and Node.js 18 or later with npm. There are two ways, and one is enough.
+
+### As a plugin
+
+In Claude Code:
+
+```text
+/plugin install patient-zero --marketplace 0xSteph/patient-zero
+/reload-plugins
+```
+
+Claude Code gets the plugin from npm. It is the same package that `npm install patient-zero` gives you, with the exact versions of what it needs.
+
+It asks once about each skill, plugin and MCP server you already have. To approve all that pass the check in one go, run this in your own terminal:
+
+```sh
+npx patient-zero@latest approve --installed
+```
+
+The other commands on this page work the same way: write `npx patient-zero@latest` in place of `patient-zero`.
+
+**Updates:** Claude Code does not update plugins from other people's marketplaces by itself. Run `claude plugin update patient-zero@patient-zero` now and then, or switch on automatic updates for this marketplace under `/plugin`.
+
+**To take it out:** `claude plugin uninstall patient-zero`.
+
+### In your settings
+
 ```sh
 npm install -g patient-zero
 patient-zero install-guard
 ```
 
-Then restart open Claude Code sessions. You need Claude Code 2.1.332 or later, and Node.js 18 or later.
+Then restart open Claude Code sessions.
 
 The first `install-guard` approves what you already have, if it passes the check, and lists it. When you run it again, for example after an update, it asks before it approves what arrived since, and leaves out what you took back.
 
@@ -29,6 +57,22 @@ If you move Claude Code's settings with `CLAUDE_CONFIG_DIR`, add and remove the 
 ```sh
 patient-zero install-guard --remove
 ```
+
+## Plugin or settings
+
+Both check the same things. The guard in your settings is harder to switch off:
+
+| | Plugin | `install-guard` | `install-guard --managed` |
+|---|---|---|---|
+| **A script takes it out of your settings** | The open session keeps it, and you are told. The next one is without it | The same | Needs an administrator |
+| **A script writes `disableAllHooks` into your settings** | Refused in the open session, and you are told | The same | Has no effect |
+| **A project switches it off** | With `disableAllHooks` or `enabledPlugins`. You are not told | With `disableAllHooks` | Not possible |
+| **A project you trust changes how Node.js starts** (`NODE_OPTIONS`) | Reaches the plugin | Kept out | Kept out |
+| **Node.js is not on the `PATH`** | What it would check is blocked | Works | Works |
+
+When your settings have a guard as well, the plugin leaves the work to that one. A guard that only a project has does not count, so then both check, and you can be asked twice.
+
+When Claude Code could not install what the plugin needs, it stops what it cannot check, and says how to repair it.
 
 ## What it does
 

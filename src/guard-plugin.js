@@ -1,0 +1,94 @@
+import { realpathSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import path from 'node:path';
+
+/**
+ * The guard as a plugin of Claude Code, with the hooks in hooks/hooks.json instead of in the person's settings.
+ * This is only text and paths, because guard-run.js loads it before every command.
+ */
+
+/** What starts a plugin's hook. No option for a folder, since its own place says which one Claude Code uses. */
+export const PLUGIN_ARGS = ['${CLAUDE_PLUGIN_ROOT}/bin/guard.js', '--plugin', '--sealed', '--patient-zero'];
+/** Tools that write a file. Settings can forbid them a folder. A plugin cannot, so it has to look at each one. */
+const EDITS = /^(?:Edit|MultiEdit|Write|NotebookEdit)$/;
+/** `<claude>/plugins/cache/<marketplace>/<plugin>/<version>` */
+const INSTALLED = /^((.*)[\\/]plugins)[\\/]cache[\\/]([^\\/]+)[\\/]([^\\/]+)[\\/][^\\/]+$/s;
+
+/** As Windows and links would have it, also for a file that is not there yet. */
+function real(file) {
+  const full = path.resolve(file);
+  try {
+    return realpathSync.native(full);
+  } catch {
+    const parent = path.dirname(full);
+    return parent === full ? full : path.join(real(parent), path.basename(full));
+  }
+}
+
+/** Letter case is ignored because Windows and macOS ignore it. */
+function inside(dir, file) {
+  const way = path.relative(dir.toLowerCase(), file.toLowerCase());
+  return !/^\.\.(?:[\\/]|$)/.test(way) && !path.isAbsolute(way);
+}
+
+/**
+ * Where is this plugin? Nothing in a project can change that, unlike CLAUDE_CONFIG_DIR and CLAUDE_PLUGIN_ROOT.
+ * @param {string} script the path of bin/guard.js as it was started
+ * @param {string} home
+ * @returns {{ dir: string, claude: string|null, id: string|null, files: string[] }} `dir` holds every version of it.
+ *   `claude` is Claude Code's folder when that is not ~/.claude, and `id` what the settings call the plugin. `files`
+ *   decide whether it is there in the next session. A plugin that runs from another place has none of these three
+ */
+export function pluginPlace(script, home) {
+  const dir = path.dirname(path.dirname(path.resolve(script)));
+  const [, plugins, claude, marketplace, name] = INSTALLED.exec(dir) ?? [];
+  if (!plugins) return { dir, claude: null, id: null, files: [dir] };
+  const all = path.dirname(dir);
+  return {
+    dir: all,
+    claude: path.relative(real(claude), real(path.join(home, '.claude'))) === '' ? null : claude,
+    id: `${name}@${marketplace}`,
+    files: [all, path.join(plugins, 'marketplaces', marketplace), ...['installed_plugins.json', 'known_marketplaces.json'].map((f) => path.join(plugins, f))],
+  };
+}
+
+/**
+ * Does Claude's own tool write where only the person should?
+ * @returns {{ block?: string, ask?: string }|null}
+ */
+export function guardedEdit(event, { home, ownPlugin }) {
+  if (!EDITS.test(event.tool_name ?? '')) return null;
+  const file = event.tool_input?.file_path ?? event.tool_input?.notebook_path;
+  if (typeof file !== 'string' || !file) return null;
+  const named = path.resolve(event.cwd || '.', file.replace(/^~(?=[\\/]|$)/, () => home));
+  // A link on the way there can lead into the folder, and one in the folder can lead out of it.
+  const within = (dir) => inside(real(dir), real(named)) || inside(path.resolve(dir), named);
+  if (within(path.join(home, '.patient-zero'))) return { block: 'patient-zero: only the user can change what is approved. Tell them what you wanted to do, and do not work around this.' };
+  if (ownPlugin.files.some(within)) return { ask: 'patient-zero: this changes a file of the patient-zero plugin or the list of your plugins, which can switch this guard off. Allow it only if you asked for it.' };
+  return null;
+}
+
+/** What the check needs. Claude Code gets them with npm, and goes on without them when that fails. */
+const PACKAGES = ['yaml', 'semver', 'smol-toml'];
+
+export function hasPackages() {
+  const { resolve } = createRequire(import.meta.url);
+  return PACKAGES.every((name) => {
+    try {
+      return Boolean(resolve(name));
+    } catch (err) {
+      return err.code !== 'MODULE_NOT_FOUND';
+    }
+  });
+}
+
+const NPX = 'npx patient-zero@latest';
+
+/** Someone with only the plugin has no `patient-zero` to type, and never ran install-guard. */
+export const forPlugin = (text) =>
+  text
+    ?.replace(/run "patient-zero install-guard" again(?: in your own terminal)?, with the options you used before/g, () => `run "${NPX} approve --installed" in your own terminal`)
+    .replace(/(?<![\w./@-])(?:npx )?patient-zero(?= (?:approve|approvals|revoke|trust|untrust|check)\b)/g, () => NPX);
+
+/** Said once, in the first session with the plugin. */
+export const WELCOME = `patient-zero is on. It checks skills, plugins and MCP servers before Claude uses them, and asks once about each one that you already have. To approve everything that passes the check in one go, run this in your own terminal: ${NPX} approve --installed`;

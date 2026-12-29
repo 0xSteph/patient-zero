@@ -5,10 +5,11 @@ import { parse } from 'yaml';
 
 const read = (file) => readFile(new URL(`../${file}`, import.meta.url), 'utf8');
 
-test('release: package.json, the lockfile and the examples in the README and docs/CI.md name the same version', async () => {
+test('release: package.json, the lockfile, the plugin and the examples in the README and docs/CI.md name the same version', async () => {
   const { version } = JSON.parse(await read('package.json'));
-  const lock = JSON.parse(await read('package-lock.json'));
-  assert.deepEqual([lock.version, lock.packages[''].version], [version, version]);
+  const lock = JSON.parse(await read('npm-shrinkwrap.json'));
+  const plugin = JSON.parse(await read('.claude-plugin/plugin.json'));
+  assert.deepEqual([lock.version, lock.packages[''].version, plugin.version], [version, version, version]);
   for (const file of ['README.md', 'docs/CI.md']) {
     const examples = [...(await read(file)).matchAll(/0xSteph\/patient-zero@v([\w.-]+)/g)].map((m) => m[1]);
     assert.deepEqual([...new Set(examples)], [version], file);

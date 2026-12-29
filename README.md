@@ -76,12 +76,22 @@ There are ways around some of this. They are listed under [limits](#limits).
 
 You need [Claude Code](https://code.claude.com/docs) 2.1.332 or later, and Node.js 18 or later.
 
+**As a plugin.** Type this in Claude Code, and then `/reload-plugins`:
+
+```text
+/plugin install patient-zero --marketplace 0xSteph/patient-zero
+```
+
+It asks once about each skill, plugin and MCP server you already have. To approve all that pass the check in one go, run `npx patient-zero@latest approve --installed` in a terminal.
+
+**Or in your settings.** This guard is [harder to switch off](docs/GUARD.md#plugin-or-settings), and approves what you have and what passes the check right away. Restart Claude Code afterwards:
+
 ```sh
 npm install -g patient-zero
 patient-zero install-guard
 ```
 
-It checks the skills, plugins and MCP servers you have, approves those that pass, and lists them. Then restart Claude Code. From now on it stays quiet about what you approved, until something changes.
+Either way, it stays quiet about what you approved, until something changes. With the plugin, write `npx patient-zero@latest` in place of `patient-zero`:
 
 ```sh
 patient-zero approvals              # what you have approved
@@ -90,7 +100,7 @@ patient-zero revoke <name>          # take an approval back
 patient-zero trust github:<owner>   # stop asking about a publisher
 ```
 
-Before you uninstall patient-zero, run `patient-zero install-guard --remove`. Otherwise Claude Code blocks actions, because the check is missing. [The full guide](docs/GUARD.md).
+To take it out, uninstall the plugin, or run `patient-zero install-guard --remove` before you uninstall the npm package. [The full guide](docs/GUARD.md).
 
 ## Check a Claude skill or plugin before you install it
 
@@ -147,7 +157,7 @@ The rules were written with the Trail of Bits samples at hand, so that row does 
 
 - **It is not antivirus or a sandbox.** "No known threats" means exactly that, not that something is safe.
 - **A plugin or MCP server that you install yourself can start before it is checked**, because Claude Code has no event for that. Run `check` first.
-- **A project can switch off all hooks in its settings**, this guard included. `check` reports it, and `install-guard --managed` prevents it.
+- **A project can switch off all hooks in its settings**, this guard included, or only the plugin. `install-guard --managed` prevents both.
 - **A malicious [mod](docs/SKILLS.md#mods) that is already running can overrule the guard**, and a program written against patient-zero can get around it.
 - **It does not look for ordinary vulnerabilities** (CVEs). Use `npm audit` or [OSV-Scanner](https://github.com/google/osv-scanner) for those.
 

@@ -27,11 +27,11 @@ export async function inspectFile(iocs, given, options = {}) {
   const relFiles = Object.create(null);
   const texts = new Map();
   const isCopy = copiesIn(places);
-  const visit = ({ rel, sha256, text, code, secret }) => {
+  const visit = ({ rel, sha256, text, code, secret, itself }) => {
     if (isCopy(rel, sha256)) return;
     relFiles[rel] = sha256;
     if (text !== null) texts.set(rel, secret ? '' : text);
-    addFile(capabilities, { rel, text, code });
+    addFile(capabilities, { rel, text, code, itself });
   };
   // An approval knows the command by its own name, and its scripts by where they are in the project.
   const parts = await collect(dir, { only: [name] });

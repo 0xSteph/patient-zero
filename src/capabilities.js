@@ -53,7 +53,7 @@ export function emptyCapabilities() {
  * @param {ReturnType<typeof emptyCapabilities>} cap
  * @param {{ rel: string, text: string|null, code: boolean }} file `text: null` means it could not be read
  */
-export function addFile(cap, { rel, text, code }) {
+export function addFile(cap, { rel, text, code, itself = false }) {
   if (text === null) return void push(cap.not_read, rel);
   // A bundled dependency's docs say nothing about this skill.
   if (!code && /(?:^|\/)node_modules\//.test(rel)) return;
@@ -61,7 +61,7 @@ export function addFile(cap, { rel, text, code }) {
     const language = LANGUAGES[/\.(\w+)$/.exec(rel)?.[1]?.toLowerCase()] ?? 'shell';
     cap.scripts[language] = (cap.scripts[language] ?? 0) + 1;
   }
-  addText(cap, text, code);
+  if (!itself) addText(cap, text, code);
 }
 
 /** Add what a command that starts by itself can do. */

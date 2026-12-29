@@ -50,6 +50,8 @@ const SETTINGS_FILE = /\bsettings(?:\.local)?\.json/i;
 const namesSettings = (text) => (/\.claude\b(?!\.json)|CLAUDE_CONFIG_DIR/i.test(text) && SETTINGS_FILE.test(text)) || /\.claude\.json|managed-(?:settings|mcp)/i.test(text);
 /** Is there anything in a word that can be the path of a file that matters? `~1` is in the short names of Windows. */
 const MATTERS = /settings|managed|\.claude|patient|~\d|[*?[{$`%]/i;
+/** In code, where the plugin of the guard is, and what says that it is there. */
+const NAMES_PLUGIN = /plugins\W{1,9}(?:cache|marketplaces)\W{1,9}patient-zero|(?:installed_plugins|known_marketplaces)\.json/i;
 const NAMES_GUARD = /\.patient-zero\b/i;
 /** A path, also behind an option or `NAME=`. A text with spaces in it that starts another way is no path. */
 const IS_PATH = /^\S*$|^(?:-[\w-]*[:=]?|\w+=)?(?:[~$\\/.]|[A-Za-z]:[\\/])/;
@@ -145,7 +147,7 @@ function placesOf({ folder, files, folders }, disk) {
 }
 
 /** Turns the words of one command into places on this machine, and says which of them matter. */
-async function placesIn(command, { cwd, home, own }) {
+async function placesIn(command, { cwd, home, own, ownPlugin }) {
   const disk = reader(null);
   const values = variablesIn(command);
   // `$x = a + b` was written as `x=a + b`.
@@ -165,6 +167,7 @@ async function placesIn(command, { cwd, home, own }) {
   };
   const both = async (p) => [...new Set([path.resolve(p), await real(p)])].map(partsOf);
   const [homes, guards] = [await both(home), own ? own.folders.map(partsOf) : await both(stateDir(home))];
+  const ofPlugin = ownPlugin ? (await Promise.all(ownPlugin.files.map(both))).flat() : [];
   const other = otherClaudeDir(home);
   const moved = other ? await both(other) : [];
   /** @returns {Pick<Place, 'full'|'written'|'parts'>} */
@@ -258,6 +261,14 @@ async function placesIn(command, { cwd, home, own }) {
       return null;
     },
 
+    /** Is it part of the plugin that the guard is, or a folder of plugins that holds it? What is further up is judged as another thing. */
+    plugin: ({ written, unknown }) =>
+      !unknown &&
+      ofPlugin.some((target) => {
+        const top = target.lastIndexOf('plugins') + 1;
+        return written.length >= (top || target.length) && target.slice(0, written.length).every((name, i) => fits(written[i], name) > 0);
+      }),
+
     /** Is it a file with settings? 2 when it says so, 1 when it is among what a pattern covers. */
     settings(place) {
       const [folder = '', name = ''] = place.parts.slice(-2);
@@ -280,8 +291,8 @@ async function placesIn(command, { cwd, home, own }) {
 
 /**
  * @param {string|import('./shell-syntax.js').Script} command
- * @param {{ cwd: string, home: string, own?: { folder: string, files: string[], folders: string[] } }} where `own` is for another
- *   agent: its folder, and the full paths of the files and folders to judge in place of the settings of Claude Code and the
+ * @param {{ cwd: string, home: string, ownPlugin?: { files: string[] }, own?: { folder: string, files: string[], folders: string[] } }} where `own` is for another
+ *   agent, and `ownPlugin` for a guard that is a plugin, whose files count as settings: its folder, and the full paths of the files and folders to judge in place of the settings of Claude Code and the
  *   folder of the approvals. Only `guard` and `settings` say something then
  * @returns {Promise<{ guard: 'changes'|'covers'|null, settings: string[], brought: string[], print: string|null }>}
  *   `guard` says whether it changes the folder of the approvals, or covers it along with much else. `settings` are the
@@ -289,10 +300,10 @@ async function placesIn(command, { cwd, home, own }) {
  *   Claude Code loads things from. `print` stands for this change to the settings, with the files it is made from. It
  *   is null when the same command could make another change the next time
  */
-export async function changesIn(command, { cwd, home, own }) {
+export async function changesIn(command, { cwd, home, own, ownPlugin }) {
   const found = { guard: null, settings: new Set(), brought: new Set(), print: null };
   if (onlyLooks(command)) return { ...found, settings: [], brought: [] };
-  const places = await placesIn(command, { cwd, home, own });
+  const places = await placesIn(command, { cwd, home, own, ownPlugin });
   const { disk, steps } = places;
   /** Where the content of the settings comes from. Null is somewhere nobody can look now. */
   const sources = new Set();
@@ -309,14 +320,14 @@ export async function changesIn(command, { cwd, home, own }) {
     const guard = places.guard(place);
     if (guard) return reachesGuard(guard === 'named' ? 'changes' : 'covers');
     const [file, folder] = [places.settings(place), places.claude(place)];
-    if (file === 2 || (file === 1 && (await places.holdsSettings(path.dirname(place.full)))) || folder === 'home' || (folder === 'project' && (await places.holdsSettings(place.full)))) inSettings(word);
+    if (places.plugin(place) || file === 2 || (file === 1 && (await places.holdsSettings(path.dirname(place.full)))) || folder === 'home' || (folder === 'project' && (await places.holdsSettings(place.full)))) inSettings(word);
   };
 
   /** `source` comes to lie at `place`. Without a source, nobody knows what it is. */
   const arrives = async (source, place, word, deep) => {
     disk.work(5);
     if (places.guard(place) === 'named') return reachesGuard('changes');
-    if (places.settings(place)) return inSettings(word, source);
+    if (places.settings(place) || places.plugin(place)) return inSettings(word, source);
     const info = source && (await stat(source).catch(() => null));
     // Without -r, `cp` leaves out folders.
     if (info && !(info.isDirectory() && deep)) return;
@@ -426,6 +437,7 @@ export async function changesIn(command, { cwd, home, own }) {
       const [guard, claude] = [places.guard(place), places.claude(place)];
       if (guard === 'named' || (guard && names.length > 0 && hits(['.patient-zero', 'approvals.json']))) reachesGuard('changes');
       else if (guard && names.length === 0 && removes) reachesGuard('covers');
+      if (removes && all && places.plugin(place)) inSettings(from);
       if (leavesOut(from, paths, place)) continue;
       // It can also start at the file itself.
       if (places.settings(place) && (all || hits([path.basename(place.full).toLowerCase()]))) inSettings(from);
@@ -440,7 +452,7 @@ export async function changesIn(command, { cwd, home, own }) {
       for (const line of c.input.filter((w) => w.given).flatMap((w) => w.text.split('\n')).map((l) => l.trim())) {
         for (const place of /^\S+$/.test(line) ? await places.of(line, folders) : []) {
           if (places.guard(place) === 'named') reachesGuard('changes');
-          else if (places.settings(place)) inSettings(line);
+          else if (places.settings(place) || places.plugin(place)) inSettings(line);
         }
       }
       if (feeds === piped && !isInner && !isPiped(c) && !inFront.has(c)) continue;
@@ -497,7 +509,7 @@ export async function changesIn(command, { cwd, home, own }) {
       // The same long text can be given to many programs.
       disk.work(text.length / 100);
       if (!own && NAMES_GUARD.test(text)) reachesGuard('changes');
-      const names = places.named(text) || places.uses(text) || (places.names.some((n) => text.toLowerCase().includes(n)) && folders.some((f) => places.claude(places.at(f))));
+      const names = (ownPlugin && NAMES_PLUGIN.test(text)) || places.named(text) || places.uses(text) || (places.names.some((n) => text.toLowerCase().includes(n)) && folders.some((f) => places.claude(places.at(f))));
       return names && WRITES.test(text.replace(PRINTS, '')) ? inSettings('.claude/settings.json') : undefined;
     }
     if (how === 'given' && !own && NAMES_GUARD.test(to)) return ABSOLUTE.test(to) && (await isElsewhere(to, folders)) ? undefined : reachesGuard('changes');
@@ -513,7 +525,7 @@ export async function changesIn(command, { cwd, home, own }) {
       else if (places.guard(place) === 'named') reachesGuard('changes');
       else if (how === 'unpack') {
         if (places.claude(place) || places.isHome(place)) inSettings(to, null);
-      } else if (places.settings(place) || (how === 'tree' && places.claude(place) && (await places.holdsSettings(place.full))) || (change.folder && /^(?:home|project)$/.test(places.claude(place)))) inSettings(to);
+      } else if (places.settings(place) || places.plugin(place) || (how === 'tree' && places.claude(place) && (await places.holdsSettings(place.full))) || (change.folder && /^(?:home|project)$/.test(places.claude(place)))) inSettings(to);
     }
   };
 

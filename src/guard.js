@@ -95,11 +95,12 @@ export function network({ online, deadline, fetchOptions: { fetchFn = fetch } = 
  * @param {Object} event hook input from Claude Code
  * @param {Object} iocs
  * @param {{ home: string, fetchOptions?: Object, online?: boolean, deadline?: number, aiOptions?: Object }} options
- *   `online` allows package lookups; `deadline` is the time (as in Date.now()) by which there must be an answer
+ *   `online` allows package lookups; `deadline` is the time (as in Date.now()) by which there must be an answer;
+ *   `ownPlugin` says where the guard is when it runs as a plugin, see guard-plugin.js
  * @returns {Promise<{ decision: 'allow'|'ask'|'block', reason?: string }>}
  */
-export async function evaluate(event, iocs, { home, fetchOptions = {}, online = false, deadline = Infinity, aiOptions = {} }) {
-  const ctx = { iocs, home, fetchOptions, online, deadline, aiOptions, cwd: event.cwd ?? process.cwd(), session: event.session_id ?? '', agent: CLAUDE_CODE, running: new Map() };
+export async function evaluate(event, iocs, { home, fetchOptions = {}, online = false, deadline = Infinity, aiOptions = {}, ownPlugin }) {
+  const ctx = { iocs, home, ownPlugin, fetchOptions, online, deadline, aiOptions, cwd: event.cwd ?? process.cwd(), session: event.session_id ?? '', agent: CLAUDE_CODE, running: new Map() };
   switch (event.hook_event_name ?? 'PreToolUse') {
     case 'PostToolUse':
       await kept(recordAnswer(home, event.tool_use_id));
@@ -186,12 +187,14 @@ async function typedCommand(event, ctx) {
   if (result.decision === 'block') return block(result.reason.replace(FOR_AGENT, 'Delete it unless you know why it does this.'));
   if (result.decision !== 'ask') return result;
   // This hook can stop a command but cannot ask, so typing it a second time is the answer.
-  if (await typedAgain(ctx.home, result.answer.key, result.answer.prints.join(), event.session_id)) {
+  // A project can have a guard of its own next to the plugin. Each of them has to see it twice.
+  const key = `${result.answer.key}${ctx.ownPlugin ? ' (plugin)' : ''}`;
+  if (await typedAgain(ctx.home, key, result.answer.prints.join(), event.session_id)) {
     await kept(updateApprovals(ctx.home, (doc) => void Object.assign(doc.approved, result.answer.records)));
     return ALLOW;
   }
   const reason = await withOpinion(result, ctx);
-  if (!(await kept(rememberTyped(ctx.home, result.answer.key, result.answer.prints.join(), event.session_id)))) return block(`${reason}\nIt cannot be approved now, because ${clean(stateDir(ctx.home), 300)} cannot be written. Repair that folder first.`);
+  if (!(await kept(rememberTyped(ctx.home, key, result.answer.prints.join(), event.session_id)))) return block(`${reason}\nIt cannot be approved now, because ${clean(stateDir(ctx.home), 300)} cannot be written. Repair that folder first.`);
   return block(`${reason}\nTo approve it, send the same command again within 10 minutes.`);
 }
 
@@ -543,6 +546,7 @@ async function checkBrought(dir, ctx) {
 }
 
 async function checkInstall({ kind, value, command, env, ref, catalogue, clone, marketplace, cli }, ctx) {
+  if (kind === 'removal') return ask(`patient-zero: this takes the patient-zero plugin away (${clean(value)}), which checks skills, plugins and MCP servers for you. Allow it only if you asked for it.`);
   if (kind === 'opaque') return ask(`patient-zero: "${clean(value)}" cannot be checked before it is installed. It will be checked when it is first used.`);
   if (kind === 'mcp') {
     const server = { ...(await addedServer(value, command, env)), bases: [ctx.cwd], home: ctx.home };
@@ -826,13 +830,15 @@ export async function checkServer(s, { approved, trusted, unsealed }, ctx) {
  * @param {{ home: string, cwd: string, sessionId?: string, env?: Object, iocs?: Object, transcript?: string, timeUp?: () => Promise<*> }} session
  *   `transcript` is the file Claude Code keeps the session in. For `timeUp` see `inTime`
  */
-export async function sessionNotice({ home, cwd, sessionId, env, iocs, transcript, timeUp }) {
+export async function sessionNotice({ home, cwd, sessionId, env, iocs, transcript, timeUp, ownPlugin }) {
   const { approved, trusted, unsealed, unsealedTrust } = await loadApprovals(home);
   const names = new Set();
   const mods = [];
   let [seen, servers, malware] = [[], [], []];
   const late = await inTime([async () => {
-    const plugins = await installedPlugins(home, { cwd, sessionId, env });
+    // Not about itself: whoever could change this plugin could change this line.
+    const self = ownPlugin && (await real(ownPlugin.dir));
+    const plugins = (await installedPlugins(home, { cwd, sessionId, env })).filter((p) => !self || !within(self, p.path));
     // Side by side, because most of the time goes into waiting for the disk.
     seen = await Promise.all(plugins.map(async (plugin) => {
       // One plugin that cannot be read must not hide the others.

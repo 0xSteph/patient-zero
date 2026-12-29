@@ -2,6 +2,7 @@ import { mkdir, readFile, realpath, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { claudeDir, otherClaudeDir } from './claude-dir.js';
+import { PLUGIN_ARGS } from './guard-plugin.js';
 
 // Also matches the hook written by 0.3.0, so an upgrade replaces it.
 const TAG = '--patient-zero';
@@ -52,6 +53,16 @@ function hooksFor(program, managed) {
     // Someone takes the guard out of the settings, see guard-watch.js. Nobody can do that to the machine's settings from here.
     ...(managed ? {} : { ConfigChange: quick, FileChanged: quick }),
   };
+}
+
+/**
+ * What hooks/hooks.json says. A plugin has the same file on every system, so Node is the one on PATH and NODE_OPTIONS stays.
+ * Nor can it add a rule for ~/.patient-zero, so the guard looks at the tools that write files as well.
+ */
+export function pluginHooks() {
+  const hooks = hooksFor({ command: 'node', args: PLUGIN_ARGS }, false);
+  hooks.PreToolUse.matcher = `${MATCHER}|Edit|MultiEdit|Write|NotebookEdit`;
+  return Object.fromEntries(Object.entries(hooks).map(([event, group]) => [event, [group]]));
 }
 
 /** Without one of these, something gets past the guard or nobody hears that it is gone. The first three have to stop things. */

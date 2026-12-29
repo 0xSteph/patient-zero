@@ -307,7 +307,7 @@ test('readme: the example report is what check prints for such a repository', ()
     const report = renderTerminal({ iocs, findings: [], scanned: r.scanned, errors: [], skipped: [], durationMs: 1, iocSource: 'bundled', iocAgeMs: 0, capabilities: r.capabilities, sourceAge: { hold: true, facts: ['the repository is 3 days old'] }, source: 'https://github.com/owner/repo' });
     const lines = (s) => stripVTControlCharacters(s).split(/\r?\n/).map((l) => l.trimEnd()).filter((l) => l && !/^─+$/.test(l));
     const printed = lines(report);
-    const [, example] = /```text\r?\n([^]*?)```/.exec(await text('README.md'));
+    const [, example] = /```text\r?\n(Checked[^]*?)```/.exec(await text('README.md'));
     assert.deepEqual(lines(example), printed.slice(1, printed.findIndex((l) => l.startsWith('Scanned '))));
   });
 });

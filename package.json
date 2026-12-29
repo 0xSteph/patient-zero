@@ -19,6 +19,9 @@
     "src/",
     "data/iocs.json",
     "data/iocs.snapshot.json",
+    ".claude-plugin/plugin.json",
+    "hooks/hooks.json",
+    "npm-shrinkwrap.json",
     "README.md",
     "LICENSE"
   ],

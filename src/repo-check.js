@@ -53,7 +53,7 @@ export async function checkTree(iocs, folder, { depth = 12, strict = false, ship
   if (own) for (const kind of ['settings', 'autoruns', 'instructions', 'inline', 'marketplaces', 'enabled']) parts[kind] = parts[kind].filter((p) => !own.test(p.rel ?? p));
   const inMods = new Set(parts.mods.flatMap((m) => m.files));
   const generated = [];
-  const visit = ({ full, sha256, text, code, again, link, secret }) => {
+  const visit = ({ full, sha256, text, code, again, link, secret, itself }) => {
     if (files.has(full) && !again) return;
     const rel = relativeTo(root, full);
     if (writtenByClaude(rel) && !inMods.has(rel)) return void generated.push([full, sha256]);
@@ -61,7 +61,7 @@ export async function checkTree(iocs, folder, { depth = 12, strict = false, ship
     if (link) return void (linked += 1);
     if (code) asCode.add(full);
     if (text !== null) texts.set(rel, secret ? '' : text);
-    addFile(capabilities, { rel, text, code });
+    addFile(capabilities, { rel, text, code, itself });
   };
   const at = (rel) => path.join(root, rel);
   const skills = await scan(iocs, { root, home: null, depth, strict, also: parts.skillFolders, visit });
@@ -227,14 +227,14 @@ async function readFrom(owner, iocs, root, { parts, texts, files, capabilities, 
   const started = await startedFiles(owner.root, { autoruns, mcp }, { personal: owner.personal, places: owner.places });
   for (const [name, rel] of leaving) if (started.met.has(rel)) started.met.add(name);
   const isCopy = copiesIn(owner.places);
-  const visit = ({ rel, sha256, text, code, secret }) => {
+  const visit = ({ rel, sha256, text, code, secret, itself }) => {
     if (isCopy(rel, sha256)) return;
     let full = path.join(root, label, rel);
     // A real file can have that name too, and both have to count.
     while (files.has(full)) full += "'";
     files.set(full, sha256);
     if (text !== null) texts.set(relativeTo(root, full), secret ? '' : text);
-    addFile(capabilities, { rel: `${label}/${rel}`, text, code });
+    addFile(capabilities, { rel: `${label}/${rel}`, text, code, itself });
   };
   const results = [await judgeStarted(iocs, owner.root, { ...started, files: started.files.filter((rel) => !inner(rel)) }, { visit })];
 

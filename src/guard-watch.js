@@ -1,13 +1,17 @@
-import { mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { WELCOME } from './guard-plugin.js';
 
 /**
  * Watches over the guard's own hooks. A script can take them out of the settings, or set `disableAllHooks`, and no check
  * of a command sees that coming. A second later Claude Code reads its settings again, and until then the old hooks run:
  * ConfigChange can refuse the new settings, and the session keeps its guard. Claude Code shows nobody that this happened,
  * so the guard writes it down and says it with the next command. Without one, FileChanged shows it for a moment.
+ *
+ * A plugin of Claude Code keeps its hooks for as long as a session is open, whatever happens to it. There only
+ * `disableAllHooks` has to be refused, and for the rest it is enough to tell the person before the next session.
  *
  * This is only text and a few small files, because guard-run.js loads it before every command.
  */
@@ -18,6 +22,8 @@ const RESTART = 'The guard still runs in this session until you restart Claude C
 const AGAIN = 'run "patient-zero install-guard" again in your own terminal, with the options you used before';
 const BACK = 'patient-zero: the guard was switched off or missing in your settings for a while, and is back now. It kept running in this session. If another Claude Code session was started in that time, it runs without the guard, so restart that one.';
 const MISTAKE = 'has a mistake in it, so Claude Code leaves out the whole file, and the guard with it.';
+
+const ADDED = 'has a guard of its own now.';
 
 export const watchFolder = (home) => path.join(home, '.patient-zero', 'warnings');
 /** Each session has its own, since another one can have other settings. */
@@ -113,8 +119,74 @@ export async function lookForGuard({ home, moved, project, managedDir }) {
   };
 }
 
+/**
+ * Is there a whole guard in the settings of the person or of the machine? A plugin leaves the work to that one, which is
+ * harder to switch off. One in a project does not count, because the project can write anything there.
+ */
+export async function hasOtherGuard({ home, moved, managedDir }) {
+  const { MANAGED, missingHooks } = await import('./guard-installer.js');
+  const lacks = (file) => missingHooks(readSettings(file)?.doc);
+  return lacks(path.join(moved ?? path.join(home, '.claude'), 'settings.json')).length === 0 || lacks(path.join(managedDir ?? MANAGED[process.platform] ?? '/nowhere', 'managed-settings.json')).every((event) => event === 'ConfigChange');
+}
+
+/**
+ * Should the plugin leave this session to another guard? That is decided when the session starts. A script that writes
+ * something that looks like a guard into the settings later does not switch the plugin off with it.
+ */
+export async function standsAside(event, where) {
+  const file = fileOf(where.home, event.session_id, 'plugin');
+  const starts = event.hook_event_name === 'SessionStart' && !['clear', 'compact'].includes(event.source);
+  if (!starts && file && existsSync(file)) return false;
+  const other = await hasOtherGuard(where);
+  if (starts && other && file) quietly(() => rmSync(file, { force: true }));
+  return other;
+}
+
+/** Where is the plugin in the settings this session uses? */
+async function lookForPlugin(where) {
+  const { off, broken } = await lookForGuard(where);
+  const { home, moved, project, ownPlugin, managedDir } = where;
+  const { MANAGED } = await import('./guard-installer.js');
+  const user = path.join(moved ?? path.join(home, '.claude'), 'settings.json');
+  // The first one that says something about it decides.
+  const files = [path.join(managedDir ?? MANAGED[process.platform] ?? '/nowhere', 'managed-settings.json'), ...(project ? ['settings.local.json', 'settings.json'].map((name) => path.join(project, '.claude', name)) : []), user];
+  const said = files.map((file) => ({ file, value: readSettings(file)?.doc?.enabledPlugins?.[ownPlugin.id] })).find((f) => f.value !== undefined);
+  return { off, broken, enabled: said ? said.value !== false : false, file: said?.file ?? user, user, other: await hasOtherGuard(where) };
+}
+
+async function startWatchingPlugin(event, where) {
+  const { home } = where;
+  const id = event.session_id;
+  quietly(() => mkdirSync(watchFolder(home), { recursive: true, mode: 0o700 }));
+  sweep(home);
+  if (!['clear', 'compact'].includes(event.source)) {
+    forgetWarning(home, id);
+    write(home, fileOf(home, id, 'plugin'), (await lookForPlugin(where)).enabled ? 'enabled' : 'other');
+  }
+  // Next to the approvals and not in the folder above, which is swept.
+  const welcomed = path.join(home, '.patient-zero', 'plugin-welcome');
+  const isFirst = !existsSync(welcomed) && !existsSync(path.join(home, '.patient-zero', 'approvals.json'));
+  if (isFirst) write(home, welcomed, '');
+  return { notice: isFirst ? WELCOME : null, watch: warningFile(home, id) };
+}
+
+/** What is wrong with the settings for a plugin. `refuse` when it would stop at once, and not only in the next session. */
+async function whatIsWrongForPlugin(event, where) {
+  const { shown } = await import('./text.js');
+  const { off, broken, enabled, file, user, other } = await lookForPlugin(where);
+  if (off) return { text: aboutHooksOff(shown(off)), refuse: true };
+  const had = quietly(() => readFileSync(fileOf(where.home, event.session_id, 'plugin'), 'utf8'));
+  if (had === undefined) return null;
+  if (had === 'enabled' && !enabled) {
+    if (broken === user) return { text: `patient-zero: ${shown(broken)} ${MISTAKE} It still runs in this session. Repair the file before you start another one.` };
+    return { text: `patient-zero: this plugin was switched off or taken away (${shown(file)}). It still runs in this session. If you did not do this, switch it on again before you start another one: claude plugin enable ${where.ownPlugin.id}` };
+  }
+  return other ? { text: `patient-zero: ${shown(user)} ${ADDED} From the next session on, this plugin leaves the work to it. If you did not run "patient-zero install-guard" just now, something else wrote that: take the hooks with "--patient-zero" out of that file before you start another session.` } : null;
+}
+
 /** At the start of a session: only what is there now can be taken out during it. */
 export async function startWatching(event, where) {
+  if (where.ownPlugin) return startWatchingPlugin(event, where);
   const { home } = where;
   const { NEEDED } = await import('./guard-installer.js');
   const { missing, managed } = await lookForGuard(where);
@@ -140,20 +212,28 @@ function sweep(home) {
   }
 }
 
+const aboutHooksOff = (file) => `patient-zero: ${file} now has "disableAllHooks", which switches this guard off. ${RESTART} If you did not do this, take that line out before you start another session. If you did, restart Claude Code.`;
+
 /** What is wrong with the settings as they are now, for the person. */
 async function whatIsWrong(event, where) {
+  if (where.ownPlugin) return whatIsWrongForPlugin(event, where);
+  const text = await whatIsWrongInSettings(event, where);
+  return text ? { text, refuse: true } : null;
+}
+
+async function whatIsWrongInSettings(event, where) {
   const { shown } = await import('./text.js');
   const { missing, off, broken } = await lookForGuard(where);
   // Without this list the start of the session was not noticed, or the hook for it was not there.
   const had = quietly(() => readFileSync(fileOf(where.home, event.session_id, 'hooks'), 'utf8'))?.split('\n');
   const lost = removedByPerson(where.home) ? [] : missing.filter((e) => (had ? had.includes(e) : e !== 'SessionStart'));
-  if (off) return `patient-zero: ${shown(off)} now has "disableAllHooks", which switches this guard off. ${RESTART} If you did not do this, take that line out before you start another session. If you did, restart Claude Code.`;
+  if (off) return aboutHooksOff(shown(off));
   if (lost.length > 0 && broken) return `patient-zero: ${shown(broken)} ${MISTAKE} ${RESTART} Repair the file before you start another session.`;
   return lost.length > 0 ? `patient-zero: the guard was taken out of your settings, or changed so that it no longer works${event.file_path ? ` (${shown(event.file_path)})` : ''}. ${RESTART} If you did not do this, ${AGAIN}. Do that before you start another session. If you did, restart Claude Code.` : null;
 }
 
 /**
- * The settings changed. @returns {Promise<string|null>} what is wrong with them, for the person, or null when they can be used
+ * The settings changed. @returns {Promise<string|null>} what is wrong with them, for the person, or null when this session can use them
  */
 export async function settingsChanged(event, where) {
   const { home } = where;
@@ -164,14 +244,14 @@ export async function settingsChanged(event, where) {
     await sleep(250);
     wrong = await whatIsWrong(event, where);
   }
-  const waiting = wrong ?? whenOver(readWarning(home, id));
+  const waiting = wrong?.text ?? whenOver(readWarning(home, id));
   if (waiting) write(home, warningFile(home, id), waiting);
   else forgetWarning(home, id);
-  return wrong;
+  return wrong?.refuse ? wrong.text : null;
 }
 
 /** Nobody has heard of it yet, and it is over. A mistake is what someone makes who edits the file by hand, so that needs no word. */
-const whenOver = (waiting) => (waiting && !waiting.includes(MISTAKE) ? BACK : null);
+const whenOver = (waiting) => (waiting && ![MISTAKE, ADDED].some((text) => waiting.includes(text)) ? BACK : null);
 
 /** What is waiting to be said. Claude Code reports a change a second late, so it is looked at again. */
 export async function warningNow(event, where) {
