@@ -5,7 +5,7 @@ import path from 'node:path';
 import { stateDir } from './approvals.js';
 import { mentionOf, otherClaudeDir } from './claude-dir.js';
 import { CLAUDE_DIR, couldBe, isShortFor, LOOK, MAX_SPELLINGS, piecesOf, reader, spellings, WILDCARD, withoutBraces } from './command-paths.js';
-import { finder } from './find-expression.js';
+import { finder, withValues } from './find-expression.js';
 import { changesInBrackets, changesOf, GETS_FILE, patchedBy, putTogether } from './program-effects.js';
 import { ABSOLUTE, asPath, CHANGES_FOLDER, fillIn, isHarmless, nestedCommands, NOWHERE, onlyChecks, onlyLooks, printed, programName, startedBy, variablesIn, walk, writtenBy } from './shell-commands.js';
 import { elsewhere, realPath as real } from './skill-finder.js';
@@ -451,7 +451,9 @@ export async function changesIn(command, { cwd, home, own, ownPlugin }) {
   const { reaches, wayTo, reachesAny } = finder(home);
 
   /** `find a b -name x -delete` */
-  const foundBelow = async ({ from, names, finds, removes }, folders) => {
+  const foundBelow = async ({ from, names: written, finds: condition, removes }, folders) => {
+    const names = written.flatMap((n) => (/\$\{?\w/.test(n) ? places.readings(n) : [n]));
+    const finds = withValues(condition, places.readings);
     const asks = (list) => names.some((n) => list.some((x) => fits(n.toLowerCase(), x) === 2));
     const any = reachesAny(finds, from);
     for (const place of await places.of(from, folders)) {
@@ -463,16 +465,21 @@ export async function changesIn(command, { cwd, home, own, ownPlugin }) {
       // One that asks for it by name can also mean the program itself.
       const isState = () => names.some((n) => /patient-zero/i.test(n)) || places.states.some((way) => way.length < written.length || isMet(way, '?') || isMet([...way, 'approvals.json'], '?'));
       if (guard === 'named' || (guard && asks(['.patient-zero', 'approvals.json']) && isState())) reachesGuard('changes');
-      else if (guard && removes && (any || isMet(written, '?'))) reachesGuard('covers');
+      else if (guard && removes && (any || isMet(written, '?') || isState())) reachesGuard('covers');
 
+      const [last, over] = [written.at(-1) ?? '', above(place)];
       const file = places.settings(place);
       if (file) {
         // It starts at the file itself, or at everything that fits a pattern.
-        const [last, above] = [written.at(-1), written.slice(0, -1)];
         const fit = places.names.filter((n) => fits(last, n) > 0);
-        if ((fit.length > 0 ? fit : [last]).some((n) => isMet([...above, n], 'f'))) inSettings(from);
+        if ((fit.length > 0 ? fit : [last]).some((n) => isMet([...written.slice(0, -1), n], 'f'))) inSettings(from);
       }
-      if (claude ? claude !== 'unknown' && isMetIn(written) : await isMetBelow(place, isMet, isMetIn, any ? asks : () => true)) inSettings(from);
+      // `~/.c*` is `~/.claude`, and its path is written with that name.
+      const isOne = WILDCARD.test(last) && (places.isHome(over) || places.isLive(over));
+      const called = isOne ? places.namesIn(over).filter((name) => fits(last, name) > 0) : [];
+      const holds = (await Promise.all(called.map((name) => places.holdsSettings(path.join(over.full, name))))).includes(true);
+      if (holds && called.some((name) => isMetIn([...written.slice(0, -1), name]))) inSettings(from);
+      else if (claude ? claude !== 'unknown' && !isOne && isMetIn(written) : await isMetBelow(place, isMet, isMetIn, any ? asks : () => true)) inSettings(from);
       // What reaches any file from further up is judged as a whole.
       if (ownPlugin && !place.unknown && (!any || claude || file || places.plugin(place)) && (await findsPlugin(written, isMet))) inPlugin(from);
     }

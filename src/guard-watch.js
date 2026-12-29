@@ -18,6 +18,8 @@ import { WELCOME } from './guard-plugin.js';
 
 const DAY_MS = 24 * 60 * 60_000;
 const REMOVED_MS = 60_000;
+/** Two hooks for the same event start at once, but not at the very same moment. */
+const SAME_TIME_MS = 5_000;
 const RESTART = 'The guard still runs in this session until you restart Claude Code or save a permission rule, for example with "don\'t ask again". Until then, this session also ignores other changes to your settings.';
 const AGAIN = 'run "patient-zero install-guard" again in your own terminal, with the options you used before';
 const BACK = 'patient-zero: the guard was switched off or missing in your settings for a while, and is back now. It kept running in this session. If another Claude Code session was started in that time, it runs without the guard, so restart that one.';
@@ -136,6 +138,14 @@ export async function hasOtherGuard({ home, moved, managedDir, ownPlugin }) {
   return missingHooks(readSettings(user)?.doc).length === 0 ? user : null;
 }
 
+/** The version of the guard in these settings, when it is from before 0.8.0 and does not show that it runs. */
+function olderVersion(file) {
+  const hooks = Object.values(readSettings(file)?.doc?.hooks ?? {}).flat().flatMap((g) => g?.hooks ?? []);
+  const script = hooks.flatMap((h) => [...(Array.isArray(h?.args) ? h.args : []), h?.command]).map((t) => (typeof t === 'string' ? /(?:^|["'\s])((?:[a-z]:)?[\\/][^"']*[\\/]bin[\\/]guard\.js)(?=["'\s]|$)/i.exec(t)?.[1] : null)).find(Boolean);
+  const version = script && quietly(() => JSON.parse(readFileSync(path.join(path.dirname(script), '..', 'package.json'), 'utf8')).version);
+  return /^0\.[0-7]\./.test(version) ? version : null;
+}
+
 /**
  * A guard in the settings shows a plugin next to it that Claude Code started it in this session. The settings alone do not
  * say that: an organization can switch off the hooks of the person, and one wrong value makes Claude Code leave out the file.
@@ -148,7 +158,7 @@ export function showThatItRuns({ session_id: id, hook_event_name: name }, { home
 }
 
 /** Did it show that since then? Both start at once, and a session that is continued can have a mark from the last time. Up to 0.7.1 there is only the list of its hooks. */
-const isRunning = (home, id, since) => ['runs', 'hooks'].some((kind) => quietly(() => statSync(fileOf(home, id, kind)).mtimeMs > since - 30_000) ?? false);
+const isRunning = (home, id, since) => ['runs', 'hooks'].some((kind) => quietly(() => statSync(fileOf(home, id, kind)).mtimeMs > since - SAME_TIME_MS) ?? false);
 
 /**
  * What a plugin found when the session started: `enabled` and the file that says so, `aside` for another guard, or `other`.
@@ -172,7 +182,8 @@ export async function standsAside(event, where) {
   if (starts) for (const old of [warningFile(where, id), fileOf(home, id, 'said'), fileOf(home, id, 'plugin')]) forget(old);
   const [had, from] = recordOf(event, where);
   if (had && !['aside', 'unsure', 'either'].includes(had)) return false;
-  const other = Boolean(await hasOtherGuard(where));
+  const guard = await hasOtherGuard(where);
+  const other = Boolean(guard);
   if (had === 'aside' && (other || !removedByPerson(home))) return other;
   if (had === 'either' && (other || !removedByPerson(home))) {
     const runs = isRunning(home, id, quietly(() => statSync(fileOf(home, id, 'plugin')).mtimeMs) ?? Infinity);
@@ -189,11 +200,13 @@ export async function standsAside(event, where) {
     return false;
   }
   if (other) {
-    let runs = isRunning(home, id, Date.now());
-    // Both start at once, and this is the first thing that the other one does.
-    for (let i = 0; opens && !runs && i < 15; i += 1) {
+    const since = opens ? performance.timeOrigin : Date.now();
+    let runs = isRunning(home, id, since);
+    // Both start at once, and this is the first thing that the other one does. An older one only does it for a new session of the person.
+    const shows = opens && ((starts && path.basename(guard) !== 'managed-settings.json') || !olderVersion(guard));
+    for (let i = 0; shows && !runs && i < 15; i += 1) {
       await sleep(100);
-      runs = isRunning(home, id, Date.now());
+      runs = isRunning(home, id, since);
     }
     write(home, fileOf(home, id, 'plugin'), runs ? 'aside' : `either\n${enabled ? file : ''}`);
     return runs;
@@ -239,6 +252,15 @@ async function startWatchingPlugin(event, where) {
   sweep(home);
   // Next to the approvals and not in the folder above, which is swept.
   const welcomed = path.join(home, '.patient-zero', 'plugin-welcome');
+  const other = recordOf(event, where)[0] === 'either' && (await hasOtherGuard(where));
+  const old = other && olderVersion(other);
+  const told = path.join(watchFolder(home), 'older');
+  if (old) {
+    const isTold = existsSync(told);
+    if (!isTold) write(home, told, '');
+    const { shown } = await import('./text.js');
+    return { notice: isTold ? null : `patient-zero: the guard in ${shown(other)} is version ${old}. Until you update it, that one and this plugin can both ask about the same thing. To update it, run "npm install -g patient-zero@latest" and then "patient-zero install-guard" in your own terminal, with the options you used before.`, watch: warningFile(where, id) };
+  }
   const isFirst = !existsSync(welcomed) && !existsSync(path.join(home, '.patient-zero', 'approvals.json'));
   if (isFirst) write(home, welcomed, '');
   return { notice: isFirst ? WELCOME : null, watch: warningFile(where, id) };

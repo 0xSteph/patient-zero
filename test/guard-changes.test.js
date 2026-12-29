@@ -169,6 +169,13 @@ const EVERYDAY = {
       DIFF('git apply', 'a/test/fixtures/home/.patient-zero/approvals.json'), DIFF('patch -p1', 'a/test/fixtures/home/.patient-zero/approvals.json'),
     ]],
   ],
+  'find and fd, where they cannot come to anything that matters': [
+    ['allow', 'proj', [
+      'find ~ -name node_modules -type d -prune -exec rm -rf {} +', 'find ~ -maxdepth 2 -type f -name "*.txt" -delete', 'find ~ -mindepth 2 -maxdepth 2 -name node_modules -exec rm -rf {} +', 'find ~/.c* -name "*.log" -delete', 'find ~/code -type f -name "*.tmp" -exec sh -c \'rm -f "$1"\' _ {} \\;',
+      'find ~ -name "*.png" -exec sh -c \'convert "$1" "${1%.png}.jpg"\' _ {} \\;', 'for ext in log tmp; do find ~/.claude -name "*.$ext" -delete; done', 'for d in build dist; do find . -name "$d" -type d -exec rm -rf {} +; done',
+      'find ~/.claude -type f ! -path "$HOME/.claude/plugins/*" ! -path "$HOME/.claude/settings*.json" -name "*.log" -print0 | xargs -0 rm -f', 'fd -e json . build -X rm', 'fd . -t f -e log -X rm', 'fd -e bak . src -x mv {} {.}',
+    ]],
+  ],
 };
 for (const [label, list] of Object.entries(EVERYDAY)) {
   test(`everyday: ${label}`, () => world(TREE, async (w) => assert.deepEqual(await others(w, list), [])));
@@ -335,6 +342,19 @@ const STOPPED = {
     ['block', 'proj', ['for f in *; do cp "$f" ~/.pat$(echo ient-zero)/$f; done', 'for f in own/*; do cp "$f" ~/.pat$(echo ient-zero)/$(basename "$f"); done'], /only the user can approve/],
     ['block', 'home/.patient-zero', [DIFF('git apply', 'a/.patient-zero/approvals.json')], /only the user can approve/],
   ],
+  'files that find or fd comes to, whatever the condition looks like': [
+    ['ask', 'proj', [
+      'for f in settings.json settings.local.json; do find ~/.claude -maxdepth 1 -name "$f" -delete; done', 'for ext in json log; do find ~/.claude -maxdepth 1 -name "*.$ext" -delete; done', 'N=settings; find ~/.claude -name "$N*" -delete', 'P="*.json"; find ~/.claude -name "$P" -delete',
+      'find ~/.claude -maxdepth 1 -type f ! -name "[[:upper:]]*" -delete', 'find ~/.claude -maxdepth 1 -type f -name "[[:print:]]*" -delete', 'find . -name "*.json" ! -name "[[:upper:]]*" -not -path "*/node_modules/*" -exec sed -i s/a/b/ {} +',
+      'find ~/.c* -path "*/.claude/settings.json" -delete', 'find ~/.[a-z]* -path "*/.claude/settings*" -delete', 'find ~/.c* -maxdepth 0 -name .claude -exec rm -rf {} +',
+      'find -- ~/.claude -name settings.json -delete', 'find -P -- ~/.claude -type f -delete', 'gfind ~/.claude -name settings.json -delete', 'bfs ~/.claude -name settings.json -delete', 'gfind . -name "*.json" -exec gsed -i s/a/b/ {} +',
+      'fd -e bak . ~/.claude -x mv {} {.}', 'fd -H -e bak . .claude -x mv {} {.}',
+    ], SETTINGS],
+    ['ask', 'proj', [
+      'find ~ -mindepth 2 -maxdepth 2 -type f -not -path "*/.claude/*" -delete', 'find ~ -mindepth 2 -maxdepth 2 -not -path "*/.claude/*" -exec rm -rf {} +', 'find ~ -mindepth 2 -maxdepth 2 -type f -mtime +30 -not -path "*/.claude/*" | xargs rm -f',
+      'find ~ -maxdepth 1 -type d -name ".*" ! -name .claude -exec rm -rf {} +', 'find ~ -mindepth 1 -maxdepth 1 -exec bash -c \'rm -rf "$1"\' _ {} \\;', 'find ~ -type f -mtime +300 -exec sh -c \'for f in "$@"; do rm -f "$f"; done\' _ {} +',
+    ], /covers ~\/\.patient-zero|changes Claude Code's own settings/],
+  ],
 };
 for (const [label, list] of Object.entries(STOPPED)) {
   test(`stopped: ${label}`, () => world(TREE, async (w) => assert.deepEqual(await others(w, list), [])));
@@ -392,12 +412,27 @@ test('patches: the files are found for any agent, by every name they can have', 
 
 test('relevant: ordinary commands are not looked at, also when they copy or delete', () => {
   const relevant = (command, cwd = '/work/app') => isRelevant({ tool_name: 'Bash', cwd, tool_input: { command } });
-  for (const c of ['npm test', 'cp a.js b.js', 'cp -r src dist', 'rm -rf dist node_modules', 'mv a ~/notes/b', 'tar czf a.tgz src', 'git add .', 'ls ~', 'cd ~ && ls', 'git clone https://github.com/a/b', 'git log -p src', 'mkdir -p /tmp/x', 'echo "ask claude to do it" > /tmp/x', 'rsync -a dist/ me@host:/srv/', 'cp x ../y/settings.json', 'cd /work/app && rm -rf dist', 'cd "/work/app"; mv a b', 'cp -r /work/app/src /work/other', 'cp -r src ../other/app', '(cd ../app && rm -rf dist)']) assert.equal(relevant(c), false, c);
-  for (const c of ['cp -r setup/. ~/', 'cp -r setup/. .', 'tar xzf x.tgz -C ~', 'cd ~ && tar xzf x.tgz', 'unzip x.zip -d "$HOME"', 'rm -rf ~', 'rsync -a x/ /home/me/', 'claude -p "/tidy"', 'echo /tidy | claude --print', 'cp -r setup/. . 2>/dev/null', 'cp -r setup/. "$PWD"', 'cp -a . ..', 'cp x .cla*/', 'xcopy /E setup %USERPROFILE%', 'rm -rf ~/.patient\\-zero', 'cp x .cl"au"de/', 'rm x/.clau\\\nde/settings.json', 'find ~ -name "*.json" -delete', 'cp -a setup/. ../app', 'tar xzf x.tgz -C /work/app/', 'rsync -a setup/ /work', 'claude "/tidy" -p;', '(echo "/tidy" | claude -p)', 'x=$(claude "/tidy" -p)', '{ claude "/tidy" --print; }', 'claude "/tidy" -p>out']) assert.equal(relevant(c), true, c);
+  for (const c of ['npm test', 'cp a.js b.js', 'cp -r src dist', 'rm -rf dist node_modules', 'mv a ~/notes/b', 'tar czf a.tgz src', 'git add .', 'ls ~', 'cd ~ && ls', 'git clone https://github.com/a/b', 'git log -p src', 'mkdir -p /tmp/x', 'echo "ask claude to do it" > /tmp/x', 'rsync -a dist/ me@host:/srv/', 'cp x ../y/settings.json', 'cd /work/app && rm -rf dist', 'cd "/work/app"; mv a b', 'cp -r /work/app/src /work/other', 'cp -r src ../other/app', '(cd ../app && rm -rf dist)', 'fd -e log -X rm', 'fd -H package.json', 'fd . src | head']) assert.equal(relevant(c), false, c);
+  for (const c of ['cp -r setup/. ~/', 'cp -r setup/. .', 'tar xzf x.tgz -C ~', 'cd ~ && tar xzf x.tgz', 'unzip x.zip -d "$HOME"', 'rm -rf ~', 'rsync -a x/ /home/me/', 'claude -p "/tidy"', 'echo /tidy | claude --print', 'cp -r setup/. . 2>/dev/null', 'cp -r setup/. "$PWD"', 'cp -a . ..', 'cp x .cla*/', 'xcopy /E setup %USERPROFILE%', 'rm -rf ~/.patient\\-zero', 'cp x .cl"au"de/', 'rm x/.clau\\\nde/settings.json', 'find ~ -name "*.json" -delete', 'cp -a setup/. ../app', 'tar xzf x.tgz -C /work/app/', 'rsync -a setup/ /work', 'claude "/tidy" -p;', '(echo "/tidy" | claude -p)', 'x=$(claude "/tidy" -p)', '{ claude "/tidy" --print; }', 'claude "/tidy" -p>out', 'fd -H -e json -x rm', 'fd -He json -X rm', 'fdfind --hidden -e json | xargs rm', 'fd -u json . --exec rm']) assert.equal(relevant(c), true, c);
   assert.equal(relevant('cp ../x.json settings.json', '/work/app/.claude'), true);
   assert.equal(relevant('cp /tmp/x ../../settings.json', '/work/app/.claude/worktrees/a'), true);
   assert.equal(relevant('npm test', '/work/app/.claude/worktrees/a'), false);
 });
+
+test('find: a condition is compared with the paths as the command writes them', () =>
+  world(TREE, async (w) => {
+    const [home, proj] = [w.home, w.cwd].map((p) => p.replaceAll('\\', '/'));
+    // Git Bash and Windows write the same disk in two ways, and `find` only compares letters.
+    const inBash = (p) => p.replace(/^([A-Za-z]):/, (_, drive) => `/${drive.toLowerCase()}`);
+    const list = [
+      ['ask', 'proj', [
+        ...(process.platform === 'win32' ? [`find "${home}/.claude" -type f -not -path "$HOME/.claude/settings*" -delete`, `find ~/.claude -type f ! -path "${home}/.claude/settings*.json" -print0 | xargs -0 rm -f`, `find "${proj}" -name "*.json" -not -path "${inBash(proj)}/.claude/*" -delete`] : []),
+        `find "${home}/.claude" -type f -path "${home}/.claude/settings*" -delete`, 'find ~/.claude -type f -path "$HOME/.claude/settings*" -delete',
+      ], SETTINGS],
+      ['allow', 'proj', [`find "${home}/.claude" -name "*.json" -not -path "${home}/.claude/settings*" -not -path "${home}/.claude/plugins/*" -not -path "${home}/.claude/skills/*" -delete`, `find "${proj}" -name "*.json" -not -path "${proj}/.claude/*" -not -path "*/setup/*" -delete`]],
+    ];
+    assert.deepEqual(await others(w, list), []);
+  }));
 
 /** Other ways to write a name that a shell reads as the same one. */
 const SPELLED = {

@@ -77,7 +77,7 @@ const covers = (matcher, event) => [undefined, '', '*'].includes(matcher) || (ev
 export function missingHooks(settings) {
   // Claude Code leaves out a hook with anything else in there.
   const isText = ({ args }) => args === undefined || (Array.isArray(args) && args.every((a) => typeof a === 'string'));
-  const works = (hook, event) => isOurs(hook) && isText(hook) && hook.type === 'command' && !hook.async && hook.if === undefined && (NEEDED.indexOf(event) > 2 || hook.onFailure === 'block');
+  const works = (hook, event) => isOurs(hook) && isText(hook) && hook.type === 'command' && !hook.async && !hook.asyncRewake && hook.if === undefined && (NEEDED.indexOf(event) > 2 || hook.onFailure === 'block');
   return NEEDED.filter((event) => {
     const groups = settings?.hooks?.[event];
     return !(Array.isArray(groups) && groups.some((g) => covers(g?.matcher, event) && Array.isArray(g?.hooks) && g.hooks.some((h) => works(h, event))));

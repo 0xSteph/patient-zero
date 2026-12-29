@@ -495,6 +495,45 @@ test('plugin: a guard in the settings that Claude Code does not start is no reas
     assert.equal(question(await start(w, dir, skill('tidy', old))), undefined);
   }));
 
+test('plugin: next to a guard from before 0.8.0, it says once that this one has to be updated', () =>
+  world({ 'proj/.claude/skills/tidy/SKILL.md': SKILL('tidy'), 'old/bin/guard.js': '', 'old/package.json': { name: 'patient-zero', version: '0.7.1' } }, async (w) => {
+    const dir = await installed(w);
+    await installGuard({ guardPath: path.join(w.dir, 'old/bin/guard.js'), home: w.home });
+    // For a new session the old one leaves a list of its hooks.
+    const mark = (id) => write(w.home, { [`.patient-zero/warnings/${id}.hooks`]: 'PreToolUse' });
+    const [first] = await Promise.all([start(w, dir, { ...OPENS, session_id: 'n1' }), new Promise((done) => setTimeout(done, 400)).then(() => mark('n1'))]);
+    assert.equal(first.said, null);
+    assert.equal(question(await start(w, dir, skill('tidy', { session_id: 'n1' }))), undefined);
+    // After /clear it does not, so this one goes on, does not wait for it, and says why there are two questions.
+    const said = await start(w, dir, { ...OPENS, source: 'clear', session_id: 'n2' });
+    assert.match(said.said.systemMessage, /is version 0\.7\.1\. Until you update it, .*both ask[\s\S]*npm install -g patient-zero@latest/);
+    assert.ok(question(await start(w, dir, skill('tidy', { session_id: 'n2' }))));
+    assert.equal((await start(w, dir, { ...OPENS, source: 'clear', session_id: 'n3' })).said?.systemMessage, undefined, 'said once');
+  }));
+
+test('plugin: a guard that answers too late, or that a continued session does not start, does not switch it off', () =>
+  world({ 'proj/.claude/skills/tidy/SKILL.md': SKILL('tidy') }, async (w) => {
+    const dir = await installed(w);
+    await installGuard({ guardPath: path.join(ROOT, 'bin/guard.js'), home: w.home });
+    const file = path.join(w.home, '.claude/settings.json');
+    const text = await readFile(file, 'utf8');
+    for (const key of ['async', 'asyncRewake']) {
+      const changed = JSON.parse(text);
+      changed.hooks.PreToolUse[0].hooks[0][key] = true;
+      assert.deepEqual(missingHooks(changed), ['PreToolUse'], key);
+      await write(w.home, { '.claude/settings.json': changed });
+      await Promise.all([start(w, dir, { ...OPENS, session_id: key }), other(w, key)]);
+      assert.ok(question(await start(w, dir, skill('tidy', { session_id: key }))), key);
+    }
+    await write(w.home, { '.claude/settings.json': text });
+    // The mark of the last time is a little older than this start.
+    await Promise.all([start(w, dir, { ...OPENS, session_id: 'r1' }), other(w, 'r1')]);
+    const before = new Date(Date.now() - 10_000);
+    for (const kind of ['runs', 'hooks']) await utimes(path.join(w.home, `.patient-zero/warnings/r1.${kind}`), before, before).catch(() => {});
+    await start(w, dir, { ...OPENS, source: 'resume', session_id: 'r1' });
+    assert.ok(question(await start(w, dir, skill('tidy', { session_id: 'r1' }))));
+  }));
+
 test('plugin: a guard whose words are not all text is none, so its loss is noticed', () =>
   world({}, async (w) => {
     await installGuard({ guardPath: path.join(ROOT, 'bin/guard.js'), home: w.home });

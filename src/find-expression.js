@@ -132,7 +132,7 @@ export function readFind(words, changes, prints = false) {
 const UNKNOWN = /^(?:\$\{[^}]*\}|\$\(\)|\$\w*|`[^`]*`|%\w+%)/;
 /** No path is longer. */
 const MAX_LENGTH = 4_096;
-const CLASSES = { alpha: 'a-z', digit: '\\d', alnum: 'a-z\\d', upper: 'a-z', lower: 'a-z', space: '\\s', blank: ' \\t', punct: '!-\\/:-@\\[-`{-~', xdigit: 'a-f\\d' };
+const CLASSES = { alpha: 'a-zA-Z', digit: '\\d', alnum: 'a-zA-Z\\d', upper: 'A-Z', lower: 'a-z', space: '\\s', blank: ' \\t', punct: '!-\\/:-@\\[-`{-~', xdigit: 'a-fA-F\\d', print: ' -~\\u0080-\\uffff', graph: '!-~\\u0080-\\uffff', cntrl: '\\0-\\x1f\\x7f' };
 
 /** What stands in `[...]`, as a test for one letter. */
 function letters(text) {
@@ -188,11 +188,29 @@ function fits(pieces, text, fold) {
   return pieces.slice(p).every((x) => x === null);
 }
 
+/**
+ * The same condition with what its variables hold.
+ * @param {Finds} finds
+ * @param {(text: string) => string[]} readings
+ */
+export function withValues(finds, readings) {
+  const filled = (node) => {
+    if (node.not) return { ...node, not: filled(node.not) };
+    const kind = ['all', 'some', 'each'].find((k) => node[k]);
+    if (kind) return { ...node, [kind]: node[kind].map(filled) };
+    const pattern = node.name ?? node.path;
+    if (!node.fills || !/\$\{?\w/.test(pattern ?? '')) return node;
+    const values = readings(pattern);
+    return values.length > 0 ? { ...node, values } : node;
+  };
+  return { ...finds, tree: filled(finds.tree) };
+}
+
 /** Can a file with this name be meant by that part of a path in a command? */
 export const couldBeCalled = (part, name) => fits(piecesOf(part.replace(/\{[^{}]*\}/g, '*'), true).pieces, name, true);
 
 const HOME = /^(?:~|\$HOME\b|\$\{HOME\})(?=[\\/]|$)/;
-/** Git Bash writes `/c/x` for `C:/x`. */
+/** Git Bash writes `/c/x` for `C:/x`. `find` prints the one that it was given, and compares letters. */
 const slashed = (p) => p.replace(/\\/g, '/').replace(/^([a-z]):(?=\/|$)/i, (_, drive) => `/${drive.toLowerCase()}`);
 const isPattern = (part) => /[*?[\]{}]/.test(part);
 
@@ -207,17 +225,21 @@ export function finder(home) {
     const key = `${fills} ${pattern}`;
     if (!known.has(key)) {
       const front = fills || pattern[0] === '~' ? HOME.exec(pattern)?.[0] : undefined;
-      const { pieces, ...more } = piecesOf(front === undefined ? pattern.replace(/^([a-z]):(?=\/)/i, (_, drive) => `/${drive.toLowerCase()}`) : pattern.slice(front.length), fills);
-      known.set(key, { pieces: front === undefined ? pieces : [...at, ...pieces], ...more });
+      const { pieces, ...more } = piecesOf(front === undefined ? pattern : pattern.slice(front.length), fills);
+      const other = slashed(pattern);
+      known.set(key, { pieces: front === undefined ? pieces : [...at, ...pieces], other: front === undefined && /^[a-z]:\//i.test(pattern) ? piecesOf(other, fills).pieces : null, ...more });
     }
     return known.get(key);
   };
   /** @returns {boolean|null} null when it can go both ways */
   const matches = ({ fold, quotes, fills }, pattern, text, open) => {
-    const { pieces, isKnown, says } = read(pattern, fills);
+    const { pieces, other, isKnown, says } = read(pattern, fills);
     if (open && pieces[0] !== null) return null;
     const isExact = fits(pieces, text, false);
-    if (!isExact && !fits(pieces, text, true)) return open ? null : false;
+    const isLoose = fits(pieces, text, true);
+    if (!isExact && !isLoose) return open || ((other || /^[a-z]:/i.test(text)) && fits(other ?? pieces, slashed(text), true)) ? null : false;
+    // A range of letters can have both kinds in it, by the language that is set.
+    if (isExact && !isLoose) return null;
     // A name that is only a variable says nothing.
     if (!isKnown) return says ? null : false;
     // The shell can put other names in the place of a pattern without quotes, and in quotes a `~` is only a letter.
@@ -244,8 +266,13 @@ export function finder(home) {
       });
       return out;
     }
-    if (node.name !== undefined) return answer(matches(node, node.name, stop.name));
-    if (node.path !== undefined) return answer(matches(node, node.path, stop.path, stop.open));
+    const [text, open] = node.name === undefined ? [stop.path, stop.open] : [stop.name, false];
+    const pattern = node.name ?? node.path;
+    if (pattern !== undefined) {
+      // A variable can have had more than one value, and not all of them have to fit.
+      const all = new Set((node.values ?? [pattern]).map((p) => matches(node, p, text, open)));
+      return answer(all.size === 1 ? [...all][0] : null);
+    }
     if (node.type !== undefined) {
       const kinds = node.type.split(',');
       // The files that matter can be links to another place.
@@ -270,12 +297,12 @@ export function finder(home) {
    * @param {string[]} parts the full path of the file
    */
   const wayTo = (from, written, parts, kind) => {
-    let own = slashed(from.replace(HOME, () => home)).split('/');
+    let own = (HOME.test(from) ? slashed(from.replace(HOME, () => home)) : from.replace(/\\/g, '/')).split('/');
     while (own.length > 1 && own.at(-1) === '') own.pop();
     const shift = written.length - own.length;
     own = own.map((p, i) => (isPattern(p) && i + shift >= 0 ? (parts[i + shift] ?? p) : p));
-    // Nobody knows here what a variable stands for, or where `..` leads.
-    const unknown = Math.max(own.findLastIndex((p) => /[$`%]/.test(p)), own.lastIndexOf('..'));
+    // Nobody knows here what a variable or a pattern stands for, or where `..` leads.
+    const unknown = Math.max(own.findLastIndex((p) => /[$`%]/.test(p) || isPattern(p)), own.lastIndexOf('..'), from.includes('\\') ? 0 : -1);
     const open = unknown !== -1;
     const start = open ? own.slice(unknown + 1).map((p) => `/${p}`).join('') : own.join('/');
     const last = own.at(-1);

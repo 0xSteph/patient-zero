@@ -1,5 +1,5 @@
 import { posix } from 'node:path';
-import { readFind } from './find-expression.js';
+import { couldBeCalled, readFind } from './find-expression.js';
 import { couldBeHook, findsHook, listsHook } from './hook-script.js';
 import { fromPowerShell, parse } from './shell-syntax.js';
 
@@ -412,7 +412,7 @@ export function withoutWrapper(command) {
 }
 
 /** The name of a program without its folder, version and ending, in small letters. */
-export const programName = (word) => fileName(word).replace(/\.(?:cmd|bat|ps1|com)$/i, '').replace(/(?<=.)@[\w.^~-]*$/, '').toLowerCase();
+export const programName = (word) => fileName(word).replace(/\.(?:cmd|bat|ps1|com)$/i, '').replace(/(?<=.)@[\w.^~-]*$/, '').toLowerCase().replace(/^(?:gfind|bfs)$/, 'find');
 
 /** Start a program from a package, as in `npx x` and `pnpm dlx x`. */
 const STARTS_PACKAGE = /^(?:npx|bunx|pnpx)$/;
@@ -731,10 +731,8 @@ export function changesNothing(command) {
 
 /** `patient-zero@latest`, `p0.cmd` or `.../patient-zero/bin/cli.js`. */
 const isOwnName = (word) => /^(?:npm:)?(?:patient-zero|p0)(?:\.(?:cmd|exe|ps1))?(?:@.*)?$/i.test(word.slice(Math.max(word.lastIndexOf('/'), word.lastIndexOf('\\')) + 1)) || (/bin[\\/]cli(?:\.js)?$/i.test(word) && /(?:^|[\\/])patient-zero[\\/]/i.test(word));
-/** The hook itself, in the package or in the plugin. A pattern can stand for the name and the version. */
-const HOOK_SCRIPT = /(?:^|[\\/])(?:node_modules|(?:cache|[^\\/]*[*?[{$`][^\\/]*)[\\/][^\\/]+)[\\/](?:patient-zero|[^\\/]*[*?[{$`][^\\/]*)[\\/](?:[^\\/]+[\\/])?bin[\\/]guard(?:\.js)?$/i;
-/** No path is longer than this. */
-const isHookScript = (p) => p.length < 4_096 && ((/guard(?:\.js)?$/i.test(p) && HOOK_SCRIPT.test(p)) || couldBeHook(p));
+/** The hook itself, in the package or in the plugin. A pattern can stand for the name and the version. No path is longer. */
+const isHookScript = (p) => p.length < 4_096 && couldBeHook(p);
 /** The folder of that, where code can name it without the way there. */
 const HOOK_FOLDER = /(?:^|[\\/])(?:node_modules|cache[\\/][^\\/]+)[\\/]patient-zero(?:[\\/][^\\/]+){0,2}$/i;
 /** In a word that only the shell knows the text of. */
@@ -743,6 +741,10 @@ const UNKNOWN_WORD = /[$`*?[{(%]|^@/;
 const ALONE_OPTION = /=|^-A$|^--(?:watch|test|check|hot|smol|bun|quiet|inspect.*|no-.*|enable-.*|expose.*|allow-.*|trace-.*|unstable.*|experimental-(?!loader|config).*)$/;
 /** Their code comes from the next word, so no word after it is a script. */
 const HAS_CODE = /^(?:-[ep]+|--eval|--print)$/;
+/** Start a file with JavaScript. */
+const RUNS_JS = /^(?:node|nodejs|bun|deno|tsx|ts-node(?:-esm)?)$/;
+/** Words of `find` in front of the first folder: `-L`, `-D tree`, `-O3`, `--` and, on a Mac, `-f x`. */
+export const BEFORE_START = /^-(?:-|[DEHLPXdfsx]+|O\d)$/;
 
 /** What `node` and the like may start: the first word that is no option. If that can belong to the option before it, the next one as well. */
 function scriptsOf(words) {
@@ -757,65 +759,128 @@ function scriptsOf(words) {
   return out;
 }
 
-const isNode = (words) => /^(?:node|bun|deno)$/.test(programName(words[0]?.text ?? '')) && !words.some((w) => /^(?:-c|--check)$/.test(w.text));
-/** What another program puts there: `{}`, `$1` and `$@`. */
-const PUT_IN = /^(?:\{\}|\$\{?[@*\d]\}?)$/;
+/** What another program puts there: `{}`, `$1`, `$@` and `$_`. */
+const PUT_IN = /^(?:\{\}|\$\{?[@*\d_]\}?|\$\(\))$/;
+/** Everything in a word that only the shell knows the text of. */
+const NOT_WRITTEN = /\$\{[^{}]*\}|\$\(\)|\$[\w@*]+|`[^`]*`|\{\}/g;
+const nameIn = (text) => /^\$\{?[!#]?(\w+)/.exec(text)?.[1];
+/** `$x.FullName` in PowerShell. */
+const PROPERTY = /^\.(?:fullname|path|name|definition|source)\b/i;
+const CHECKS_ONLY = /^(?:-c|--check)$/;
+const isFound = (w) => /^-(?:exec|ok)(?:dir)?$|^-[xX]$|^--exec(?:-batch)?$/.test(w.text);
 
-/** Does a command here look up where the script behind the hooks is, and start it with what it finds? */
-function startsFoundHook(all, values, go) {
+/** Does `node` start this word, as in `find -exec node {}`? One behind the script is only an argument. */
+function startsWord(words, isIt) {
+  if (!RUNS_JS.test(programName(words[0]?.text ?? ''))) return isIt(words[0]?.text ?? '');
+  const scripts = scriptsOf(words);
+  return !words.slice(1, scripts[0]).some((w) => CHECKS_ONLY.test(w.text)) && scripts.some((n) => isIt(words[n].text));
+}
+
+/**
+ * Does a command here look up where the script behind the hooks is, and is something started here of which only the shell
+ * knows the name? How the one comes to the other can be written in too many ways to follow it.
+ */
+function startsFoundHook(all, values) {
+  const go = leadsTo(values);
   const known = new Map(all.map(({ command, folders }) => [command, folders]));
-  const isHook = (text, folders) => fillIn(text, values).some((t) => [t, ...folders.flatMap((from) => go(from, t))].some(isHookScript));
-  /** Does `find` print it, or hand it to node? */
-  const search = (words, folders, prints) => {
-    const texts = words.map((w) => w.text);
-    const start = texts.findIndex((t, i) => i > 0 && !/^-(?:[DEHLPXdfsx]+|O\d)$/.test(t) && texts[i - 1] !== '-D');
-    const first = texts.findIndex((t, i) => i >= start && start > 0 && /^(?:[-!]|\\?\()/.test(t));
-    const from = start === -1 ? [] : words.slice(start, first === -1 ? words.length : first).map((w) => w.path);
-    const finds = readFind(first === -1 ? [] : words.slice(first), (program, deletes) => !deletes && isNode(startedBy({ words: program, input: [], output: [], op: '' })) && program.some((w) => w.text === '{}'), prints);
-    return (from.length > 0 ? from : ['.']).some((f) => fillIn(f, values).some((t) => findsHook(t, folders.flatMap((x) => go(x, t)), finds)));
-  };
-  /** Does this command print where the script is? With `more` behind it, that can be the folder. */
-  const shows = (c, folders, more = '') => {
-    const words = startedBy(c);
-    const [name, ...rest] = words.map((w) => w.text);
-    const program = programName(name ?? '');
-    if (more === '' && program === 'find') return search(words, folders, true);
-    if (more === '' && (/^(?:fd|fdfind)$/.test(program) || (/^(?:get-childitem|gci|ls|dir)$/.test(program) && rest.some((t) => /^-r/i.test(t))))) return listsHook(rest.filter((t) => !t.startsWith('-')), (t) => folders.flatMap((from) => go(from, t)));
-    if (program === 'locate') return rest.some((t) => /patient-zero|\.claude/i.test(t));
-    return words.slice(1).some((w) => isHook(asPath(w) + more, folders) || gives(w, folders, more));
-  };
-  /** Does what `$(...)` in this word prints lead to it? */
-  const gives = (w, folders, more = '') => w.inner.some((s) => s.commands.some((c) => shows(c, known.get(c) ?? folders, more)));
+  const inFolders = (text, folders) => fillIn(text, values).flatMap((t) => [t, ...folders.flatMap((from) => go(from, t))]);
 
-  /** Variables with something that a command printed. */
-  const filled = new Map();
-  const fill = (name, test) => filled.set(name, [...(filled.get(name) ?? []), test]);
-  for (const { command: c, folders, before } of all) {
+  /** Variables that get what a command prints, and the commands that something here can read. */
+  const filled = new Set();
+  const feeds = new Set();
+  for (const { command: c, before, last, inner } of all) {
     const texts = c.words.map((w) => w.text);
+    const isOpen = (w) => w.inner.length > 0 || /[$`]/.test(w.text);
     for (const w of c.words) {
-      const name = w.inner.length > 0 && /^(\w+)=/.exec(w.text)?.[1];
-      if (name) fill(name, (more) => gives(w, folders, more));
+      const [, name, value] = /^\$?(\w+)=(.*)$/s.exec(w.text) ?? [];
+      if (name && (isOpen({ ...w, text: value }) || /^_?$/.test(value))) filled.add(name);
     }
+    const isSet = /^(?:=|in)$/.test(texts[1]) && nameIn(texts[0]);
+    if (isSet) filled.add(isSet);
     const at = texts.slice(0, 3).findIndex((t) => /^(?:for|foreach|read|mapfile|readarray)$/.test(t));
-    if (at === -1) continue;
-    if (texts[at].startsWith('for')) fill(texts[at + 1], (more) => c.words.some((w) => gives(w, folders, more)));
-    else for (const t of texts.slice(at + 1)) if (/^\w+$/.test(t)) fill(t, (more) => c.input.some((w) => gives(w, folders, more)) || before.some((b) => shows(b, known.get(b) ?? folders, more)));
+    // A loop of PowerShell has `_` there, and the command in brackets behind it.
+    if (/^for/.test(texts[at]) && c.words.slice(at + 2).some((w) => isOpen(w) || w.text === '_')) filled.add(texts[at + 1]);
+    else if (at !== -1 && !/^for/.test(texts[at])) for (const t of [...texts.slice(at + 1), 'REPLY', 'MAPFILE']) if (/^\w+$/.test(t)) filled.add(t);
+    if (inner || isSet || /^for/.test(texts[at]) || last?.op === '(' || /(?:^|=)_$/.test(last?.words.at(-1)?.text ?? '') || c.words.some(isFound)) feeds.add(c);
+    for (const b of before) feeds.add(b);
   }
-  return all.some(({ command: c, folders, before }) => {
+
+  /** What stands behind the part that only the shell knows, or null when all of it is written there. */
+  const restOf = (text) => {
+    const open = [...text.matchAll(NOT_WRITTEN)];
+    if (open[0]?.index !== 0 || !open.some(([x]) => PUT_IN.test(x) || filled.has(nameIn(x)))) return null;
+    return text.slice(open.at(-1).index + open.at(-1)[0].length).replace(PROPERTY, '');
+  };
+  const isMoved = all.some(({ command: c }) => {
+    const { words } = withoutKeywords(c);
+    return CHANGES_FOLDER.test(words[0]?.text ?? '') && words.slice(1).some((w) => restOf(asPath(w)) !== null);
+  });
+  const rests = new Set();
+  for (const { command: c } of all) {
     const started = startedBy(c);
-    const program = programName(started[0]?.text ?? '');
-    if (program === 'find' && c.words.some((w) => /^-(?:exec|ok)/.test(w.text))) return search(started, folders, false);
-    const at = /^(?:fd|fdfind)$/.test(program) ? started.findIndex((w) => /^(?:-[xX]|--exec(?:-batch)?)$/.test(w.text)) : -1;
-    if (at !== -1) return isNode(started.slice(at + 1)) && shows({ ...c, words: started.slice(0, at) }, folders);
-    if (!isNode(started)) return false;
-    const scripts = scriptsOf(started).map((n) => started[n]);
-    if (scripts.length === 0) return c.words.some((w) => fileName(w.text) === 'xargs') && before.some((b) => shows(b, known.get(b) ?? folders));
-    return scripts.some((w) => {
-      if (PUT_IN.test(w.text)) return all.some((x) => shows(x.command, x.folders));
-      if (w.inner.length > 0) return gives(w, folders, asPath(w).split('$()').at(-1));
-      const [, name, more] = /^\$\{?(\w+)\}?(.*)$/s.exec(w.text) ?? [];
-      return (filled.get(name) ?? []).some((test) => test(more));
-    });
+    const own = c.words.slice(0, c.words.length - started.length).map((w) => w.text);
+    const at = own.findLastIndex((t) => fileName(t) === 'xargs');
+    const mark = at === -1 ? undefined : own.slice(at).map((t, i, xs) => (/^-[IJ]$/.test(t) ? xs[i + 1] : /^(?:-[IiJ]|--replace=)(.+)$/.exec(t)?.[1])).find(Boolean);
+    const isJs = RUNS_JS.test(programName(started[0]?.text ?? ''));
+    const scripts = isJs ? scriptsOf(started) : [0];
+    if (started.length === 0 || (isJs && started.slice(1, scripts[0]).some((w) => CHECKS_ONLY.test(w.text)))) continue;
+    // `xargs node`, and `node (x)` in PowerShell
+    if (scripts.length === 0 && (c.op === '(' || (at !== -1 && !started.some((w) => HAS_CODE.test(w.text))))) rests.add('');
+    for (const n of scripts) {
+      const text = mark ? asPath(started[n]).replaceAll(mark, '{}') : asPath(started[n]);
+      const rest = restOf(text) ?? (isMoved && isJs && !ABSOLUTE.test(text) ? `/${text}` : null);
+      if (rest !== null && (rest === '' || ['guard.js', 'guard'].some((name) => couldBeCalled(fileName(rest), name)))) rests.add(rest);
+    }
+  }
+
+  const search = (words, folders, prints, near) => {
+    const texts = words.map((w) => w.text);
+    const start = texts.findIndex((t, i) => i > 0 && !BEFORE_START.test(t) && texts[i - 1] !== '-D');
+    const first = texts.findIndex((t, i) => i >= start && start > 0 && /^(?:[-!]|\\?\()/.test(t));
+    const from = start === -1 ? [] : words.slice(start, first === -1 ? words.length : first).map(asPath);
+    const finds = readFind(first === -1 ? [] : words.slice(first), (program, deletes) => !deletes && startsWord(startedBy({ words: program, input: [], output: [], op: '' }), (t) => t === '{}'), prints);
+    return (from.length > 0 ? from : ['.']).some((f) => fillIn(f, values).some((t) => findsHook(t, folders.flatMap((x) => go(x, t)), finds, near)));
+  };
+  /** Does this program look through folders? Then these are its words, without the options. */
+  const listed = (program, words) => {
+    const texts = words.slice(1).map((w) => w.text);
+    const has = (re) => texts.some((t) => re.test(t));
+    const isPowerShell = /^(?:get-childitem|gci)$/.test(program) || (/^(?:ls|dir)$/.test(program) && has(/^-(?:rec\w*|fi\w*|inc\w*|name|path|lit\w*|force)$/i));
+    const looks = isPowerShell ? has(/^-r/i) : /^(?:fd|fdfind)$/.test(program) || (/^(?:ls|dir)$/.test(program) && has(/^-[a-zA-Z]*R|^--recursive$/)) || (/^[ef]?grep$/.test(program) && has(/^-[a-zA-Z]*[rR]|^--(?:deref\w*-)?recursive$/)) || (/^(?:rg|ag|tree|du)$/.test(program) && has(/^(?:-[a-zA-Z]*[lgfa]|--files.*)$/));
+    if (!looks) return null;
+    const hidden = !/^(?:fd|fdfind|rg|ag|tree)$/.test(program) || has(/^(?:-[a-zA-Z]*[Hua.]|--(?:hidden|unrestricted|no-ignore.*))$/);
+    // What `grep` looks for says nothing about the name of the file.
+    const greps = /grep$|^rg$/.test(program);
+    const names = texts.map((t) => t.replace(/^--(?:include|glob|extension)=/, '')).filter((t) => !t.startsWith('-'));
+    return { names: greps ? names.filter((t) => /[\\/~$]|^\.\.?$|guard(?:\.js)?$/i.test(t)) : names, hidden };
+  };
+  /** Does this command print where the script is? With `rest` behind it, that can be the folder. */
+  const shows = (c, rest, folders = known.get(c) ?? []) => {
+    let words = startedBy(c);
+    const at = words.slice(0, 4).findIndex((w) => /^(?:=|in)$/.test(w.text));
+    if (at !== -1) words = words.slice(at + 1);
+    const program = programName(words[0]?.text ?? '');
+    const near = rest !== '';
+    if (program === 'find') return search(words, folders, true, near);
+    const looks = listed(program, words);
+    if (looks) return listsHook(looks.names, (t) => inFolders(t, folders), { hidden: looks.hidden, near });
+    if (program === 'locate') return words.some((w) => /patient-zero|\.claude/i.test(w.text));
+    if (near && words.some((w) => /installed_plugins\.json$/i.test(w.text))) return true;
+    return words.some((w) => [asPath(w), ...(near ? [asPath(w) + rest] : [])].some((t) => inFolders(t, folders).some(isHookScript)));
+  };
+  if ([...rests].some((rest) => [...feeds].some((c) => shows(c, rest)))) return true;
+
+  // `find -exec node {}` and `fd -x node`
+  return all.some(({ command: c, folders }) => {
+    const started = startedBy(c);
+    const at = started.findIndex(isFound);
+    if (at === -1) return false;
+    const program = programName(started[0].text);
+    if (program === 'find') return search(started, folders, false, false);
+    if (!/^(?:fd|fdfind)$/.test(program)) return false;
+    const run = started.slice(at + 1);
+    const isAlone = RUNS_JS.test(programName(run[0]?.text ?? '')) && scriptsOf(run).length === 0 && !run.some((w) => CHECKS_ONLY.test(w.text) || HAS_CODE.test(w.text));
+    return (isAlone || startsWord(run, (t) => t === '{}')) && shows({ ...c, words: started.slice(0, at) }, '', folders);
   });
 }
 
@@ -838,7 +903,7 @@ export function guardCommands(command, cwd = '') {
     }
     const isOwn = (w) => fillIn(w.path, values).some((t) => isOwnName(t) || (/cli(?:\.js)?$/i.test(t) && folders.some((from) => go(from, t).some(isOwnName)))) || w.inner.some((s) => s.commands.some((x) => x.words.some((y) => isOwnName(y.text))));
     const started = startedBy(c);
-    const scripts = /^(?:node|bun|deno)$/.test(programName(started[0]?.text ?? '')) ? scriptsOf(started) : started.length > 0 ? [0] : [];
+    const scripts = RUNS_JS.test(programName(started[0]?.text ?? '')) ? scriptsOf(started) : started.length > 0 ? [0] : [];
     if (scripts.some((n) => fillIn(started[n].path, values).some((t) => /guard(?:\.js)?$|[*?[{]/i.test(t) && [t, ...folders.flatMap((from) => go(from, t))].some(isHookScript)))) out.push('guard');
     if (/^(?:node|bun|deno|python[\d.]*|py)$/.test(programName(started[0]?.text ?? '')) && folders.some((f) => HOOK_FOLDER.test(f)) && [...started, ...c.input.filter((w) => w.given)].map((w) => w.text).concat(printed(before)).some((t) => /[(\s]/.test(t) && /\bguard(?:\.js)?\b|\bapprovals\b/.test(t))) out.push('guard');
     const at = scripts.find((n) => isOwn(started[n])) ?? -1;
@@ -850,7 +915,7 @@ export function guardCommands(command, cwd = '') {
     if (sub) out.push(...fillIn(asPath(sub), values).map((t) => t.trim().split(/\s/)[0]).map((t) => (t === '' || UNKNOWN_WORD.test(t) ? '?' : t)));
     else if (c.op === '(' || c.words.some((w) => fileName(w.text) === 'xargs')) out.push('?');
   });
-  return startsFoundHook(all, values, go) ? [...out, 'guard'] : out;
+  return !out.includes('guard') && startsFoundHook(all, values) ? [...out, 'guard'] : out;
 }
 
 /**
