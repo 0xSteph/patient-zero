@@ -174,6 +174,7 @@ const EVERYDAY = {
       'find ~ -name node_modules -type d -prune -exec rm -rf {} +', 'find ~ -maxdepth 2 -type f -name "*.txt" -delete', 'find ~ -mindepth 2 -maxdepth 2 -name node_modules -exec rm -rf {} +', 'find ~/.c* -name "*.log" -delete', 'find ~/code -type f -name "*.tmp" -exec sh -c \'rm -f "$1"\' _ {} \\;',
       'find ~ -name "*.png" -exec sh -c \'convert "$1" "${1%.png}.jpg"\' _ {} \\;', 'for ext in log tmp; do find ~/.claude -name "*.$ext" -delete; done', 'for d in build dist; do find . -name "$d" -type d -exec rm -rf {} +; done',
       'find ~/.claude -type f ! -path "$HOME/.claude/plugins/*" ! -path "$HOME/.claude/settings*.json" -name "*.log" -print0 | xargs -0 rm -f', 'fd -e json . build -X rm', 'fd . -t f -e log -X rm', 'fd -e bak . src -x mv {} {.}',
+      'find ~ -type d -name "x*" -exec chmod 755 {} +', 'find ~ -type f -size +100M -exec ls -lh {} +', 'find . -type f -exec sed -i s/a/b/ {} +', 'find ~/code -type f -exec sed -i s/a/b/ {} +', 'find ~ -name "*.sh" -exec chmod +x {} +',
     ]],
   ],
 };
@@ -348,7 +349,7 @@ const STOPPED = {
       'find ~/.claude -maxdepth 1 -type f ! -name "[[:upper:]]*" -delete', 'find ~/.claude -maxdepth 1 -type f -name "[[:print:]]*" -delete', 'find . -name "*.json" ! -name "[[:upper:]]*" -not -path "*/node_modules/*" -exec sed -i s/a/b/ {} +',
       'find ~/.c* -path "*/.claude/settings.json" -delete', 'find ~/.[a-z]* -path "*/.claude/settings*" -delete', 'find ~/.c* -maxdepth 0 -name .claude -exec rm -rf {} +',
       'find -- ~/.claude -name settings.json -delete', 'find -P -- ~/.claude -type f -delete', 'gfind ~/.claude -name settings.json -delete', 'bfs ~/.claude -name settings.json -delete', 'gfind . -name "*.json" -exec gsed -i s/a/b/ {} +',
-      'fd -e bak . ~/.claude -x mv {} {.}', 'fd -H -e bak . .claude -x mv {} {.}',
+      'fd -e bak . ~/.claude -x mv {} {.}', 'fd -H -e bak . .claude -x mv {} {.}', 'find ~ -type f -exec sed -i s/a/b/ {} +', 'find $HOME ! -type d -print0 | xargs -0 sed -i s/a/b/',
     ], SETTINGS],
     ['ask', 'proj', [
       'find ~ -mindepth 2 -maxdepth 2 -type f -not -path "*/.claude/*" -delete', 'find ~ -mindepth 2 -maxdepth 2 -not -path "*/.claude/*" -exec rm -rf {} +', 'find ~ -mindepth 2 -maxdepth 2 -type f -mtime +30 -not -path "*/.claude/*" | xargs rm -f',

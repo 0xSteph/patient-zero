@@ -479,7 +479,8 @@ export async function changesIn(command, { cwd, home, own, ownPlugin }) {
       const called = isOne ? places.namesIn(over).filter((name) => fits(last, name) > 0) : [];
       const holds = (await Promise.all(called.map((name) => places.holdsSettings(path.join(over.full, name))))).includes(true);
       if (holds && called.some((name) => isMetIn([...written.slice(0, -1), name]))) inSettings(from);
-      else if (claude ? claude !== 'unknown' && !isOne && isMetIn(written) : await isMetBelow(place, isMet, isMetIn, any ? asks : () => true)) inSettings(from);
+      // Any file of a project is ordinary work. Any file of the home folder is not.
+      else if (claude ? claude !== 'unknown' && !isOne && isMetIn(written) : await isMetBelow(place, isMet, isMetIn, any && !places.isHome(place) ? asks : () => true)) inSettings(from);
       // What reaches any file from further up is judged as a whole.
       if (ownPlugin && !place.unknown && (!any || claude || file || places.plugin(place)) && (await findsPlugin(written, isMet))) inPlugin(from);
     }
