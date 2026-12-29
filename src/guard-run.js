@@ -22,7 +22,9 @@ const FOLDERS = ['.claude', '.agents', '.patient-zero', 'skills'];
 /** Copies, unpacks or deletes something, for example all of the home folder or into this one. `.claude` can be in it. The last ones do that with files that something else found. */
 const MOVES = /\b(?:g?cp|cpi|g?mv|mi|ln|mklink|rm|unlink|shred|trash|rimraf|rsync|scp|ditto|install|(?:bsd|g)?tar|unzip|7z[az]?|clone|worktree|submodule|download|degit|tiged|giget|copy|xcopy|robocopy|move|del|erase|rd|rmdir|ri|ren|rni|rename|(?:copy|move|remove|rename)-item|expand-archive|delete|exec(?:dir)?|xargs)\b/i;
 /** `fd` only goes into folders such as `.claude` when it is told to, and then nothing has to name them. */
-const FD_HIDDEN = /\bfd(?:find)?(?=[^|;&]{0,500}\s-(?:-hidden|-unrestricted|[a-zA-Z]{0,9}[Hu]))(?=.{0,500}(?:\s-[a-zA-Z]{0,9}[xX]\b|--exec|\|))/s;
+const FD_HIDDEN = /\bfd(?:find)?(?=[^|;&]{0,500}\s-(?:-hidden|-unrestricted|[a-zA-Z]{0,9}[Hu]))(?=.{0,500}(?:\s-[a-zA-Z]{0,9}[xX]\b|--exec|\||[)`]))/s;
+/** Looks something up that can be the script behind the hooks, and starts something. */
+const FINDS_HOOK = /^(?=.*\bguard\b)(?=.*\b(?:node(?:js)?|bun|deno|tsx|ts-node)\b).*\b(?:g?find|bfs|fd|fdfind|rg|[ef]?grep|locate|ls|dir|gci|get-childitem|tree)\b/is;
 /** `~`, and also `~/.`, `~//` and `~/x/..` */
 const HOME_ITSELF = /(?:^|[\s"'=,(]|\s-\w)(?:~|\$(?:env:)?\{?(?:HOME|USERPROFILE)\}?|%USERPROFILE%|(?:\/home|\/Users|(?:\/[a-z]|[a-z]:)[\\/]Users)[\\/][^\s\\/"';&|]+|\/root)["']?(?:[\\/]+(?:\.|(?!\.\.?[\\/])[^\s\\/;&|]+[\\/]+\.\.)(?=[\\/\s;&|)"']|$))*[\\/]*[.*]?["']?(?=$|[\s;&|)<>,])/im;
 /** `cp -r x/. .` and `../..`, also with an option or `2>/dev/null` behind it. */
@@ -132,7 +134,7 @@ export function below(dir, inside) {
 export function isRelevantCommand(command, cwd, moved, home) {
   const texts = readings(command);
   const has = (...patterns) => patterns.some((re) => texts.some((text) => re.test(text)));
-  if (RELEVANT_COMMAND.test(cwd) || ESCAPED.test(command) || has(RELEVANT_COMMAND, RELEVANT_HERE, FD_HIDDEN, ...IN_PARTS)) return true;
+  if (RELEVANT_COMMAND.test(cwd) || ESCAPED.test(command) || has(RELEVANT_COMMAND, RELEVANT_HERE, FD_HIDDEN, FINDS_HOOK, ...IN_PARTS)) return true;
   if (process.platform === 'win32' && has(SHORT_NAME, DEVICE)) return true;
   const dirs = [moved].flat().filter(Boolean);
   const names = [...FOLDERS, ...dirs.map((dir) => path.basename(dir).toLowerCase())];

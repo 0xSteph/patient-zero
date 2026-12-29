@@ -16,7 +16,7 @@ import { within } from './mods.js';
 import { installedPlugins } from './plugin-finder.js';
 import { addedByMarketplace, asLoaded, ENTRY, entriesIn, entrySource, installedEntries, marketplaceSource, pin, pluginEntries } from './plugin-source.js';
 import { checkTree, filesUnder, fingerprint, STARTS, startsPrint } from './repo-check.js';
-import { agentInstalls, guardCommands, isReadOnly, nestedCommands, shellWords, typesIntoClaude } from './shell-commands.js';
+import { agentInstalls, guardCommands, isReadOnly, nestedCommands, onlyShows, shellWords, typesIntoClaude } from './shell-commands.js';
 import { fromPowerShell, parse } from './shell-syntax.js';
 import { findSkill, isBuiltIn, marketplaceOwner, projectFolder, realPath as real } from './skill-finder.js';
 import { fetchSource, parseSource } from './skill-source.js';
@@ -527,13 +527,21 @@ async function changedSettings({ settings, print, onlyPlugin }, { home, session,
   return ask(`${reason}\nA yes also counts for the same command later in this session.`, { key, records: { [key]: { name: names(settings), files: {}, at: now() } } });
 }
 
+/** The script behind the hooks, and the code that writes approvals down. */
+const OWN_CODE = /patient-zero[\\/](?:[^\\/\s"']{1,99}[\\/])?bin[\\/]guard(?:\.js)?(?![\w.-])|(?:node_modules|cache[\\/][^\\/\s"']{1,99})[\\/]patient-zero[\\/]src[\\/]approv|patient-zero[\\/][^\\/\s"']{1,99}[\\/]src[\\/]approv/g;
+
 /** Does it run one of the patient-zero commands that are for the person alone? */
 function approvesItself(command, cwd) {
   if (isReadOnly(command)) return false;
   const parts = nestedCommands(command);
   if (parts.some(({ text }) => /(?:\bpatient-zero(?:@[\w.-]+)?|\bp0|patient-zero[\\/]bin[\\/]cli\.js["']?)\s+(?:approve|trust|install-guard)(?![\w.-])/.test(text))) return true;
   // A made-up event for the guard would be recorded as an answer of the person.
-  if (parts.some(({ text }) => /patient-zero[\\/](?:[^\\/\s"']{1,99}[\\/])?bin[\\/]guard(?:\.js)?(?![\w.-])|(?:node_modules|cache[\\/][^\\/\s"']{1,99})[\\/]patient-zero[\\/]src[\\/]approv|patient-zero[\\/][^\\/\s"']{1,99}[\\/]src[\\/]approv/.test(text))) return true;
+  if (parts.some(({ text, commands }) => {
+    const times = (t) => t.match(OWN_CODE)?.length ?? 0;
+    const inWords = (list) => list.map((c) => times([...c.words, ...c.input].map((w) => w.text).join(' '))).reduce((a, b) => a + b, 0);
+    // `diff` and the like can stand next to anything.
+    return times(text) > 0 && (inWords(commands.filter((c) => !onlyShows(c))) > 0 || inWords(commands.filter(onlyShows)) < times(text));
+  })) return true;
   if (guardCommands(command, cwd).some((name) => /^(?:approve|trust|install-guard|guard|\?)$/.test(name))) return true;
   // Python can pretend to be a terminal, which is what these commands ask for.
   return [/\bpty\b/, /\bpatient-zero\b/, /\b(?:approve|trust|install-guard)\b/].every((re) => re.test(command.text));

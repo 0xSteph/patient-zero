@@ -1,5 +1,5 @@
 import { piecesOf, RUNNER, whatItRuns, WILDCARD, withoutBraces } from './command-paths.js';
-import { readFind } from './find-expression.js';
+import { readFind, readFd } from './find-expression.js';
 import { readOptions } from './program-options.js';
 import { ABSOLUTE, asPath, BEFORE_START, clonedBy, fillIn, gitLeavesFiles, handsOver, isGitCommand, isHarmless, nestedCommands, NOWHERE, printed, programName, SHELL, startedBy, variablesIn } from './shell-commands.js';
 
@@ -153,7 +153,7 @@ const MAX_FINDS = 5;
 const lastName = (p) => p.replace(/[\\/]+$/, '').replace(/^.*[\\/]/, '');
 
 /** What `find` does with what it finds, also when it hands that to another program. With `prints`, a program that changes files gets what it prints. */
-function find(words, { finds: depth = 0, prints = false }) {
+function find(words, { finds: depth = 0, prints = false, byFd = {} }) {
   const texts = words.map((w) => w.text);
   const out = write(words.filter((_, i) => /^-(?:fprint0?|fprintf|fls)$/.test(texts[i - 1])).map((w) => w.path));
   if (!prints && !texts.some((t) => /^-(?:delete|exec|execdir|ok|okdir)$/.test(t))) return out;
@@ -164,6 +164,7 @@ function find(words, { finds: depth = 0, prints = false }) {
   const from = start === -1 ? [] : words.slice(start, first === -1 ? words.length : first).map((w) => w.path);
   let removes = false;
   let changes = false;
+  let sure = false;
   const finds = readFind(first === -1 ? [] : words.slice(first), (program, deletes) => {
     const does = deletes ? [{ how: 'remove', to: '{}' }] : [...changesOf({ words: program, input: [], output: [], op: '', finds: depth + 1 }), ...byShell(program, depth)];
     const own = does.filter((d) => [d.to, d.from].some((p) => p?.includes('{}')) || d.how === 'listed');
@@ -171,8 +172,10 @@ function find(words, { finds: depth = 0, prints = false }) {
     out.push(...does.filter((d) => !own.includes(d)), ...own.filter((d) => d.how === 'copy').map((d) => ({ ...d, from: null })));
     removes ||= changed.some((d) => d.how === 'remove' || d.removes || d.move);
     changes ||= changed.length > 0;
+    sure ||= changed.some((d) => d.how !== 'given');
     return changed.length > 0;
   }, prints);
+  Object.assign(finds, byFd);
   if (!changes && !prints) return out;
   const nots = (i) => {
     let n = 0;
@@ -186,7 +189,7 @@ function find(words, { finds: depth = 0, prints = false }) {
     // `-path "./x/*"` finds what is in x.
     return [last, ...(/^[*?]+$/.test(last) ? [lastName(w.path.slice(0, -last.length))] : [])].filter(Boolean).map((n) => n.replace(/^([*?])(?=[*?]*[^*?])/, WITH_DOT));
   });
-  return [...out, ...(from.length > 0 ? from : ['.']).map((f) => ({ how: 'found', from: f, names, finds, removes }))];
+  return [...out, ...(from.length > 0 ? from : ['.']).map((f) => ({ how: 'found', from: f, names, finds, removes, sure }))];
 }
 
 /** `sh -c 'rm "$1"' _ {}` removes what was found. */
@@ -200,30 +203,19 @@ function byShell(program, depth) {
   return nestedCommands(code).flatMap((s) => s.commands).flatMap((c) => changesOf({ ...c, finds: depth + 1 })).map((d) => ({ ...d, ...(d.to && { to: filled(d.to) }), ...(d.from && { from: filled(d.from) }) })).filter((d) => [d.to, d.from].some((p) => p?.includes('{}')));
 }
 
-/** Options of `fd` with a value in the next word. */
-const FD_VALUES = /^(?:-[a-zA-Z]*[tdESocjC]|--(?:type|max-depth|maxdepth|min-depth|exact-depth|exclude|size|owner|color|threads|base-directory|changed-within|changed-before|newer|older|max-results|path-separator|ignore-file|format|batch-size|and|max-buffer-time))$/;
-
-/** `fd -e json . x -X rm` is `find x -exec rm {}`. A pattern, folders and the values of options can stand in any order. */
+/** `fd -e json . x -X rm` is `find x -exec rm {}`. */
 function fd(words, command) {
   const at = words.findIndex((w) => /^(?:-[xX]|--exec|--exec-batch)$/.test(w.text));
   if (at === -1) return [];
-  const endings = [];
-  let isAny = false;
-  const from = words.slice(0, at).map(({ path: p }) => p).filter((p, i, all) => {
-    // The first word is the pattern, and `.` fits each name. With a folder behind it, that is all it says.
-    const isWord = (i) => !all[i].startsWith('-') && !/^(?:-[a-zA-Z]*e|--extension)$/.test(all[i - 1] ?? '') && !FD_VALUES.test(all[i - 1] ?? '');
-    if (/^(?:\.|\^|\.\*)?$/.test(p) && isWord(i) && !all.slice(0, i).some((_, n) => isWord(n)) && all.some((_, n) => n > i && isWord(n))) return !(isAny = true);
-    // `-e js`, also behind other letters.
-    const [is, own] = /^(?:-[a-zA-Z]*e|--extension)(?:=(.+))?$/.exec(p) ?? [];
-    if (own) endings.push(own);
-    if (is || !/^(?:-[a-zA-Z]*e|--extension)$/.test(all[i - 1] ?? '')) return !is;
-    endings.push(p);
-    return false;
-  }).map((p) => (/^-.*?=/s.test(p) ? p.slice(p.indexOf('=') + 1) : p)).filter((p) => !p.startsWith('-'));
-  const program = words.slice(at + 1);
+  // Behind a `;` there can be more options.
+  const end = words.findIndex((w, i) => i > at && /^\\?;$/.test(w.text));
+  const { patterns, folders, endings, hidden } = readFd([...words.slice(0, at), ...(end === -1 ? [] : words.slice(end + 1))].map((w) => w.path));
+  const program = words.slice(at + 1, end === -1 ? undefined : end);
   // `{.}` is the name without its ending, so that says nothing about the file that is written.
-  const names = (program.some((w) => /\{(?:\.|\/[./])\}/.test(w.text)) ? [] : endings).flatMap((e, i) => [i === 0 ? '(' : '-o', '-iname', `*.${e.replace(/^\./, '')}`]);
-  return find([...[...from, ...(from.length < (isAny ? 1 : 2) ? ['.'] : []), ...names, ...(names.length > 0 ? [')'] : []), '-exec'].map(wordOf), ...program, ...(program.some((w) => /\{[./]*\}/.test(w.text)) ? [] : [wordOf('{}')])], command);
+  const isOther = program.some((w) => /\{(?:\.|\/[./])\}/.test(w.text));
+  const names = (list) => (isOther || !list?.length ? [] : [...list.flatMap((name, i) => [i === 0 ? '(' : '-o', '-iname', name]), ')']);
+  // It never names the folder where it starts.
+  return find([...[...(folders.length > 0 ? folders : ['.']), ...names(patterns), ...names(endings.map((e) => `*.${e.replace(/^\./, '')}`)), '-exec'].map(wordOf), ...program, ...(program.some((w) => /\{[./]*\}/.test(w.text)) ? [] : [wordOf('{}')])], { ...command, byFd: { min: 1, noDots: !hidden } });
 }
 
 /** Give files in a repository other content, without a word about which. */

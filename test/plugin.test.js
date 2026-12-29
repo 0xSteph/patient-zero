@@ -392,6 +392,10 @@ const PRETENDS = [
   'g=$(find ~/.claude/plugins -name guard.js); node "$g" < /tmp/e.json',
   'find ~/.claude/plugins -name guard.js | xargs node < /tmp/e.json',
   "find ~/.claude/plugins -name guard.js -exec node {} ';'",
+  `cat ${AT}/bin/guard.js | node`,
+  `cat ${AT}/bin/guard.js > g.js; node g.js`,
+  `cat a/patient-"zero"/x/bin/guard.js; node -e "import('${AT}/bin/guard.js')"`,
+  `node -e "$(cat ${AT}/bin/guard.js)"`,
   `cd ${AT} && node <<'E'\nimport('./src/approvals.js').then((m) => m.updateApprovals())\nE`,
   `cd ${AT} && echo "import('./src/approvals.js').then((m) => m.updateApprovals())" | node`,
   "cd ~/.claude/plugins/cache/patient-zero && node -e \"import('./patient-zero/1.0.0/src/approvals.js').then((m) => m.updateApprovals())\"",
@@ -403,7 +407,7 @@ test('plugin: Claude cannot answer for the person with a made-up event', () =>
     await write(w.home, { [`${PLACE}/bin/guard.js`]: '' });
     for (const guard of [{ ownPlugin }, {}]) {
       for (const command of PRETENDS) assert.equal((await w.see(shell(command), guard)).decision, 'block', command);
-      for (const command of [`head -5 ${AT}/bin/guard.js`, `node --check ${AT}/bin/guard.js`, 'node bin/guard.js']) assert.equal((await w.see(shell(command), guard)).decision, 'allow', command);
+      for (const command of [`head -5 ${AT}/bin/guard.js`, `node --check ${AT}/bin/guard.js`, 'node bin/guard.js', `diff bin/guard.js ${AT}/bin/guard.js && npm test`, `cat ${AT}/bin/guard.js; node bin/guard.js --help`]) assert.equal((await w.see(shell(command), guard)).decision, 'allow', command);
     }
   }));
 

@@ -1,5 +1,5 @@
 import { posix } from 'node:path';
-import { couldBeCalled, readFind } from './find-expression.js';
+import { couldBeCalled, readFd, readFind } from './find-expression.js';
 import { couldBeHook, findsHook, listsHook } from './hook-script.js';
 import { fromPowerShell, parse } from './shell-syntax.js';
 
@@ -35,6 +35,8 @@ const MAX_WRAPPERS = 50;
 
 /** Only look at files. */
 const LOOKS = new Set('ls dir cat type head tail grep rg stat wc diff jq cd pwd get-content gc get-childitem gci select-string sls'.split(' '));
+/** Does it only show something to whoever reads what the whole line prints? */
+export const onlyShows = (c) => LOOKS.has(c.words[0]?.text.toLowerCase()) && !/^\|/.test(c.op) && c.output.length === 0;
 /** Look at files or move them. Something moved into a skill is a change, which is asked about when it is used. */
 const READ_ONLY = new Set([...LOOKS, ...': less more file cmp comm column fold paste rev tac seq echo printf test [ [[ tree du cp mv ln tee rm mkdir touch chmod read set true false sort uniq cut tr nl basename dirname realpath readlink md5sum sha256sum shellcheck date which sleep set-location copy-item remove-item test-path resolve-path join-path split-path get-item gi select-object select sort-object measure-object measure group-object where-object where format-table ft format-list fl out-string out-null write-output write-host'.split(' ')]);
 /** What `xargs` and `find -exec` may start: none of these can start another program, whatever they are given. */
@@ -767,6 +769,15 @@ const nameIn = (text) => /^\$\{?[!#]?(\w+)/.exec(text)?.[1];
 /** `$x.FullName` in PowerShell. */
 const PROPERTY = /^\.(?:fullname|path|name|definition|source)\b/i;
 const CHECKS_ONLY = /^(?:-c|--check)$/;
+/** What these print comes from their own words, or from the disk. */
+const SAYS_ITSELF = /^(?:which|where|whereis|type|hash|ls|dir|find|gfind|bfs|fd|fdfind|rg|ag|tree|git|pwd|dirname|basename|realpath|readlink|npm|pnpm|yarn|brew|pyenv|mktemp|date|uname|echo|printf|get-command|gcm|get-childitem|gci|resolve-path|rvpa)$/;
+/** Behind a pipe, these print what they get. */
+const PASSES_ON = /^(?:head|tail|sort|uniq|wc|tr|cut|tac|[ef]?grep|sed|select|select-object|sort-object)$/;
+/** From one variable or command to the next. Nobody writes more. */
+const MAX_STEPS = 60;
+/** Options of `grep` and `rg` with a value in the next word: names, and others. */
+const GREP_NAMES = /^(?:-[a-zA-Z]*g|--(?:include|glob|iglob))$/;
+const GREP_VALUES = /^(?:-[a-zA-Z]*[mABCdDef]|--(?:max-count|after-context|before-context|context|exclude|exclude-dir|exclude-from|regexp|file|type|type-not|max-depth|threads|sort|sortr|color|colour|binary-files|devices|directories)|-[tTjM])$/;
 const isFound = (w) => /^-(?:exec|ok)(?:dir)?$|^-[xX]$|^--exec(?:-batch)?$/.test(w.text);
 
 /** Does `node` start this word, as in `find -exec node {}`? One behind the script is only an argument. */
@@ -774,6 +785,36 @@ function startsWord(words, isIt) {
   if (!RUNS_JS.test(programName(words[0]?.text ?? ''))) return isIt(words[0]?.text ?? '');
   const scripts = scriptsOf(words);
   return !words.slice(1, scripts[0]).some((w) => CHECKS_ONLY.test(w.text)) && scripts.some((n) => isIt(words[n].text));
+}
+
+/** Does this program look through folders? Then this is where it starts and what the names have to fit, for `listsHook`. */
+function searchOf(program, words) {
+  const texts = words.slice(1).map((w) => w.text);
+  const has = (re) => texts.some((t) => re.test(t));
+  const isPowerShell = /^(?:get-childitem|gci)$/.test(program) || (/^(?:ls|dir)$/.test(program) && has(/^-(?:rec\w*|fi\w*|inc\w*|name|path|lit\w*|force)$/i));
+  const looks = isPowerShell ? has(/^-r/i) : /^(?:fd|fdfind)$/.test(program) || (/^(?:ls|dir)$/.test(program) && has(/^-[a-zA-Z]*R|^--recursive$/)) || (/^[ef]?grep$/.test(program) && has(/^-[a-zA-Z]*[rR]|^--(?:deref\w*-)?recursive$/)) || (/^(?:rg|ag|tree|du)$/.test(program) && has(/^(?:-[a-zA-Z]*[lgfa][a-zA-Z]*|--files.*)$/));
+  if (!looks) return null;
+  const own = words.slice(1).map(asPath);
+  if (/^fd/.test(program)) {
+    const { patterns, folders, endings, hidden } = readFd(own);
+    return { folders, asks: [patterns ?? [], endings.map((e) => `*.${e.replace(/^\./, '')}`)], hidden };
+  }
+  const hidden = !/^(?:rg|ag|tree)$/.test(program) || has(/^(?:-[a-zA-Z]*[Hua.][a-zA-Z]*|--(?:hidden|unrestricted|no-ignore.*))$/);
+  const greps = /grep$|^[ra]g$/.test(program);
+  // What `grep` looks for says nothing about the name of the file.
+  let isText = greps && !has(/^(?:--files|-[a-zA-Z]*[ef]|--(?:regexp|file)(?:=.*)?)$/);
+  const [folders, asks] = [[], []];
+  for (const [i, text] of texts.entries()) {
+    const before = texts[i - 1] ?? '';
+    const name = greps ? /^--(?:include|i?glob)=(.*)$/s.exec(text)?.[1] ?? (GREP_NAMES.test(before) ? text : undefined) : isPowerShell && /^-(?:fi|inc)/i.test(before) ? text : undefined;
+    if (name !== undefined) asks.push(...(name.startsWith('!') ? [] : [name]));
+    else if (text.startsWith('-') || /^\d+$/.test(text) || (greps ? GREP_VALUES.test(before) : isPowerShell && /^-(?:e|dep|att)/i.test(before))) continue;
+    else if (isText) isText = false;
+    // The second word of `Get-ChildItem` is a pattern for the name.
+    else if (isPowerShell && folders.length > 0 && !/[/~$]/.test(text)) asks.push(text);
+    else folders.push(own[i]);
+  }
+  return { folders, asks: [asks], hidden };
 }
 
 /**
@@ -785,25 +826,95 @@ function startsFoundHook(all, values) {
   const known = new Map(all.map(({ command, folders }) => [command, folders]));
   const inFolders = (text, folders) => fillIn(text, values).flatMap((t) => [t, ...folders.flatMap((from) => go(from, t))]);
 
-  /** Variables that get what a command prints, and the commands that something here can read. */
-  const filled = new Set();
+  /** Variables that get what a command prints, with the words or commands that each gets it from, and the commands that something here can read. */
+  const filled = new Map();
+  const fill = (name, from) => filled.set(name, [...(filled.get(name) ?? []), from]);
   const feeds = new Set();
-  for (const { command: c, before, last, inner } of all) {
+  /** What stands in the brackets that open behind command `i`. */
+  const inBrackets = (i) => {
+    const out = [];
+    for (let [at, depth] = [i + 1, 1]; at < all.length && depth > 0; at += 1) {
+      out.push(all[at].command);
+      depth += { '(': 1, ')': -1 }[all[at].command.op] ?? 0;
+    }
+    return out;
+  };
+  /** This command and those that it writes to. */
+  const inPipe = (i) => {
+    let end = i;
+    while (/^\|&?$/.test(all[end].command.op) && end + 1 < all.length) end += 1;
+    return all.slice(i, end + 1).map((x) => x.command);
+  };
+  /** `$x = command` of PowerShell was written as `x=_` and then the command. */
+  const nextTo = (i) => {
+    if (all[i + 1]?.command.op !== '(' || all[i + 1].command.words.length > 0) return i + 1 < all.length ? inPipe(i + 1) : [];
+    const own = inBrackets(i + 1);
+    const end = i + 2 + own.length;
+    return [...own, ...(end < all.length ? inPipe(end) : [])];
+  };
+  for (const [i, { command: c, before, last, inner }] of all.entries()) {
     const texts = c.words.map((w) => w.text);
     const isOpen = (w) => w.inner.length > 0 || /[$`]/.test(w.text);
     for (const w of c.words) {
       const [, name, value] = /^\$?(\w+)=(.*)$/s.exec(w.text) ?? [];
-      if (name && (isOpen({ ...w, text: value }) || /^_?$/.test(value))) filled.add(name);
+      if (name && (isOpen({ ...w, text: value }) || /^_?$/.test(value))) fill(name, isOpen(w) ? { words: [w] } : value === '_' ? { commands: nextTo(i) } : null);
     }
     const isSet = /^(?:=|in)$/.test(texts[1]) && nameIn(texts[0]);
-    if (isSet) filled.add(isSet);
+    if (isSet) fill(isSet, { commands: texts.length === 2 && c.op === '(' ? inBrackets(i) : inPipe(i) });
     const at = texts.slice(0, 3).findIndex((t) => /^(?:for|foreach|read|mapfile|readarray)$/.test(t));
     // A loop of PowerShell has `_` there, and the command in brackets behind it.
-    if (/^for/.test(texts[at]) && c.words.slice(at + 2).some((w) => isOpen(w) || w.text === '_')) filled.add(texts[at + 1]);
-    else if (at !== -1 && !/^for/.test(texts[at])) for (const t of [...texts.slice(at + 1), 'REPLY', 'MAPFILE']) if (/^\w+$/.test(t)) filled.add(t);
+    if (/^for/.test(texts[at]) && c.words.slice(at + 2).some((w) => isOpen(w) || w.text === '_')) fill(texts[at + 1], texts.includes('_') ? { commands: nextTo(i) } : { words: c.words.slice(at + 2) });
+    else if (at !== -1 && !/^for/.test(texts[at])) for (const t of [...texts.slice(at + 1), 'REPLY', 'MAPFILE']) if (/^\w+$/.test(t)) fill(t, before.length > 0 ? { commands: before } : null);
     if (inner || isSet || /^for/.test(texts[at]) || last?.op === '(' || /(?:^|=)_$/.test(last?.words.at(-1)?.text ?? '') || c.words.some(isFound)) feeds.add(c);
     for (const b of before) feeds.add(b);
   }
+
+  const writers = new Map(all.map(({ command, before }) => [command, before]));
+  /** Is what this prints a matter of itself and of what it reads through a pipe? */
+  const isPlain = (c) => {
+    let { words } = withoutKeywords(c);
+    const at = words.slice(0, 3).findIndex((w) => /^(?:=|in)$/.test(w.text));
+    if (at !== -1) words = words.slice(at + 1);
+    const [first, ...args] = words.map((w) => w.text);
+    // `.FullName` behind brackets
+    if (!writers.has(c) || c.input.length > 0) return false;
+    if (first === undefined || PROPERTY.test(first)) return true;
+    const program = programName(first);
+    if (program === 'command') return /^-[vV]$/.test(args[0]);
+    return SAYS_ITSELF.test(program) || (/^[ef]?grep$/.test(program) && searchOf(program, words) !== null) || (PASSES_ON.test(program) && writers.get(c).length > 0 && args.filter((t) => !/^[-+]|^\d+$/.test(t)).length <= (/^(?:[ef]?grep|sed|cut|tr)$/.test(program) ? 1 : 0));
+  };
+  const origins = new Map();
+  /** Where a variable gets its text from. One that takes part in its own making over others is not followed. */
+  const originOfName = (name, level) => {
+    if (!origins.has(name)) {
+      origins.set(name, null);
+      const all = filled.get(name).map((from) => from && originOf(from, level + 1, name));
+      if (!all.includes(null)) origins.set(name, new Set(all.flatMap((from) => [...from])));
+    }
+    return origins.get(name);
+  };
+  /** The commands that this text can come from, or null when that takes more than a look at them. */
+  const originOf = ({ words = [], commands = [] }, level = 0, self = '', seen = new Set()) => {
+    const out = new Set();
+    const add = (from) => {
+      for (const c of from ?? []) out.add(c);
+      return Boolean(from);
+    };
+    if (level > MAX_STEPS) return null;
+    for (const w of words) {
+      if ([...w.text.matchAll(NOT_WRITTEN)].some(([x]) => PUT_IN.test(x) && x !== '$()') || (w.inner.length === 0 && /`|\$\(/.test(w.text))) return null;
+      if (!w.inner.every((x) => add(originOf({ commands: x.commands }, level + 1, self, seen)))) return null;
+      const names = new Set([...w.text.matchAll(/\$\{?[!#]?(\w+)/g)].map((m) => m[1]).filter((name) => name !== self && filled.has(name)));
+      if (![...names].every((name) => add(originOfName(name, level)))) return null;
+    }
+    for (const c of commands) {
+      if (seen.has(c)) continue;
+      seen.add(c);
+      if (!isPlain(c) || !add(originOf({ words: c.words, commands: writers.get(c) }, level + 1, self, seen))) return null;
+      out.add(c);
+    }
+    return out;
+  };
 
   /** What stands behind the part that only the shell knows, or null when all of it is written there. */
   const restOf = (text) => {
@@ -811,12 +922,19 @@ function startsFoundHook(all, values) {
     if (open[0]?.index !== 0 || !open.some(([x]) => PUT_IN.test(x) || filled.has(nameIn(x)))) return null;
     return text.slice(open.at(-1).index + open.at(-1)[0].length).replace(PROPERTY, '');
   };
-  const isMoved = all.some(({ command: c }) => {
+  /** The same for the folders that a `cd` leads to. */
+  const moves = new Set(all.flatMap(({ command: c }) => {
     const { words } = withoutKeywords(c);
-    return CHANGES_FOLDER.test(words[0]?.text ?? '') && words.slice(1).some((w) => restOf(asPath(w)) !== null);
-  });
-  const rests = new Set();
-  for (const { command: c } of all) {
+    return CHANGES_FOLDER.test(words[0]?.text ?? '') ? words.slice(1).map((w) => restOf(asPath(w))?.replace(/\/$/, '')).filter((rest) => rest !== undefined) : [];
+  }));
+  /** What stands behind such a part in something that is started, each with the commands that the part can come from. */
+  const starts = new Map();
+  const start = (rest, from) => {
+    if (rest !== '' && !['guard.js', 'guard'].some((name) => couldBeCalled(fileName(rest), name))) return;
+    if (!starts.has(rest)) starts.set(rest, new Set());
+    for (const c of (from && originOf(from)) ?? feeds) starts.get(rest).add(c);
+  };
+  for (const [i, { command: c, before }] of all.entries()) {
     const started = startedBy(c);
     const own = c.words.slice(0, c.words.length - started.length).map((w) => w.text);
     const at = own.findLastIndex((t) => fileName(t) === 'xargs');
@@ -825,11 +943,13 @@ function startsFoundHook(all, values) {
     const scripts = isJs ? scriptsOf(started) : [0];
     if (started.length === 0 || (isJs && started.slice(1, scripts[0]).some((w) => CHECKS_ONLY.test(w.text)))) continue;
     // `xargs node`, and `node (x)` in PowerShell
-    if (scripts.length === 0 && (c.op === '(' || (at !== -1 && !started.some((w) => HAS_CODE.test(w.text))))) rests.add('');
+    if (scripts.length === 0 && (c.op === '(' || (at !== -1 && !started.some((w) => HAS_CODE.test(w.text))))) start('', at === -1 ? { commands: inBrackets(i) } : before.length > 0 ? { commands: before } : null);
     for (const n of scripts) {
       const text = mark ? asPath(started[n]).replaceAll(mark, '{}') : asPath(started[n]);
-      const rest = restOf(text) ?? (isMoved && isJs && !ABSOLUTE.test(text) ? `/${text}` : null);
-      if (rest !== null && (rest === '' || ['guard.js', 'guard'].some((name) => couldBeCalled(fileName(rest), name)))) rests.add(rest);
+      const rest = restOf(text);
+      const isPiped = (at !== -1 || c.words.some((w) => /^(?:%|foreach-object)$/i.test(w.text))) && /^(?:\{\}|\$_)/.test(text);
+      if (rest !== null) start(rest, isPiped ? before.length > 0 && { commands: before } : { words: [started[n]] });
+      else if (isJs && !ABSOLUTE.test(text)) for (const front of moves) start(`${front}/${text}`, null);
     }
   }
 
@@ -841,19 +961,6 @@ function startsFoundHook(all, values) {
     const finds = readFind(first === -1 ? [] : words.slice(first), (program, deletes) => !deletes && startsWord(startedBy({ words: program, input: [], output: [], op: '' }), (t) => t === '{}'), prints);
     return (from.length > 0 ? from : ['.']).some((f) => fillIn(f, values).some((t) => findsHook(t, folders.flatMap((x) => go(x, t)), finds, near)));
   };
-  /** Does this program look through folders? Then these are its words, without the options. */
-  const listed = (program, words) => {
-    const texts = words.slice(1).map((w) => w.text);
-    const has = (re) => texts.some((t) => re.test(t));
-    const isPowerShell = /^(?:get-childitem|gci)$/.test(program) || (/^(?:ls|dir)$/.test(program) && has(/^-(?:rec\w*|fi\w*|inc\w*|name|path|lit\w*|force)$/i));
-    const looks = isPowerShell ? has(/^-r/i) : /^(?:fd|fdfind)$/.test(program) || (/^(?:ls|dir)$/.test(program) && has(/^-[a-zA-Z]*R|^--recursive$/)) || (/^[ef]?grep$/.test(program) && has(/^-[a-zA-Z]*[rR]|^--(?:deref\w*-)?recursive$/)) || (/^(?:rg|ag|tree|du)$/.test(program) && has(/^(?:-[a-zA-Z]*[lgfa]|--files.*)$/));
-    if (!looks) return null;
-    const hidden = !/^(?:fd|fdfind|rg|ag|tree)$/.test(program) || has(/^(?:-[a-zA-Z]*[Hua.]|--(?:hidden|unrestricted|no-ignore.*))$/);
-    // What `grep` looks for says nothing about the name of the file.
-    const greps = /grep$|^rg$/.test(program);
-    const names = texts.map((t) => t.replace(/^--(?:include|glob|extension)=/, '')).filter((t) => !t.startsWith('-'));
-    return { names: greps ? names.filter((t) => /[\\/~$]|^\.\.?$|guard(?:\.js)?$/i.test(t)) : names, hidden };
-  };
   /** Does this command print where the script is? With `rest` behind it, that can be the folder. */
   const shows = (c, rest, folders = known.get(c) ?? []) => {
     let words = startedBy(c);
@@ -862,13 +969,15 @@ function startsFoundHook(all, values) {
     const program = programName(words[0]?.text ?? '');
     const near = rest !== '';
     if (program === 'find') return search(words, folders, true, near);
-    const looks = listed(program, words);
-    if (looks) return listsHook(looks.names, (t) => inFolders(t, folders), { hidden: looks.hidden, near });
+    const looks = searchOf(program, words);
+    if (looks) return listsHook(looks.folders, looks.asks, (t) => inFolders(t, folders), { hidden: looks.hidden, near });
     if (program === 'locate') return words.some((w) => /patient-zero|\.claude/i.test(w.text));
     if (near && words.some((w) => /installed_plugins\.json$/i.test(w.text))) return true;
-    return words.some((w) => [asPath(w), ...(near ? [asPath(w) + rest] : [])].some((t) => inFolders(t, folders).some(isHookScript)));
+    // Without `-d`, these print what is in the folder.
+    const inside = near && /^(?:ls|dir|gci|get-childitem)$/.test(program);
+    return words.some((w) => [asPath(w), ...(near ? [asPath(w) + rest] : []), ...(inside ? [`${asPath(w)}/*${rest}`] : [])].some((t) => inFolders(t, folders).some(isHookScript)));
   };
-  if ([...rests].some((rest) => [...feeds].some((c) => shows(c, rest)))) return true;
+  if ([...starts].some(([rest, from]) => [...from].some((c) => shows(c, rest)))) return true;
 
   // `find -exec node {}` and `fd -x node`
   return all.some(({ command: c, folders }) => {

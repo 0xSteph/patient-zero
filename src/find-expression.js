@@ -6,11 +6,18 @@
 /**
  * One file or folder that `find` comes to. `path` is the way `find` writes it. When `open`, nobody knows how that starts.
  * @typedef {{ name: string, path: string, open?: boolean, kind: 'f'|'d'|'?' }} Stop
- * @typedef {{ tree: object, min: number, max: number, deep: boolean }} Finds plain data, so that two of them can be compared as text
+ * @typedef {{ tree: object, min: number, max: number, deep: boolean, noDots?: boolean }} Finds plain data, so that two of them can be compared as text
  */
 
+/** What the names end in that fit a regular expression such as `.*\.\(js\|ts\)`, or null when that takes more than a look at its end. */
+function endingsOf(pattern) {
+  if (/\$[\w({]|[`%]/.test(pattern)) return null;
+  const [, one, more] = /^(?:[^|\\]|\\[^|])*\\\.(?:(\w+)|\\?\((\w+(?:\\?\|\w+)*)\\?\))\$?$/.exec(pattern) ?? [];
+  return one ? [one] : (more?.split(/\\?\|/) ?? null);
+}
+
 /** Tests with one word behind them. What they say depends on the file. */
-const WITH_VALUE = /^-(?:[aBcm](?:min|time)|anewer|cnewer|newer\w*|context|flags|fstype|gid|group|i?lname|inum|i?regex|links|perm|samefile|size|uid|used|user|xattrname|xtype)$/;
+const WITH_VALUE = /^-(?:[aBcm](?:min|time)|anewer|cnewer|newer\w*|context|flags|fstype|gid|group|i?lname|inum|links|perm|samefile|size|uid|used|user|xattrname|xtype)$/;
 /** These say nothing about a file. */
 const ALWAYS = /^-(?:true|noleaf|nowarn|warn|follow|mount|xdev|x|daystart|ignore_readdir_race|noignore_readdir_race|quit)$/;
 const PRINTS = /^-(?:print0?|ls|printf|fprint0?|fprintf|fls)$/;
@@ -45,6 +52,10 @@ export function readFind(words, changes, prints = false) {
       return { [kind === 'name' ? 'name' : 'path']: pattern, fold: fold !== '', quotes, fills: fills || inner.length > 0 };
     }
     if (word === '-type') return { type: value()?.text ?? '' };
+    if (/^-i?regex$/.test(word)) {
+      const endings = endingsOf(value()?.path ?? '');
+      return { all: [{ is: null }, ...(endings ? [{ some: endings.map((e) => ({ name: `*.${e}`, fold: true })) }] : [])] };
+    }
     if (word === '-prune') return { prune: true, is: true };
     if (word === '-delete') {
       out.deep = true;
@@ -129,6 +140,56 @@ export function readFind(words, changes, prints = false) {
   return out;
 }
 
+/** Options of `fd` with a value in the next word. After a letter that takes one, the rest of the word is the value. */
+const FD_VALUES = /^(?:-[^tdeESocjC-]*[tdESocj]|--(?:type|max-depth|maxdepth|min-depth|exact-depth|exclude|size|owner|color|threads|changed-within|changed-before|newer|older|max-results|path-separator|ignore-file|format|batch-size|and|max-buffer-time))$/;
+const FD_ENDING = /^(?:-[^tdeESocjC-]*e|--extension(?==|$))=?(.+)?$/s;
+const FD_FOLDER = /^(?:-[^tdeESocjC-]*C|--(?:base-directory|search-path)(?==|$))=?(.+)?$/s;
+
+/**
+ * The words of `fd` in front of `-x`. The first one that belongs to no option is the pattern, and folders come behind it.
+ * @param {string[]} words
+ * @returns {{ patterns: string[]|null, folders: string[], endings: string[], hidden: boolean }} a name has to fit one of the `patterns` for
+ *   `-iname`, which are null when nobody can tell. `hidden` when it goes into folders with a dot in front as well
+ */
+export function readFd(words) {
+  const [endings, bases, free] = [[], [], []];
+  let [isGlob, isFixed, isPath, isPlain, hidden] = [false, false, false, false, false];
+  for (let i = 0; i < words.length; i += 1) {
+    const word = words[i];
+    const [option, list] = [[FD_ENDING, endings], [FD_FOLDER, bases]].map(([re, to]) => [re.exec(word), to]).find(([is]) => is) ?? [];
+    if (isPlain || !word.startsWith('-')) free.push(word);
+    else if (word === '--') isPlain = true;
+    else {
+      const [letters] = /^-[^-tdeESocjC]*/.exec(word);
+      isGlob ||= letters.includes('g') || word === '--glob';
+      isFixed ||= letters.includes('F') || word === '--fixed-strings';
+      isPath ||= letters.includes('p') || word === '--full-path';
+      hidden ||= /[Hu]/.test(letters) || /^--(?:hidden|unrestricted)$/.test(word);
+      if (option) list.push(option[1] ?? words[(i += 1)] ?? '');
+      else if (FD_VALUES.test(word)) i += 1;
+    }
+  }
+  const [asked = '', ...folders] = free;
+  // One with a slash is a mistake, and only the shell knows how many words a variable is.
+  const isOpen = /\$[\w({]|`/.test(asked);
+  if (isOpen || /\/|^~|^[a-z]:/i.test(asked)) folders.push(asked);
+  const isAny = /^(?:\.|\^|\.\*)?$/.test(asked) && !isFixed;
+  const patterns = isAny || isPath || isOpen || asked.includes('/') ? null : isGlob ? [asked] : isFixed ? [`*${asked}*`] : asNames(asked);
+  const all = [...folders, ...bases.flatMap((base) => (folders.length > 0 ? folders.map((f) => `${base}/${f}`) : [base]))];
+  return { patterns, folders: all, endings, hidden: hidden || isOpen };
+}
+
+/** What a plain regular expression such as `^a.*\.(js|ts)$` stands for, as patterns for the whole name, or null. */
+function asNames(text) {
+  const [, head = '', inside = text, tail = ''] = /^([^()]*)\(([^()]*)\)([^()]*)$/.exec(text) ?? [];
+  const parts = inside.split('|');
+  if ([head, tail, ...parts].some((part) => !/^\^?(?:\\[.\-_]|[\w@ ,=.-]|\.\*)*\$?$/.test(part))) return null;
+  return parts.map((part) => {
+    const [, start, own, end] = /^(\^?)(.*?)(\$?)$/s.exec(head + part + tail);
+    return `${start ? '' : '*'}${own.replace(/\\(.)|\.\*|\./g, (x, letter) => letter ?? (x === '.' ? '?' : '*'))}${end ? '' : '*'}`;
+  });
+}
+
 const UNKNOWN = /^(?:\$\{[^}]*\}|\$\(\)|\$\w*|`[^`]*`|%\w+%)/;
 /** No path is longer. */
 const MAX_LENGTH = 4_096;
@@ -188,12 +249,16 @@ function fits(pieces, text, fold) {
   return pieces.slice(p).every((x) => x === null);
 }
 
+/** What the variables of one condition can hold, all together. With more, they can hold anything. */
+const MAX_VALUES = 128;
+
 /**
  * The same condition with what its variables hold.
  * @param {Finds} finds
  * @param {(text: string) => string[]} readings
  */
 export function withValues(finds, readings) {
+  let left = MAX_VALUES;
   const filled = (node) => {
     if (node.not) return { ...node, not: filled(node.not) };
     const kind = ['all', 'some', 'each'].find((k) => node[k]);
@@ -201,6 +266,8 @@ export function withValues(finds, readings) {
     const pattern = node.name ?? node.path;
     if (!node.fills || !/\$\{?\w/.test(pattern ?? '')) return node;
     const values = readings(pattern);
+    left -= values.length;
+    if (left < 0) return { is: null };
     return values.length > 0 ? { ...node, values } : node;
   };
   return { ...finds, tree: filled(finds.tree) };
@@ -283,9 +350,9 @@ export function finder(home) {
     return answer(node.is, { acts: Boolean(node.act) && !(node.deletes && stop.kind === 'd'), stays: Boolean(node.prune) && sure });
   };
 
-  const reaches = ({ tree, min, max, deep }, way) => {
+  const reaches = ({ tree, min, max, deep, noDots }, way) => {
     const last = way.length - 1;
-    if (last < min || last > max) return false;
+    if (last < min || last > max || (noDots && way.some((stop, i) => i > 0 && stop.name.startsWith('.')))) return false;
     if (!deep) for (let i = min; i < last; i += 1) if (judge(tree, way[i], true).stays) return false;
     return judge(tree, way[last], true).acts;
   };

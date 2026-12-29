@@ -20,8 +20,9 @@ const partsOf = (p) => p.replace(/\\/g, '/').split('/').reduce((out, part, i) =>
 }, []);
 /** Does it name patient-zero or its script, and not only fit them? */
 const names = (parts) => parts.some((p) => /^(?:patient-zero|guard(?:\.js)?)$/i.test(p));
-/** The folder of Claude Code: by its name, by a part of it, or by a variable such as `$CLAUDE_CONFIG_DIR`. */
-const isClaude = (part = '') => /claude/i.test(part) || (/^\.[^$`]*[*?[{]/.test(part) && couldBeCalled(part, '.claude'));
+/** The folder of Claude Code: by its name, by a part of it, or by a variable such as `$CLAUDE_CONFIG_DIR`. A project can be called `claude-tools`. */
+const CLAUDE_VARIABLE = /^[$`].*claude(?!_(?:project|plugin))/i;
+const isClaude = (part = '') => /^\.claude/i.test(part) || CLAUDE_VARIABLE.test(part) || (/^\.[^$`]*[*?[{]/.test(part) && couldBeCalled(part, '.claude'));
 
 /**
  * What still comes behind this folder on the ways to the script.
@@ -33,14 +34,15 @@ function waysFrom(place) {
   const [above, homes] = (/^$|[/:]/.test(path) && ABOVE_HOMES.exec(path)) || [];
   if (above !== undefined) return [{ rest: [...(homes ? [] : ['users']), 'me', '.claude', ...IN_CACHE], sure: true }];
   if (HOME.test(path)) return [{ rest: ['.claude', ...IN_CACHE], sure: true }];
-  if (parts.length > 1 && isClaude(parts.at(-1)) && HOME.test(parts.slice(0, -1).join('/'))) return [{ rest: IN_CACHE, sure: true }];
+  if (parts.length > 1 ? isClaude(parts.at(-1)) && HOME.test(parts.slice(0, -1).join('/')) : CLAUDE_VARIABLE.test(path)) return [{ rest: IN_CACHE, sure: true }];
   return WAYS.flatMap((way) => {
     for (let n = Math.min(way.length - 1, parts.length); n > 0; n -= 1) {
       const own = parts.slice(-n);
       const inClaude = way === IN_CACHE && isClaude(parts.at(-n - 1));
       // A name that is only a variable is no sign of anything, and a project can have a folder called `plugins` too.
-      if (/^[$`]/.test(own[0]) || (way === IN_CACHE && n === 1 && !inClaude)) continue;
-      if (own.every((part, i) => isFree(way, i) || couldBeCalled(part, way[i]))) return [{ rest: way.slice(n), sure: inClaude || names(own) }];
+      const isOpen = /^[$`]/.test(own[0]);
+      if ((isOpen && !names(own)) || (way === IN_CACHE && n === 1 && !inClaude)) continue;
+      if (own.every((part, i) => isFree(way, i) || couldBeCalled(part, way[i]))) return [{ rest: way.slice(n), sure: inClaude || (names(own) && !isOpen) }];
     }
     return [];
   });
@@ -89,7 +91,8 @@ export function findsHook(from, places, finds, near = false) {
     return [1, 2].some((n) => rest.length > n && comesTo(place, rest.slice(0, -n), 'd')) || (rest.length > 1 && comesTo(place, [...rest.slice(0, -2), 'package.json']));
   };
   // A folder that only the shell knows can be called anything, so its own name says nothing.
-  const [at, top] = /^[$`]/.test(from) ? ['/x', '/x'] : [from, places[0] ?? from];
+  const known = from.replace(/^(?:\$\{[^}]*\}|\$\(\)|\$\w+|`[^`]*`)/, '/x');
+  const [at, top] = known === from ? [from, places[0] ?? from] : [known, known];
   const asksIn = (way) => reaches(finds, wayTo(at, partsOf(top), [...partsOf(top), ...way], 'f'));
   return places.some((place) => waysFrom(place).some((way) => isMet(place, way)))
     // From anywhere else it has to ask for this one, and not for each file that is called that.
@@ -110,15 +113,15 @@ function asksFor(text, name) {
 
 /**
  * The same for a program that looks through folders for a name or a part of one, such as `fd`.
- * @param {string[]} words
+ * @param {string[]} folders where it starts. Without one, that is the folder it runs in
+ * @param {string[][]} asks what a name has to fit: one of each list
  * @param {(word: string) => string[]} resolve
  * @param {{ hidden: boolean, near?: boolean }} how `hidden` when it goes into folders with a dot in front
  */
-export function listsHook(words, resolve, { hidden, near = false }) {
-  const waysOf = (word) => resolve(word).flatMap(waysFrom).filter(({ rest }) => hidden || !rest.includes('.claude'));
-  const found = words.map(waysOf);
-  const asks = words.filter((_, i) => found[i].length === 0);
-  const ways = found.some((w) => w.length > 0) ? found.flat() : waysOf('.');
-  const goals = near ? ['guard.js', 'bin', 'package.json', 'patient-zero'] : ['guard.js'];
-  return ways.some(({ sure }) => (sure ? asks.length === 0 || asks.some((text) => goals.some((name) => asksFor(text, name))) : asks.some((text) => asksFor(text, 'guard.js') && !asksFor(text, 'other.js'))));
+export function listsHook(folders, asks, resolve, { hidden, near = false }) {
+  const ways = (folders.length > 0 ? folders : ['.']).flatMap(resolve).flatMap(waysFrom).filter(({ rest }) => hidden || !rest.includes('.claude'));
+  const lists = asks.filter((list) => list.length > 0);
+  const fits = (name) => lists.every((list) => list.some((text) => asksFor(text, name)));
+  const isNear = () => ['bin', 'package.json', 'patient-zero'].some(fits);
+  return ways.some(({ sure }) => (sure ? fits('guard.js') || (near && isNear()) : fits('guard.js') && !fits('other.js')));
 }

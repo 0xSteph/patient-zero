@@ -451,7 +451,7 @@ export async function changesIn(command, { cwd, home, own, ownPlugin }) {
   const { reaches, wayTo, reachesAny } = finder(home);
 
   /** `find a b -name x -delete` */
-  const foundBelow = async ({ from, names: written, finds: condition, removes }, folders) => {
+  const foundBelow = async ({ from, names: written, finds: condition, removes, sure }, folders) => {
     const names = written.flatMap((n) => (/\$\{?\w/.test(n) ? places.readings(n) : [n]));
     const finds = withValues(condition, places.readings);
     const asks = (list) => names.some((n) => list.some((x) => fits(n.toLowerCase(), x) === 2));
@@ -465,7 +465,7 @@ export async function changesIn(command, { cwd, home, own, ownPlugin }) {
       // One that asks for it by name can also mean the program itself.
       const isState = () => names.some((n) => /patient-zero/i.test(n)) || places.states.some((way) => way.length < written.length || isMet(way, '?') || isMet([...way, 'approvals.json'], '?'));
       if (guard === 'named' || (guard && asks(['.patient-zero', 'approvals.json']) && isState())) reachesGuard('changes');
-      else if (guard && removes && (any || isMet(written, '?') || isState())) reachesGuard('covers');
+      else if (guard && removes && ((any && !finds.noDots) || isMet(written, '?') || isState())) reachesGuard('covers');
 
       const [last, over] = [written.at(-1) ?? '', above(place)];
       const file = places.settings(place);
@@ -479,8 +479,8 @@ export async function changesIn(command, { cwd, home, own, ownPlugin }) {
       const called = isOne ? places.namesIn(over).filter((name) => fits(last, name) > 0) : [];
       const holds = (await Promise.all(called.map((name) => places.holdsSettings(path.join(over.full, name))))).includes(true);
       if (holds && called.some((name) => isMetIn([...written.slice(0, -1), name]))) inSettings(from);
-      // Any file of a project is ordinary work. Any file of the home folder is not.
-      else if (claude ? claude !== 'unknown' && !isOne && isMetIn(written) : await isMetBelow(place, isMet, isMetIn, any && !places.isHome(place) ? asks : () => true)) inSettings(from);
+      // Any file of a project is ordinary work. Any file of the home folder is not, for a program that is known to change files.
+      else if (claude ? claude !== 'unknown' && !isOne && isMetIn(written) : await isMetBelow(place, isMet, isMetIn, any && !(sure && places.isHome(place)) ? asks : () => true)) inSettings(from);
       // What reaches any file from further up is judged as a whole.
       if (ownPlugin && !place.unknown && (!any || claude || file || places.plugin(place)) && (await findsPlugin(written, isMet))) inPlugin(from);
     }
@@ -505,7 +505,7 @@ export async function changesIn(command, { cwd, home, own, ownPlugin }) {
   };
 
   /** Files whose names come from another command in the line. */
-  const listed = async (feeds, removes) => {
+  const listed = async (feeds, removes, sure) => {
     for (const { command: c, folders, inner: isInner } of feeds) {
       // `xargs rm <<< x` and `cat <<EOF | xargs rm`
       for (const line of c.input.filter((w) => w.given).flatMap((w) => w.text.split('\n')).map((l) => l.trim())) {
@@ -523,7 +523,7 @@ export async function changesIn(command, { cwd, home, own, ownPlugin }) {
       const program = programName(first?.text ?? '');
       if (/^(?:find|fd|fdfind)$/.test(program)) {
         const more = program === 'find' ? [] : ['-X', 'rm'].map((text) => ({ text, path: text, inner: [] }));
-        for (const change of changesOf({ ...c, words: [...c.words, ...more], prints: true })) if (change.how === 'found') await foundBelow({ ...change, removes }, folders);
+        for (const change of changesOf({ ...c, words: [...c.words, ...more], prints: true })) if (change.how === 'found') await foundBelow({ ...change, removes, sure }, folders);
         continue;
       }
       const what = GREPS.test(program) && !args.some((w) => SAYS_WHAT.test(w.text)) ? args.find((w) => !/^-/.test(w.text)) : null;
@@ -588,7 +588,7 @@ export async function changesIn(command, { cwd, home, own, ownPlugin }) {
     if (how === 'given' && !own && !MATTERS.test(to) && !(change.inPlace && folders.some((f) => places.plugin(places.at(f))))) return;
 
     const removes = how === 'remove' || Boolean(change.move);
-    for (const feeds of new Set([to, ...(change.move && change.from ? [change.from] : [])].flatMap(places.readings).map(feedsOf))) if (feeds && isNew(feeds, removes)) await listed(feeds, removes);
+    for (const feeds of new Set([to, ...(change.move && change.from ? [change.from] : [])].flatMap(places.readings).map(feedsOf))) if (feeds && isNew(feeds, `${removes} ${how !== 'given'}`)) await listed(feeds, removes, how !== 'given');
     if (how === 'copy') return copied(withOwnNames(change, c), folders);
     // What `xargs` hands on was judged just now.
     if (to === '{}') return;
