@@ -533,7 +533,7 @@ function approvesItself(command, cwd) {
   const parts = nestedCommands(command);
   if (parts.some(({ text }) => /(?:\bpatient-zero(?:@[\w.-]+)?|\bp0|patient-zero[\\/]bin[\\/]cli\.js["']?)\s+(?:approve|trust|install-guard)(?![\w.-])/.test(text))) return true;
   // A made-up event for the guard would be recorded as an answer of the person.
-  if (parts.some(({ text }) => /patient-zero[\\/]bin[\\/]guard(?:\.js)?(?![\w.-])|(?:node_modules|plugins[\\/]cache[\\/][^\\/\s"']{1,99})[\\/]patient-zero[\\/](?:[^\\/\s"']{1,99}[\\/])?src[\\/]approv/.test(text))) return true;
+  if (parts.some(({ text }) => /patient-zero[\\/](?:[^\\/\s"']{1,99}[\\/])?bin[\\/]guard(?:\.js)?(?![\w.-])|(?:node_modules|cache[\\/][^\\/\s"']{1,99})[\\/]patient-zero[\\/](?:[^\\/\s"']{1,99}[\\/])?src[\\/]approv/.test(text))) return true;
   if (guardCommands(command, cwd).some((name) => /^(?:approve|trust|install-guard|guard|\?)$/.test(name))) return true;
   // Python can pretend to be a terminal, which is what these commands ask for.
   return [/\bpty\b/, /\bpatient-zero\b/, /\b(?:approve|trust|install-guard)\b/].every((re) => re.test(command.text));

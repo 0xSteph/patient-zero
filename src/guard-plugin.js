@@ -108,9 +108,9 @@ export function hasPackages() {
   });
 }
 
-const NAMED = '(?:approve|approvals|revoke|trust|untrust|check|scan)';
+const NAMED = '(?:(?:approve|approvals|revoke|trust|untrust|check|scan|install-hook|install(?!-))\\b|--help)';
 const QUOTED = new RegExp(`run "patient-zero (${NAMED}[^"\\n]*)"\\.?`, 'g');
-const PLAIN = new RegExp(`(?<=: )patient-zero(?= ${NAMED}\\b)`, 'g');
+const PLAIN = new RegExp(`(?<=: )patient-zero(?= ${NAMED})`, 'g');
 const SETTLE = /run "patient-zero install-guard" again(?: in your own terminal)?, with the options you used before\.?/g;
 
 /**

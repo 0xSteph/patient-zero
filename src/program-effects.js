@@ -18,13 +18,14 @@ import { ABSOLUTE, asPath, clonedBy, gitLeavesFiles, handsOver, isGitCommand, is
  *   given: `to` is an argument of a program that is not known. With `folder` it is one of a program that can write, with
  *     an option that is not known, so that a folder counts as well
  *   found: files below `from`, with one of these `names` if there are any, and only those whose path fits `paths`: a list
- *     of patterns, each with `not` when it is for what is left out
+ *     of patterns, each with `not` when it is for what is left out. `skips` are patterns for what is left out in any case,
+ *     and `depth` says how many folders down it looks
  *   listed: whatever was printed before it
  *   code: a program in another language, as text
  *   runs: starts something that is not known, in the folder it is in
  *   updates: gives files in the folder `to` other content, such as `git pull`
  *   unclear: has options that are not known here, and one of them could write to a file
- * @typedef {{ how: string, to?: string, from?: string|null, contents?: boolean|'folder', deep?: boolean, replaces?: boolean, link?: boolean, move?: boolean, names?: string[], paths?: Array<{ not: boolean, pattern: string }>, removes?: boolean, text?: string, folder?: boolean }} Change
+ * @typedef {{ how: string, to?: string, from?: string|null, contents?: boolean|'folder', deep?: boolean, replaces?: boolean, link?: boolean, move?: boolean, names?: string[], paths?: Array<{ not: boolean, pattern: string }>, skips?: string[], depth?: number, inPlace?: boolean, removes?: boolean, text?: string, folder?: boolean }} Change
  */
 
 // ---------- what programs do ----------
@@ -172,6 +173,9 @@ function find(words, { finds = 0 }) {
     // Without quotes the shell can put other names in the place of `*/x/*`.
     return not > 1 || (not === 1 && !w.quotes && /\*.*\//.test(w.text)) ? [] : [{ not: not === 1, pattern: w.path }];
   });
+  // -prune is true for each file, so what is left out in front of it stays out.
+  const skips = tests.some((t) => /^(?:-o|-or|,|\\?[()])$/.test(t)) ? [] : words.slice(0, at).filter((w, i) => /^-(?:path|wholename)$/.test(texts[i - 1]) && nots(i - 1) === 1 && w.quotes).map((w) => w.path);
+  const depth = Number(texts.slice(0, at)[texts.indexOf('-maxdepth') + 1]);
   const names = words.flatMap((w, i) => {
     // What is left out is no name of what is found.
     if (!/^-i?(?:name|path|wholename)$/.test(texts[i - 1]) || nots(i - 1) % 2 === 1) return [];
@@ -183,7 +187,7 @@ function find(words, { finds = 0 }) {
   const does = texts[at] === '-delete' ? [{ how: 'remove', to: '{}' }] : changesOf({ words: words.slice(at + 1).filter((w) => !/^[;+]$/.test(w.text)), input: [], output: [], op: '', finds: finds + 1 });
   const own = does.filter((d) => [d.to, d.from].some((p) => p?.includes('{}')) || d.how === 'listed');
   const changed = own.filter((d) => d.how !== 'copy' || d.move || d.to?.includes('{}'));
-  return [...out, ...does.filter((d) => !own.includes(d)), ...own.filter((d) => d.how === 'copy').map((d) => ({ ...d, from: null })), ...(changed.length > 0 ? (from.length > 0 ? from : ['.']).map((f) => ({ how: 'found', from: f, names, paths, removes: changed.some((d) => d.how === 'remove' || d.removes || d.move) })) : [])];
+  return [...out, ...does.filter((d) => !own.includes(d)), ...own.filter((d) => d.how === 'copy').map((d) => ({ ...d, from: null })), ...(changed.length > 0 ? (from.length > 0 ? from : ['.']).map((f) => ({ how: 'found', from: f, names, paths, skips, depth: texts.includes('-maxdepth') && depth >= 0 ? depth : Infinity, removes: changed.some((d) => d.how === 'remove' || d.removes || d.move) })) : [])];
 }
 
 /** `fd -e json . x -X rm` is `find x -exec rm {}`. A pattern, folders and the values of options can stand in any order. */

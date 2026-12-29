@@ -730,7 +730,9 @@ export function changesNothing(command) {
 /** `patient-zero@latest`, `p0.cmd` or `.../patient-zero/bin/cli.js`. */
 const isOwnName = (word) => /^(?:npm:)?(?:patient-zero|p0)(?:\.(?:cmd|exe|ps1))?(?:@.*)?$/i.test(word.slice(Math.max(word.lastIndexOf('/'), word.lastIndexOf('\\')) + 1)) || (/bin[\\/]cli(?:\.js)?$/i.test(word) && /(?:^|[\\/])patient-zero[\\/]/i.test(word));
 /** The hook itself, in the package or in the plugin. A pattern can stand for the name and the version. */
-const HOOK_SCRIPT = /(?:^|[\\/])(?:node_modules|plugins[\\/]cache[\\/][^\\/]+)[\\/](?:patient-zero|[^\\/]*[*?[{$`][^\\/]*)[\\/](?:[^\\/]+[\\/])?bin[\\/]guard(?:\.js)?$/i;
+const HOOK_SCRIPT = /(?:^|[\\/])(?:node_modules|cache[\\/][^\\/]+)[\\/](?:patient-zero|[^\\/]*[*?[{$`][^\\/]*)[\\/](?:[^\\/]+[\\/])?bin[\\/]guard(?:\.js)?$/i;
+/** The folder of that, where code can name it without the way there. */
+const HOOK_FOLDER = /(?:^|[\\/])(?:node_modules|cache[\\/][^\\/]+)[\\/]patient-zero(?:[\\/][^\\/]+){0,2}$/i;
 /** In a word that only the shell knows the text of. */
 const UNKNOWN_WORD = /[$`*?[{(%]|^@/;
 /** Options of `node`, `bun` and `deno` with nothing behind them that belongs to them. */
@@ -772,6 +774,7 @@ export function guardCommands(command, cwd = '') {
     const started = startedBy(c);
     const scripts = /^(?:node|bun|deno)$/.test(programName(started[0]?.text ?? '')) ? scriptsOf(started) : started.length > 0 ? [0] : [];
     if (scripts.some((n) => fillIn(started[n].path, values).some((t) => /guard(?:\.js)?$/i.test(t) && [t, ...folders.flatMap((from) => go(from, t))].some((p) => HOOK_SCRIPT.test(p))))) out.push('guard');
+    if (/^(?:node|bun|deno|python[\d.]*|py)$/.test(programName(started[0]?.text ?? '')) && folders.some((f) => HOOK_FOLDER.test(f)) && started.some((w) => /[(\s]/.test(w.text) && /\bguard(?:\.js)?\b|\bapprovals\b/.test(w.text))) out.push('guard');
     const at = scripts.find((n) => isOwn(started[n])) ?? -1;
     // `& (gcm patient-zero) approve x`
     const byBrackets = all[i - 2]?.command.words[0]?.text === '.run' && all[i - 1].command.op === ')' && all[i - 1].command.words.some(isOwn);
@@ -782,6 +785,15 @@ export function guardCommands(command, cwd = '') {
     else if (c.op === '(' || c.words.some((w) => fileName(w.text) === 'xargs')) out.push('?');
   });
   return out;
+}
+
+/**
+ * Is this patient-zero's own `check`, which changes nothing? Any program can be given these words, so only the one that
+ * starts counts.
+ */
+export function onlyChecks(command) {
+  const [first = '', second = '', third] = startedBy(command).map((w) => w.text);
+  return (/^(?:patient-zero|p0)(?:@[\w.-]+)?$/.test(first) && second === 'check') || (programName(first) === 'node' && isOwnName(second) && third === 'check');
 }
 
 /** Where a `cd` leads, for `walk`, with the variables of the command filled in. */

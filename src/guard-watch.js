@@ -136,7 +136,10 @@ export async function hasOtherGuard({ home, moved, managedDir, ownPlugin }) {
   return missingHooks(readSettings(user)?.doc).length === 0 ? user : null;
 }
 
-/** What a plugin found when the session started: `enabled` and the file that says so, `aside` for another guard, or `other`. */
+/**
+ * What a plugin found when the session started: `enabled` and the file that says so, `aside` for another guard, or `other`.
+ * With `unsure` and that file, it is not decided yet whether another guard does the work.
+ */
 const recordOf = (event, where) => textOf(fileOf(where.home, event.session_id, 'plugin'))?.split('\n') ?? [];
 
 /**
@@ -150,23 +153,37 @@ export async function standsAside(event, where) {
   const starts = event.hook_event_name === 'SessionStart' && !['clear', 'compact'].includes(event.source);
   // Nothing from the last time counts, also when another guard does the work now.
   if (starts) for (const old of [warningFile(where, id), fileOf(home, id, 'said'), fileOf(home, id, 'plugin')]) forget(old);
-  const [had] = recordOf(event, where);
-  if (had && had !== 'aside') return false;
+  const [had, from] = recordOf(event, where);
+  if (had && !['aside', 'unsure'].includes(had)) return false;
   const other = Boolean(await hasOtherGuard(where));
-  if (had && (other || !removedByPerson(home))) return other;
+  if (had === 'aside' && (other || !removedByPerson(home))) return other;
   // Settings that Claude Code did not take over say nothing about the guards that run. So it is decided with the next event.
-  if ((await lookForGuard(where)).off || (!other && readSettings(path.join(moved ?? path.join(home, '.claude'), 'settings.json'))?.broken)) return false;
-  const { enabled, file } = other ? {} : await lookForPlugin(where);
-  const last = !other && !enabled && !starts && where.ownPlugin.id ? lastFound(home) : [];
-  write(home, fileOf(home, id, 'plugin'), other ? 'aside' : enabled ? `enabled\n${file}` : last[0] === 'enabled' ? last.join('\n') : 'other');
+  const undecided = (await lookForGuard(where)).off || (!other && readSettings(path.join(moved ?? path.join(home, '.claude'), 'settings.json'))?.broken);
+  if (undecided && had) return false;
+  const { enabled, file, files } = other ? {} : await lookForPlugin(where);
+  // Which file switched the plugin on is known already, so that it is noticed when it is taken out there.
+  if (undecided) {
+    if (enabled) write(home, fileOf(home, id, 'plugin'), `unsure\n${file}`);
+    return false;
+  }
+  const last = had === 'unsure' && !enabled ? { from } : !other && !enabled && !starts && where.ownPlugin.id ? lastFound(home, files) : null;
+  write(home, fileOf(home, id, 'plugin'), other ? 'aside' : enabled ? `enabled\n${file}` : last ? `enabled\n${last.from}` : 'other');
+  if (last?.said) write(home, fileOf(home, id, 'said'), last.said);
   return other;
 }
 
-/** After /clear the same program goes on, and what it had before can be gone by now. */
-function lastFound(home) {
-  const files = (quietly(() => readdirSync(watchFolder(home))) ?? []).filter((name) => name.endsWith('.plugin')).map((name) => path.join(watchFolder(home), name));
+/**
+ * After /clear the same program goes on, and what it had before can be gone by now. Another program can be open as well, so
+ * only what comes from one of the files `used` here counts.
+ */
+function lastFound(home, used) {
   const at = (file) => quietly(() => statSync(file).mtimeMs) ?? 0;
-  return textOf(files.sort((a, b) => at(b) - at(a))[0])?.split('\n') ?? [];
+  const found = (quietly(() => readdirSync(watchFolder(home))) ?? []).filter((name) => name.endsWith('.plugin')).map((name) => {
+    const file = path.join(watchFolder(home), name);
+    const [had, from] = textOf(file)?.split('\n') ?? [];
+    return { had, from, at: at(file), said: file.replace(/plugin$/, 'said') };
+  }).filter((r) => r.had === 'enabled' && used.includes(r.from)).sort((x, y) => y.at - x.at)[0];
+  return found ? { from: found.from, said: textOf(found.said) } : null;
 }
 
 /** Where is the plugin in the settings this session uses? */
@@ -180,7 +197,7 @@ async function lookForPlugin(where) {
   const said = files.map((file) => ({ file, value: readSettings(file)?.doc?.enabledPlugins?.[ownPlugin.id] })).find((f) => f.value !== undefined);
   const enabled = said ? said.value !== false : false;
   // Claude Code keeps the hooks of a plugin that the machine's settings switch on.
-  return { off: enabled && said.file === files[0] ? undefined : off, enabled, file: said?.file };
+  return { off: enabled && said.file === files[0] ? undefined : off, enabled, file: said?.file, files };
 }
 
 async function startWatchingPlugin(event, where) {
@@ -203,7 +220,7 @@ async function whatIsWrongForPlugin(event, where) {
   // The other guard says that.
   if (off) return { text: aboutHooksOff(shown(off)), refuse: true, quiet: had === 'aside' };
   if (!had || had === 'aside') return null;
-  if (had === 'enabled' && !enabled) {
+  if (['enabled', 'unsure'].includes(had) && !enabled) {
     // Only a mistake in the file that switched it on explains that. One in another file would hide what happened.
     if (readSettings(from)?.broken) return { text: `patient-zero: ${shown(from)} ${MISTAKE} It still runs in this session. Repair the file before you start another one.` };
     return { text: `patient-zero: this plugin was switched off or taken away (${shown(file ?? from)}). It still runs in this session. If you did not do this, switch it on again before you start another one: claude plugin enable ${where.ownPlugin.id}` };

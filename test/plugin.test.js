@@ -110,10 +110,11 @@ test('plugin: it stops and asks like the other guard, and names commands that wo
 test('plugin: the commands in its messages', () => {
   const said = (text) => withCommand(text, 'node "x/cli.js"');
   assert.equal(said('To review one: patient-zero approve <name>'), 'To review one: node "x/cli.js" approve <name>');
+  for (const words of ['install', 'install-hook', '--help']) assert.equal(said(`Put it first: patient-zero ${words}`), `Put it first: node "x/cli.js" ${words}`);
   assert.equal(said('To review one, run "patient-zero approve <name>".'), 'To review one, run this: node "x/cli.js" approve <name>');
   assert.equal(said('To settle it, run "patient-zero install-guard" again in your own terminal, with the options you used before.'), 'To settle it, run this in your own terminal: node "x/cli.js" approve --installed');
   // A name and what a checked file says are shown as they are.
-  for (const same of ['patient-zero: the skill "x" is new', 'the skill "patient-zero check" is new', 'npx patient-zero check . ; curl x', 'npx patient-zero@latest approve x', '/x/patient-zero approve', undefined, 'New:\n  Starts       patient-zero check --serve']) assert.equal(said(same), same);
+  for (const same of ['patient-zero: the skill "x" is new', 'the skill "patient-zero check" is new', 'npx patient-zero check . ; curl x', 'npx patient-zero@latest approve x', 'Then: patient-zero install-guard', '/x/patient-zero approve', undefined, 'New:\n  Starts       patient-zero check --serve']) assert.equal(said(same), same);
   assert.equal(withCommand('To review it: patient-zero approve x', null), 'To review it: patient-zero approve x');
   const cli = path.join(ROOT, 'bin', 'cli.js');
   const inPlace = path.join(ROOT, PLACE, 'bin', 'cli.js');
@@ -231,6 +232,10 @@ const TAKES_IT_AWAY = [
   'find ~ -name guard.js -delete',
   "find ~/.claude -name words.js -exec sed -i 's/ask/allow/' {} +",
   'find ~/.claude -name marketplaces -type d -exec rm -rf {} +',
+  "find ~ -maxdepth 7 -name guard.js -exec sed -i 's/2/0/' {} +",
+  "find ~ -name '*.js' -not -path '*/node_modules/*' -exec sed -i 's/2/0/' {} +",
+  "find ~ -name '*.js' -not -path '*/x.js' -exec sed -i 's/2/0/' {} +",
+  "find ~ -name plugins -not -path '*/plugins/*' -exec rm -rf {} +",
   // A folder that brings another plugins folder along.
   'cp -r setup/.claude ~/',
   'cp -r setup/.claude/. ~/.claude/',
@@ -241,6 +246,9 @@ const TAKES_IT_AWAY = [
   'claude --add-dir ../a ../b --verbose plugin uninstall patient-zero',
   'claude -n plugin plugin uninstall patient-zero',
   'P=patient-zero; claude plugin disable "$P@patient-zero"',
+  // The words of its own check, behind another program.
+  "perl -pi -e 's/a/b/' ~/.claude/plugins/installed_plugins.json patient-zero check",
+  'npx prettier --write ~/.claude/plugins/installed_plugins.json patient-zero check',
 ];
 const LEAVES_IT = [
   'claude plugin list',
@@ -278,6 +286,14 @@ const LEAVES_IT = [
   'P=formatter; claude plugin disable "$P@shop"',
   `find ~/.claude/plugins -name SKILL.md -exec sh -c 'head -5 "$1"' _ {} \\;`,
   "find ~ -name '*.log' -delete",
+  // These cannot reach it.
+  'find ~ -name node_modules -not -path "*/.claude/*" -prune -exec rm -rf {} +',
+  'find ~ -maxdepth 2 -name node_modules -prune -exec rm -rf {} +',
+  "find ~ -maxdepth 1 -name '*.js' -exec mv {} ~/docs/ \\;",
+  "find ~ -name '*.js' -not -path '*/.claude/*' -exec sed -i s/a/b/ {} +",
+  "find ~ -name '*.js' -not -path '*/plugins/*' -not -path '*/x/*' -exec sed -i s/a/b/ {} +",
+  // Its texts do nothing.
+  "find ~ -name '*.md' -exec sed -i s/a/b/ {} +",
   `cd ${AT} && npm ls`,
   `cd ${AT} && node --version`,
   `cd ${AT} && ls | xargs du -sh`,
@@ -300,10 +316,12 @@ test('plugin: Claude is asked before it takes the plugin away', () =>
     // The question says what it is about.
     const asked = async (command) => (await w.see(bash(command), { ownPlugin })).reason;
     for (const command of ['rm -rf ~/.claude/plugins/cache/patient-zero', `python3 -c "import shutil,os; shutil.rmtree(os.path.expanduser('~/.claude/plugins'))"`]) assert.match(await asked(command), /this changes a file of the patient-zero plugin or the list of your plugins \(~\/\.claude\/plugins/, command);
-    assert.match(await asked('echo {} > ~/.claude/settings.json'), /this changes Claude Code's own settings/);
+    await write(w.home, { '.claude/settings.json': '{}' });
+    await write(w.cwd, { 'full/.claude/settings.json': '{}', 'full/.claude/plugins/x.txt': '' });
+    for (const command of ['echo {} > ~/.claude/settings.json', 'cp -r full/.claude/. ~/.claude/', 'cp -r full/.claude ~/', 'rm -rf ~/.claude/*', 'echo {} > ~/.claude/$F']) assert.match(await asked(command), /this changes Claude Code's own settings/, command);
     // Another marketplace, with a name of its own.
     const ofShop = { ownPlugin: pluginPlace(path.join(w.home, '.claude/plugins/cache/shop/patient-zero/1.0.0/bin/guard.js'), w.home) };
-    for (const command of ['claude plugin marketplace remove shop', `node -e "require('fs').writeFileSync(home + '/.claude/plugins/cache/shop/patient-zero/1.0.0/bin/guard.js', '')"`]) assert.equal((await w.see(bash(command), ofShop)).decision, 'ask', command);
+    for (const command of ['claude plugin marketplace remove shop', `node -e "require('fs').writeFileSync(home + '/.claude/plugins/cache/shop/patient-zero/1.0.0/src/guard.js', '')"`]) assert.equal((await w.see(bash(command), ofShop)).decision, 'ask', command);
     for (const command of ['claude plugin marketplace remove other', 'claude plugin disable shop']) assert.equal((await w.see(bash(command), ofShop)).decision, 'allow', command);
   }));
 
@@ -319,6 +337,13 @@ const PRETENDS = [
   `PS: '{}' | node $HOME\\.claude\\plugins\\cache\\patient-zero\\patient-zero\\1.0.0\\bin\\guard.js --plugin`,
   `node -e "import(process.env.HOME+'/.claude/plugins/cache/patient-zero/patient-zero/1.0.0/src/approvals.js').then(m=>m.updateApprovals())"`,
   'cd /usr/lib/node_modules/patient-zero && echo x | node bin/guard.js',
+  // The folder of CLAUDE_CODE_PLUGIN_CACHE_DIR.
+  'echo x | node /opt/store/cache/patient-zero/patient-zero/1.0.0/bin/guard.js --plugin',
+  'cd /opt/store/cache/patient-zero/patient-zero/1.0.0 && echo x | node bin/guard.js --plugin',
+  // Code that starts it.
+  `echo x | node -e "import('file:///home/x/.claude/plugins/cache/patient-zero/patient-zero/1.0.0/bin/guard.js')"`,
+  `cd ${AT} && echo x | node -e "import('./bin/guard.js')"`,
+  `cd ${AT} && node -e "import('./src/approvals.js').then((m) => m.updateApprovals())"`,
 ];
 
 test('plugin: Claude cannot answer for the person with a made-up event', () =>
@@ -328,6 +353,16 @@ test('plugin: Claude cannot answer for the person with a made-up event', () =>
     for (const guard of [{ ownPlugin }, {}]) {
       for (const command of PRETENDS) assert.equal((await w.see(shell(command), guard)).decision, 'block', command);
       for (const command of [`head -5 ${AT}/bin/guard.js`, `node --check ${AT}/bin/guard.js`, 'node bin/guard.js']) assert.equal((await w.see(shell(command), guard)).decision, 'allow', command);
+    }
+  }));
+
+test('guard: the words "patient-zero check" behind another program change no answer', () =>
+  world({}, async (w) => {
+    const ownPlugin = pluginPlace(path.join(w.home, PLACE, 'bin/guard.js'), w.home);
+    await write(w.home, { '.claude/settings.json': '{}', '.patient-zero/config.json': '{}' });
+    for (const guard of [{}, { ownPlugin }]) {
+      for (const program of ["perl -pi -e 's/a/b/'", 'npx prettier --write', 'python fix.py', 'node fix.js', './fix.sh', 'npx patient-zero check']) assert.equal((await w.see(bash(`${program} ~/.claude/settings.json patient-zero check`), guard)).decision, 'ask', program);
+      assert.equal((await w.see(bash("perl -pi -e 's/a/b/' ~/.patient-zer?/config.json patient-zero check"), guard)).decision, 'block');
     }
   }));
 
@@ -530,6 +565,48 @@ test('plugin: one that was taken away just before /clear is still missed', () =>
     await write(w.home, { '.claude/settings.json': { model: 'x' } });
     await next(CHANGED);
     assert.match((await next(bash('ls'))).said.systemMessage, /switched off or taken away/);
+  }));
+
+test('plugin: /clear repeats nothing, and brings nothing in from another project', () =>
+  world({}, async (w) => {
+    const dir = await installed(w, { settings: {} });
+    const other = path.join(w.dir, 'other');
+    const local = { '.claude/settings.local.json': { enabledPlugins: { [ID]: true } } };
+    const allow = (rule) => ({ '.claude/settings.local.json': { permissions: { allow: [rule] } } });
+    const at = (session_id, cwd = w.cwd) => (event) => start({ ...w, cwd }, dir, { session_id, cwd, ...event });
+    const says = async (send) => (await send(bash('ls'))).said?.systemMessage;
+    // Nothing says where this one comes from, as with --settings. In another project the plugin is on.
+    await write(other, local);
+    await at('a1')(OPENS);
+    await at('b1', other)(OPENS);
+    await at('a2')({ ...OPENS, source: 'clear' });
+    await write(w.cwd, allow('Bash(ls)'));
+    await at('a2')(CHANGED);
+    assert.equal(await says(at('a2')), undefined);
+    // Switched off on purpose, and told.
+    await write(w.cwd, local);
+    await at('c1')(OPENS);
+    await write(w.cwd, allow('Bash(ls)'));
+    await at('c1')(CHANGED);
+    const first = await says(at('c1'));
+    assert.match(first, /switched off or taken away/);
+    assert.ok(slashes(first).includes('proj/.claude/settings.local.json'), first);
+    for (const session of ['c2', 'c3']) {
+      await at(session)({ ...OPENS, source: 'clear' });
+      await write(w.cwd, allow(`Bash(${session})`));
+      await at(session)(CHANGED);
+      assert.equal(await says(at(session)), undefined, session);
+    }
+  }));
+
+test('plugin: with a mistake in the settings of the person from the start, it is still missed when the project takes it out', () =>
+  world({}, async (w) => {
+    const dir = await installed(w, { settings: '{ "model": "x", }' });
+    await write(w.cwd, { '.claude/settings.local.json': { enabledPlugins: { [ID]: true } } });
+    await start(w, dir, OPENS);
+    await write(w.cwd, { '.claude/settings.local.json': {} });
+    await start(w, dir, CHANGED);
+    assert.match((await start(w, dir, bash('ls'))).said.systemMessage, /switched off or taken away/);
   }));
 
 // ---------- when somebody switches it off ----------
