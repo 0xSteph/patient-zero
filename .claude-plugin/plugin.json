@@ -1,0 +1,11 @@
+{
+  "name": "patient-zero",
+  "displayName": "patient-zero",
+  "version": "0.8.0",
+  "description": "Checks skills, plugins and MCP servers before Claude Code uses them. Blocks what looks malicious and asks you about anything new or changed.",
+  "author": { "name": "0xSteph", "url": "https://github.com/0xSteph" },
+  "homepage": "https://github.com/0xSteph/patient-zero#readme",
+  "repository": "https://github.com/0xSteph/patient-zero",
+  "license": "MIT",
+  "keywords": ["security", "skills", "plugins", "mcp", "supply-chain"]
+}

@@ -1,4 +1,4 @@
-import { realpath, stat } from 'node:fs/promises';
+import { readdir, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import * as codex from './agents/codex.js';
@@ -363,7 +363,8 @@ export async function approveExisting(iocs, { home, codexHome = path.join(home, 
   const revoked = [];
   const { approved, trusted, revoked: takenBack, guarded } = await loadApprovals(home);
   // A guard was running here, and nothing is known about it any more. The person is putting back what a script took out.
-  const wasCleared = guarded.length === 0 && (await stat(watchFolder(home)).then(() => true, () => false));
+  // One for the whole machine only leaves marks.
+  const wasCleared = guarded.length === 0 && (await readdir(watchFolder(home)).then((names) => names.length === 0 || names.some((n) => !n.endsWith('.runs')), () => false));
   const first = !again && !wasCleared && !guarded.includes(folder);
   const arrived = ({ shared }) => !first || (shared && guarded.length > 0);
   const left = new Set(Object.keys(takenBack).map(locationOf));
@@ -371,7 +372,7 @@ export async function approveExisting(iocs, { home, codexHome = path.join(home, 
     if (approved[entry.key]) return;
     if (entry.blocked) failed.push({ name, reason: entry.blocked });
     else if (left.has(locationOf(entry.key))) revoked.push(name);
-    else if (entry.mods?.length > 0) review.push({ name, reason: `It changes Claude Code itself, with a mod (${clean(entry.mods[0], 60)}), and could switch this guard off. To review it: patient-zero approve <name>` });
+    else if (entry.mods?.length > 0) review.push({ name, reason: `It changes Claude Code itself, with a mod (${clean(entry.mods[0], 60)}), and could switch this guard off.`, how: 'To review it: patient-zero approve <name>' });
     else if (entry.odd?.length > 0) review.push({ name, reason: entry.odd[0] });
     // Nobody is there to weigh it, and without the answer this is not something that passed.
     else if (entry.open) review.push({ name, reason: `Not approved, because this is still open: ${entry.open}` });

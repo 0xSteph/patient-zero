@@ -28,6 +28,7 @@ import { approve, approveExisting, askInTerminal, needPerson, revoke, sealExisti
 import { describe } from '../src/capabilities.js';
 import { claudeDirFrom, otherClaudeDir, useClaudeDir } from '../src/claude-dir.js';
 import { assertPermanent, hasGuard, installGuard, MIN_CLAUDE_CODE, removeGuard } from '../src/guard-installer.js';
+import { startedAs, withCommand } from '../src/guard-plugin.js';
 import { realHome, runGuard } from '../src/guard-run.js';
 import { forgetRemoval, rememberRemoval } from '../src/guard-watch.js';
 import { checkStarted, judgeFolder } from '../src/judge.js';
@@ -115,8 +116,9 @@ program
   .action(runInstallGuard);
 
 program
-  .command('approve <name>')
+  .command('approve [name]')
   .description('Review a skill, plugin or MCP server on this machine and approve it')
+  .option('--installed', 'approve everything that passes the check in your own Claude Code settings, and every installed plugin, but nothing else that belongs to a project')
   .option('--offline', 'use the bundled IoC database')
   .option('--ai', 'also ask Claude Code for a second opinion (sends the files to Anthropic and uses your plan)')
   .option('--ai-model <name>', 'which Claude model to ask (default: opus)')
@@ -163,7 +165,7 @@ async function runScan(opts, command) {
     if (command.args.length > 0) throw new Error(notACommand(command.args));
     await runScanImpl(opts);
   } catch (err) {
-    process.stderr.write(pc.red(`patient-zero: fatal: ${printable(err.message)}\n`));
+    process.stderr.write(pc.red(toType(`patient-zero: fatal: ${printable(err.message)}\n`)));
     if (opts.debug) process.stderr.write(err.stack + '\n');
     process.exit(EXIT_ERROR);
   }
@@ -429,7 +431,9 @@ async function runCheck(source, opts) {
 }
 
 /** Only when asked for: it sends file contents to a model. */
-const wantsAi = (opts) => Boolean(opts.ai || opts.aiCommand || opts.aiModel);
+function wantsAi(opts) {
+  return Boolean(opts.ai || opts.aiCommand || opts.aiModel);
+}
 
 async function secondOpinion(texts, opts) {
   if (!wantsAi(opts)) return null;
@@ -441,8 +445,13 @@ async function secondOpinion(texts, opts) {
 
 // ---------- approvals ----------
 
+/** Someone who started this with npx, or out of the plugin, has no `patient-zero` to type. */
+function toType(text) {
+  return withCommand(text, startedAs(fileURLToPath(import.meta.url)));
+}
+
 function print(text) {
-  process.stdout.write(text);
+  process.stdout.write(toType(text));
 }
 
 /** Run a command that changes or shows approvals, with one place for errors. */
@@ -452,16 +461,29 @@ function approvalCommand(fn) {
       findClaudeDir();
       await fn(...args);
     } catch (err) {
-      process.stderr.write(pc.red(`patient-zero: ${printable(err.message)}\n`));
+      process.stderr.write(pc.red(toType(`patient-zero: ${printable(err.message)}\n`)));
       process.exitCode = EXIT_ERROR;
     }
   };
 }
 
 async function runApprove(name, opts) {
+  if (Boolean(name) === Boolean(opts.installed)) throw new Error('name what you want to approve, or use --installed for everything that is already here');
+  if (opts.installed && wantsAi(opts)) throw new Error('--ai is for one name at a time, and not for --installed');
+  if (opts.installed) return runApproveInstalled(opts);
   const { iocs } = await loadIocs({ offline: Boolean(opts.offline) });
   const count = await approve(name, iocs, { home: realHome(), cwd: process.cwd(), codexHome: codexHome(), print, review: (texts) => secondOpinion(texts, opts), online: !opts.offline });
   print(count > 0 ? pc.green('✅  Approved. You will be asked again if it changes.\n') : 'Nothing was approved.\n');
+}
+
+/** What install-guard does on the first day, for someone who has the guard as a plugin. */
+async function runApproveInstalled(opts) {
+  needPerson('approving');
+  const home = realHome();
+  const { iocs } = await loadIocs({ offline: Boolean(opts.offline) });
+  await settleSeals(home, false);
+  const found = await approveWhatIsThere(iocs, { home, cwd: process.cwd(), again: true, online: !opts.offline, all: true });
+  if (found === 0) print('There is nothing of your own that you have not approved yet. What belongs to a project is not included: you are asked about it there.\n');
 }
 
 async function runRevoke(name) {
@@ -587,7 +609,10 @@ async function sealFirst(home, where, agent = 'claude') {
   const others = [{}, { project: true }, { managed: true }].flatMap((place) => [() => hasGuard({ home: own, ...place }), ...(place.project ? [] : [() => hasCodexGuard({ home: own, codexHome: codexHome(own), ...place })])]);
   const guards = [here, ...(await Promise.all(others.map((look) => look().catch(() => null))))];
   // One from before the seals can also be in another project, or be gone since. It wrote down that it was there.
-  const update = !guards.includes('sealed') && (guards.some(Boolean) || (await loadApprovals(home)).guarded.length > 0);
+  await settleSeals(home, !guards.includes('sealed') && (guards.some(Boolean) || (await loadApprovals(home)).guarded.length > 0));
+}
+
+async function settleSeals(home, update) {
   const list = (names) => `\n${names.length > 1 ? 'These approvals do' : 'This approval does'} not have the mark of this version. An older copy of patient-zero wrote ${names.length > 1 ? 'them' : 'it'}, or something else did:\n  ${names.map(shown).join(', ')}\n`;
   const inTerminal = process.stdin.isTTY && process.stdout.isTTY;
   const left = await sealExisting(home, { update, confirm: inTerminal ? (names) => askInTerminal(`${list(names)}Keep ${names.length > 1 ? 'them? With no, you are asked again when you use them.' : 'it? With no, you are asked again when you use it.'} [y/N] `) : undefined });
@@ -613,18 +638,20 @@ async function runRemoveCodexGuard(where) {
   if (moved) print(pc.yellow('Your other hooks changed position, so Codex will skip them until you trust them again. Type /hooks in Codex.\n'));
 }
 
-/** Approve what is installed already, and say what came of it. `agent` is `codex` for that one. */
-async function approveWhatIsThere(iocs, options) {
+/** Approve what is installed already, and say what came of it. `agent` is `codex` for that one, and `all` for someone who asked for just this. */
+async function approveWhatIsThere(iocs, { all = false, ...options }) {
+  const question = all || !options.again ? 'This passes the check' : 'This arrived since you added the guard, and passes the check';
   const listed = (names) => `  ${names.map(shown).join(', ')}\n`;
   const inTerminal = process.stdin.isTTY && process.stdout.isTTY;
   let asked = false;
-  const confirm = inTerminal ? (names) => (asked = true) && askInTerminal(`\nThis arrived since you added the guard, and passes the check:\n${listed(names)}Approve all of it? [y/N] `) : undefined;
-  const { passed, waiting, revoked, review, failed } = await approveExisting(iocs, { ...options, online: true, confirm });
-  if (passed.length > 0) print(`\nChecked and approved ${asked ? 'what arrived since' : 'what you already have'}:\n${listed(passed)}`);
+  const confirm = inTerminal ? (names) => (asked = true) && askInTerminal(`\n${question}:\n${listed(names)}Approve all of it? [y/N] `) : undefined;
+  const { passed, waiting, revoked, review, failed } = await approveExisting(iocs, { online: true, ...options, confirm });
+  if (passed.length > 0) print(`\nChecked and approved ${asked && !all && options.again ? 'what arrived since' : 'what you already have'}:\n${listed(passed)}`);
   if (waiting.length > 0) print(`\nNot approved yet, although it passes the check:\n${listed(waiting)}${options.agent === 'codex' ? 'Using it is stopped until you approve it. To review one, run' : 'You will be asked when it is used. To review one now, run'} "patient-zero approve <name>".\n`);
   if (revoked.length > 0) print(`\nNot approved, because you took this back:\n${listed(revoked)}To approve one again, run "patient-zero approve <name>".\n`);
-  for (const r of review) print(pc.yellow(`\nLeft for you to decide: ${shown(r.name)}\n  ${r.reason}\n`));
+  for (const r of review) print(pc.yellow(`\nLeft for you to decide: ${shown(r.name)}\n  ${r.reason}${r.how ? `\n${r.how}` : ''}\n`));
   for (const f of failed) print(pc.red(`\nNot approved: ${shown(f.name)}\n${f.reason}\n`));
+  return passed.length + waiting.length + revoked.length + review.length + failed.length;
 }
 
 /** Says where file contents go, since that is what the person agrees to. */

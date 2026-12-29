@@ -7,9 +7,9 @@
  */
 
 /**
- * @typedef {{ text: string, path: string, inner: Script[], quotes?: boolean, fills?: boolean, given?: boolean }} Word
+ * @typedef {{ text: string, path: string, inner: Script[], quotes?: boolean, fills?: boolean, given?: boolean, adds?: boolean }} Word
  *   `text` is the word without its quotes. `path` is the same with `$_` (or `$PWD`) in place of what
- *   `$(...)` and backticks fill in, and `inner` holds those commands. `fills` says that a variable is filled in, and `given` marks text, not a file name
+ *   `$(...)` and backticks fill in, and `inner` holds those commands. `fills` says that a variable is filled in, `given` marks text, not a file name, and `adds` a file behind `>>`
  * @typedef {{ words: Word[], input: Word[], output: Word[], op: string }} Command
  *   `input` and `output` are what follows `<` and `>`, `op` is what comes after the command, such as `|`
  * @typedef {{ text: string, commands: Command[], odd: boolean }} Script
@@ -140,7 +140,7 @@ function reader(src, depth, spread = { words: 0, text: 0 }) {
           waiting.push({ text, name: w.text, live: !w.quotes, tabs: redirect === '<<-' });
         } else if (/&$/.test(redirect) && /^\d*-?$/.test(w.text)) continue; // 2>&1
         // `<>` opens a file for both.
-        else (redirect.startsWith('<') && redirect !== '<>' ? now.input : now.output).push(w);
+        else (redirect.startsWith('<') && redirect !== '<>' ? now.input : now.output).push(/>>/.test(redirect) ? { ...w, adds: true } : w);
       }
     }
   }

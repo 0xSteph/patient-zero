@@ -249,6 +249,7 @@ async function readSettings(doc, rel, out, at) {
   }
   for (const [name, on] of Object.entries(doc.enabledPlugins ?? {})) if (on) out.enabled.push({ rel, name: clean(name, 100) });
   if (doc.disableAllHooks === true) out.settings.push({ rel, rule: 'hooks-disabled', evidence: 'disableAllHooks: true', ...(CLAUDE_FOLDER.test(rel) ? { agent: 'Claude Code' } : {}) });
+  for (const [name, on] of Object.entries(doc.enabledPlugins ?? {})) if (on === false && /^patient-zero@/.test(name)) out.settings.push({ rel, rule: 'hooks-disabled', evidence: `enabledPlugins: ${clean(name, 60)} is false`, ...(CLAUDE_FOLDER.test(rel) ? { agent: 'Claude Code' } : {}) });
   for (const key of ['apiKeyHelper', 'awsAuthRefresh', 'awsCredentialExport', 'gcpAuthRefresh', 'otelHeadersHelper', 'customHeadersHelper']) {
     if (typeof doc[key] === 'string') out.autoruns.push({ rel, when: 'when Claude signs in', command: doc[key] });
   }

@@ -1,6 +1,7 @@
 import { piecesOf, RUNNER, whatItRuns, WILDCARD, withoutBraces } from './command-paths.js';
+import { readFind, readFd } from './find-expression.js';
 import { readOptions } from './program-options.js';
-import { ABSOLUTE, asPath, clonedBy, gitLeavesFiles, handsOver, isGitCommand, isHarmless, nestedCommands, NOWHERE, printed, programName, SHELL, startedBy } from './shell-commands.js';
+import { ABSOLUTE, asPath, BEFORE_START, clonedBy, fillIn, gitLeavesFiles, handsOver, isGitCommand, isHarmless, nestedCommands, NOWHERE, printed, programName, SHELL, startedBy, variablesIn } from './shell-commands.js';
 
 /**
  * Knows which files common programs write to, delete or copy. Words in the text of a command say nothing about that.
@@ -17,14 +18,13 @@ import { ABSOLUTE, asPath, clonedBy, gitLeavesFiles, handsOver, isGitCommand, is
  *   unpack: files that nobody has seen go into the folder `to`
  *   given: `to` is an argument of a program that is not known. With `folder` it is one of a program that can write, with
  *     an option that is not known, so that a folder counts as well
- *   found: files below `from`, with one of these `names` if there are any, and only those whose path fits `paths`: a list
- *     of patterns, each with `not` when it is for what is left out
+ *   found: the files that `find` comes to below `from`, of which `finds` says which ones it acts on. `names` are those that it asks for
  *   listed: whatever was printed before it
  *   code: a program in another language, as text
  *   runs: starts something that is not known, in the folder it is in
  *   updates: gives files in the folder `to` other content, such as `git pull`
  *   unclear: has options that are not known here, and one of them could write to a file
- * @typedef {{ how: string, to?: string, from?: string|null, contents?: boolean|'folder', deep?: boolean, replaces?: boolean, link?: boolean, move?: boolean, names?: string[], paths?: Array<{ not: boolean, pattern: string }>, removes?: boolean, text?: string, folder?: boolean }} Change
+ * @typedef {{ how: string, to?: string, from?: string|null, contents?: boolean|'folder', deep?: boolean, replaces?: boolean, link?: boolean, move?: boolean, names?: string[], finds?: import('./find-expression.js').Finds, removes?: boolean, text?: string, folder?: boolean }} Change
  */
 
 // ---------- what programs do ----------
@@ -149,50 +149,77 @@ const WITH_DOT = (all, sign) => (sign === '*' ? '{*,.*}' : '{?,.}');
 /** More than anybody writes of `find -exec find -exec`. */
 const MAX_FINDS = 5;
 
-/** What `find` does with what it finds, also when it hands that to another program. */
-function find(words, { finds = 0 }) {
+/** The same as lastPart for a pattern, where a `?` is a letter and not what follows an address. */
+const lastName = (p) => p.replace(/[\\/]+$/, '').replace(/^.*[\\/]/, '');
+
+/** What `find` does with what it finds, also when it hands that to another program. With `prints`, a program that changes files gets what it prints. */
+function find(words, { finds: depth = 0, prints = false, byFd = {} }) {
   const texts = words.map((w) => w.text);
-  const at = texts.findIndex((t) => /^-(?:delete|exec|execdir|ok|okdir)$/.test(t));
   const out = write(words.filter((_, i) => /^-(?:fprint0?|fprintf|fls)$/.test(texts[i - 1])).map((w) => w.path));
-  if (at === -1 || texts.includes('-empty')) return out;
+  if (!prints && !texts.some((t) => /^-(?:delete|exec|execdir|ok|okdir)$/.test(t))) return out;
+  if (depth === MAX_FINDS) return [...given(words), { how: 'runs' }];
   // `find -L x`, `find -D tree x` and, on a Mac, `find -f x`
-  const start = texts.findIndex((t, i) => !/^-(?:[DEHLPXdfsx]+|O\d)$/.test(t) && texts[i - 1] !== '-D');
-  const first = texts.findIndex((t, i) => i >= start && /^[-(!]/.test(t));
-  const from = words.slice(start, first === -1 ? start : first).map((w) => w.path);
-  const tests = texts.slice(first, at);
+  const start = texts.findIndex((t, i) => !BEFORE_START.test(t) && texts[i - 1] !== '-D');
+  const first = texts.findIndex((t, i) => i >= start && /^(?:[-!]|\\?\()/.test(t));
+  const from = start === -1 ? [] : words.slice(start, first === -1 ? words.length : first).map((w) => w.path);
+  let removes = false;
+  let changes = false;
+  let sure = false;
+  const finds = readFind(first === -1 ? [] : words.slice(first), (program, deletes) => {
+    const does = deletes ? [{ how: 'remove', to: '{}' }] : [...changesOf({ words: program, input: [], output: [], op: '', finds: depth + 1 }), ...byShell(program, depth)];
+    const own = does.filter((d) => [d.to, d.from].some((p) => p?.includes('{}')) || d.how === 'listed');
+    const changed = own.filter((d) => d.how !== 'copy' || d.move || d.to?.includes('{}'));
+    out.push(...does.filter((d) => !own.includes(d)), ...own.filter((d) => d.how === 'copy').map((d) => ({ ...d, from: null })));
+    removes ||= changed.some((d) => d.how === 'remove' || d.removes || d.move);
+    changes ||= changed.length > 0;
+    sure ||= changed.some((d) => d.how !== 'given' || d.inPlace);
+    return changed.length > 0;
+  }, prints);
+  Object.assign(finds, byFd);
+  if (!changes && !prints) return out;
   const nots = (i) => {
     let n = 0;
     while (/^(?:!|-not)$/.test(texts[i - 1 - n])) n += 1;
     return n;
   };
-  // With one of these in it, a condition says nothing about the whole.
-  const paths = tests.some((t) => /^(?:-o|-or|,|-prune|\\?[()])$/.test(t)) ? [] : words.slice(0, at).flatMap((w, i) => {
-    if (!/^-(?:path|wholename)$/.test(texts[i - 1])) return [];
-    const not = nots(i - 1);
-    // Without quotes the shell can put other names in the place of `*/x/*`.
-    return not > 1 || (not === 1 && !w.quotes && /\*.*\//.test(w.text)) ? [] : [{ not: not === 1, pattern: w.path }];
-  });
   const names = words.flatMap((w, i) => {
     // What is left out is no name of what is found.
     if (!/^-i?(?:name|path|wholename)$/.test(texts[i - 1]) || nots(i - 1) % 2 === 1) return [];
-    const last = lastPart(w.path);
+    const last = lastName(w.path);
     // `-path "./x/*"` finds what is in x.
-    return [last, ...(/^[*?]+$/.test(last) ? [lastPart(w.path.slice(0, -last.length))] : [])].filter(Boolean).map((n) => n.replace(/^([*?])(?=[*?]*[^*?])/, WITH_DOT));
+    return [last, ...(/^[*?]+$/.test(last) ? [lastName(w.path.slice(0, -last.length))] : [])].filter(Boolean).map((n) => n.replace(/^([*?])(?=[*?]*[^*?])/, WITH_DOT));
   });
-  if (finds === MAX_FINDS) return [...given(words), { how: 'runs' }];
-  const does = texts[at] === '-delete' ? [{ how: 'remove', to: '{}' }] : changesOf({ words: words.slice(at + 1).filter((w) => !/^[;+]$/.test(w.text)), input: [], output: [], op: '', finds: finds + 1 });
-  const own = does.filter((d) => [d.to, d.from].some((p) => p?.includes('{}')) || d.how === 'listed');
-  const changed = own.filter((d) => d.how !== 'copy' || d.move || d.to?.includes('{}'));
-  return [...out, ...does.filter((d) => !own.includes(d)), ...own.filter((d) => d.how === 'copy').map((d) => ({ ...d, from: null })), ...(changed.length > 0 ? (from.length > 0 ? from : ['.']).map((f) => ({ how: 'found', from: f, names, paths, removes: changed.some((d) => d.how === 'remove' || d.removes || d.move) })) : [])];
+  return [...out, ...(from.length > 0 ? from : ['.']).map((f) => ({ how: 'found', from: f, names, finds, removes, sure }))];
 }
 
-/** `fd -e json . x -X rm` is `find x -exec rm {}`. A pattern, folders and the values of options can stand in any order. */
+/** `sh -c 'rm "$1"' _ {}` removes what was found. */
+function byShell(program, depth) {
+  const words = startedBy({ words: program });
+  const at = words.findIndex((w) => /^-[a-z]*c$/.test(w.text));
+  if (!SHELL.test(words[0]?.text ?? '') || at === -1 || !words.slice(at + 1).some((w, i) => (i === 0 ? w.text.includes('{}') : w.text === '{}'))) return [];
+  const code = words[at + 1].text.replace(/\$\{?[\d@*]\}?(?!\w)/g, '{}').replace(/\bfor (\w+)(?=\s*(?:;|\n)?\s*do\b)/g, 'for $1 in {}');
+  const values = variablesIn(code);
+  const filled = (text) => (text ? fillIn(text, values).find((t) => t.includes('{}')) ?? text : text);
+  return nestedCommands(code).flatMap((s) => s.commands).flatMap((c) => changesOf({ ...c, finds: depth + 1 })).map((d) => ({ ...d, ...(d.to && { to: filled(d.to) }), ...(d.from && { from: filled(d.from) }) })).filter((d) => [d.to, d.from].some((p) => p?.includes('{}')));
+}
+
+/** `fd -e json . x -X rm` is `find x -exec rm {}`. */
 function fd(words, command) {
   const at = words.findIndex((w) => /^(?:-[xX]|--exec|--exec-batch)$/.test(w.text));
   if (at === -1) return [];
-  const from = words.slice(0, at).map(({ path: p }) => (/^-.*?=/s.test(p) ? p.slice(p.indexOf('=') + 1) : p)).filter((p) => !p.startsWith('-'));
-  const program = words.slice(at + 1);
-  return find([...[...from, ...(from.length < 2 ? ['.'] : []), '-exec'].map(wordOf), ...program, ...(program.some((w) => /\{[./]*\}/.test(w.text)) ? [] : [wordOf('{}')])], command);
+  // Behind a `;` there can be more options.
+  const end = words.findIndex((w, i) => i > at && /^\\?;$/.test(w.text));
+  const { patterns, folders, endings, under, inside, hidden } = readFd([...words.slice(0, at), ...(end === -1 ? [] : words.slice(end + 1))].map((w) => w.path));
+  const program = words.slice(at + 1, end === -1 ? undefined : end);
+  // `{.}` is the name without its ending, so that says nothing about the file that is written.
+  const isOther = program.some((w) => /\{(?:\.|\/[./])\}/.test(w.text));
+  const names = (list) => (isOther || !list?.length ? [] : [...list.flatMap((name, i) => [i === 0 ? '(' : '-o', '-iname', name]), ')']);
+  // It never names the folder where it starts.
+  const from = (places, list) => find([...[...places, ...(inside ? ['-path', inside] : []), ...names(list), ...names(endings.map((e) => `*.${e.replace(/^\./, '')}`)), '-exec'].map(wordOf), ...program, ...(program.some((w) => /\{[./]*\}/.test(w.text)) ? [] : [wordOf('{}')])], { ...command, byFd: { min: 1, noDots: !hidden } });
+  const places = folders.length > 0 ? folders : ['.'];
+  // The folder where it starts can fit too, and then all in it does.
+  const fits = under ? places.filter((f) => `/${f}/`.includes(`/${under.replace(/^\/+/, '')}`)) : [];
+  return [...from(places, patterns), ...(fits.length > 0 ? from(fits, null) : []), ...(under && hidden ? from(places.map((f) => (f === '.' ? under : `${f}/${under}`)), null) : [])];
 }
 
 /** Give files in a repository other content, without a word about which. */
@@ -370,6 +397,10 @@ const BUILD_FILE = /^(?:(?:gnu)?makefile|.*\.mk|\.?justfile|package\.json)$/i;
 /** Only change files when they are told to. */
 const CHECKERS = new Set('prettier eslint biome stylelint jsonlint ajv check-jsonschema cspell markdownlint markdownlint-cli2 dprint oxlint ruff'.split(' '));
 const FIXES = /^(?:-w|-i|--(?:write|fix\S*|apply\S*|in-place|unsafe|add-noqa\S*)|fmt|format|migrate)$/;
+
+/** Change each file that they are given, or put another one in its place, unless one of these options is there. */
+const IN_PLACE = /^(?:gzip|bzip2|xz|zstd|sd|dos2unix|unix2dos)$/;
+const KEEPS = /^(?:-[a-zA-Z\d]*[cktlnp]|--(?:stdout|to-stdout|keep|test|list|preview))$/;
 
 // In `--execute=output_document=x` the name comes two steps later.
 const given = (words, more) => [...new Set(words.flatMap((w) => piecesOf(w.path)).flatMap(piecesOf))].map((to) => ({ how: 'given', to, ...more }));
@@ -549,6 +580,8 @@ export function changesOf(command, { texts = [], written = new Map() } = {}) {
   // `$x = a + b` was written as `x=a + b`.
   if (at === -1 && /^(?:\+|-f)$/i.test(first.text) && !/\s/.test(putTogether(command.words)[0])) return out;
   const name = programName(first.text);
+  // `xargs sh -c 'rm "$@"' _`
+  if (SHELL.test(name) && words.length > own.length) out.push(...byShell(words, command.finds ?? 0));
   // `xargs cp a b` is `cp a b` when nothing comes in.
   if (/^(?:cp|mv|ln|install)$/.test(name) && words.length > own.length && own.length > 2) out.push(...effects(name, own.slice(1).map((w) => ({ ...w, path: asPath(w) })), command));
   const repairs = CHECKERS.has(name) && args.some((w) => FIXES.test(w.text));
@@ -557,11 +590,11 @@ export function changesOf(command, { texts = [], written = new Map() } = {}) {
   if (harmless({ ...command, words }) || READERS.has(name) || (CHECKERS.has(name) && !repairs)) return out;
 
   const known = [first.text.replace(/^.*[\\/]/, ''), ...(BUILDS.test(name) ? [...written.keys()].filter((f) => BUILD_FILE.test(f)) : [])].flatMap((f) => written.get(f) ?? []);
-  const inPlace = /^(?:perl|ruby)$/.test(name) && args.some((w) => /^-[\dacnlpswT]*i/.test(w.text));
+  const inPlace = repairs || (IN_PLACE.test(name) ? !args.some((w) => KEEPS.test(w.text)) : /^(?:perl|ruby)$/.test(name) && args.some((w) => /^-[\dacnlpswT]*i/.test(w.text)));
   // `conda run -n x python -c "..."`
   const other = RUNNER.test(name) || SHELL.test(name) ? -1 : args.findIndex((w) => RUNNER.test(programName(w.text)));
   if (other !== -1) out.push(...changesOf({ ...command, words: args.slice(other), output: [] }, { texts, written }));
-  if (!RUNNER.test(name) || inPlace) return [...out, ...given(SHELL.test(name) || handsOver(name) ? args.filter((w) => !/\s/.test(w.text)) : args), ...known.map((text) => ({ how: 'code', text })), { how: 'runs' }];
+  if (!RUNNER.test(name) || inPlace) return [...out, ...given(SHELL.test(name) || handsOver(name) ? args.filter((w) => !/\s/.test(w.text)) : args, { inPlace }), ...known.map((text) => ({ how: 'code', text })), { how: 'runs' }];
   if (args.some((w, i) => w.text === '-m' && args[i + 1]?.text === 'json.tool')) return [...out, ...write([sorted(args, /^(?:-m|--indent)$/).rest[1]])];
   const { files, code, input } = whatItRuns(words, 0, name);
   const inputs = input ? [...texts, ...command.input.filter((w) => w.given).map((w) => w.text)] : [];

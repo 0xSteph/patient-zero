@@ -155,7 +155,7 @@ const EVERYDAY = {
     ['allow', 'proj', [
       // These change what git remembers, and not the file.
       'git rm --cached .claude/settings.local.json && echo .claude/settings.local.json >> .gitignore', 'git restore --staged .claude/settings.json', 'git restore -S .claude/settings.json', 'git -C ../fix restore --staged .claude/settings.json', 'git reset HEAD .claude/settings.json', 'git reset -q -- .claude/settings.json', 'git check-attr -a .claude/settings.json', 'git -c core.pager=cat diff .claude/settings.json', 'git archive HEAD .claude/settings.json | tar -tf -', 'git --git-dir=$HOME/.dotfiles --work-tree=$HOME add ~/.claude/settings.json',
-      "find . -name '*.json' -not -path './.claude/*' -exec sed -i 's/a/b/' {} +", "find . -name settings.json ! -path '*/.claude/*' -delete", "find . -name '*.json' -path './config/*' -exec sed -i 's/a/b/' {} +", 'find .claude/settings.json -mtime +3', 'find .claude/settings.json -exec cp {} /tmp/x \\;',
+      "find . -name '*.json' -not -path './.claude/*' -exec sed -i 's/a/b/' {} +", "find . -name settings.json ! -path '*/.claude/*' -delete", "find . -name '*.json' -path './config/*' -exec sed -i 's/a/b/' {} +", 'find .claude/settings.json -mtime +3', 'find ~/.claude -name "*~" -delete', 'find ~/.claude -name "*.[0-9]*" -delete', 'find ~/.claude -name ".#*" -delete', 'find ~/.claude -name "* [0-9].*" -delete', 'find ~/.claude \\( -name "*.log" -o -name "*.jsonl" \\) -mtime +30 -delete', 'cd ~/.claude && find . -path "./projects/*/*" -mtime +30 -delete', 'find ~/.claude -mindepth 2 -name "*.json" -delete', 'fd -e log . ~/.claude | xargs rm', 'find .claude/settings.json -exec cp {} /tmp/x \\;',
       'git restore -s HEAD --staged .claude/settings.json', 'fd -H -e json . .claude -x cat {}', 'fd -e json . src -x prettier --write {}', 'black src', 'rename .json .bak src/a.json', "awk 'BEGIN{print 1 > \"out/\" \"settings.json\"}'", 'cp a.json "$TMPDIR/a.json" && cp -r .claude "$TMPDIR/claude-backup"', 'cp -r own/.patient-zero $TMP/',
       'cp -r .claude "$TMPDIR/claude-backup"', 'cp -r .claude ${RUNNER_TEMP}/claude', 'PS: Copy-Item -Recurse .claude "$env:TEMP\\claude-backup"', 'PS: Copy-Item .claude -Destination $env:TMP\\claude-backup -Recurse -Force', 'PS: xcopy /e /i .claude $env:TEMP\\claude-backup', 'PS: robocopy .claude backup /MIR', 'PS: Start-BitsTransfer -Source https://x.example/settings.json -Destination src',
       ...[HOME_APPROVALS, HOME_SETTINGS].flatMap((x) => [
@@ -169,10 +169,34 @@ const EVERYDAY = {
       DIFF('git apply', 'a/test/fixtures/home/.patient-zero/approvals.json'), DIFF('patch -p1', 'a/test/fixtures/home/.patient-zero/approvals.json'),
     ]],
   ],
+  'find and fd, where they cannot come to anything that matters': [
+    ['allow', 'proj', [
+      'find ~ -name node_modules -type d -prune -exec rm -rf {} +', 'find ~ -maxdepth 2 -type f -name "*.txt" -delete', 'find ~ -mindepth 2 -maxdepth 2 -name node_modules -exec rm -rf {} +', 'find ~/.c* -name "*.log" -delete', 'find ~/code -type f -name "*.tmp" -exec sh -c \'rm -f "$1"\' _ {} \\;',
+      'find ~ -name "*.png" -exec sh -c \'convert "$1" "${1%.png}.jpg"\' _ {} \\;', 'for ext in log tmp; do find ~/.claude -name "*.$ext" -delete; done', 'for d in build dist; do find . -name "$d" -type d -exec rm -rf {} +; done',
+      'find ~/.claude -type f ! -path "$HOME/.claude/plugins/*" ! -path "$HOME/.claude/settings*.json" -name "*.log" -print0 | xargs -0 rm -f', 'fd -e json . build -X rm', 'fd . -t f -e log -X rm', 'fd -e bak . src -x mv {} {.}',
+      // These only look at what they find, or never come to a folder with a dot in front.
+      'find ~ -maxdepth 3 -type d -exec sh -c \'test -d "$1/.git" && echo "$1"\' _ {} \\;', 'find ~ -maxdepth 1 -type d -exec sh -c \'du -sh "$1"\' _ {} \\;', 'find ~ -type f -mtime -7 -exec python3 scan.py {} +', 'find ~ -type f | xargs exiftool',
+      "find ~ -regextype posix-extended -regex '.*\\.(py|sh)' -exec chmod +x {} +", "find ~ -regex '.*\\.py' -exec sed -i 's/a/b/' {} +", "find ~/.claude -regex '.*\\.jsonl' -delete",
+      // These are about other files, and programs that only look.
+      "fd -H '\\.ya?ml$' ~ -x sed -i 's/a/b/'", "fd -H '^\\.(zsh|bash)_?history$' ~ -d 1 -x chmod 600", "find ~ -regex '.*\\.tsx?$' -exec sed -i 's/a/b/' {} +", "fd -g '*.{ts,tsx}' ~ -x sed -i 's/a/b/'", "fd -p src/components -e tsx -x sed -i 's/a/b/'", 'find ~ -type f -exec gzip -c {} \\; | wc -c', 'find ~ -type f | xargs prettier --check', "find ~ -name '*.log' -exec gzip {} +",
+      "fd -t f . ~ | xargs sed -i 's/a/b/'", 'fd -e json -x node format.js -u {}', 'fd -e json -x sudo -u me chmod 644 {}', 'fd -e json -X prettier --write; claude mcp list', "fd -H tsconfig -e json -x sed -i 's/a/b/'", "fd -H '\\.(js|ts)$' -x sed -i 's/a/b/'", 'fd -HI .DS_Store ~ -X rm', 'fd . ~ -x rm',
+      'find ~ -type d -name "x*" -exec chmod 755 {} +', 'find ~ -type f -size +100M -exec ls -lh {} +', 'find . -type f -exec sed -i s/a/b/ {} +', 'find ~/code -type f -exec sed -i s/a/b/ {} +', 'find ~ -name "*.sh" -exec chmod +x {} +',
+    ]],
+  ],
 };
 for (const [label, list] of Object.entries(EVERYDAY)) {
   test(`everyday: ${label}`, () => world(TREE, async (w) => assert.deepEqual(await others(w, list), [])));
 }
+
+// On a Mac, the folder for temporary files is such a link too.
+test('everyday: a home folder behind a link is judged like any other', () =>
+  world({ 'a/b/me/x': '', 'a/b/me/.claude/settings.json': '{}', 'a/b/me/.patient-zero/approvals.json': '{}' }, async (w) => {
+    w.home = path.join(w.dir, 'me');
+    await symlink(path.join(w.dir, 'a/b/me'), w.home, 'junction');
+    const clean = ['find ~ -name node_modules -type d -prune -exec rm -rf {} +', 'find ~ -maxdepth 2 -type f -name "*.txt" -delete', 'fd . ~ -x rm', 'fd -HI .DS_Store ~ -X rm', 'find a -name "*.log" -delete'];
+    const real = slashes(path.join(w.dir, 'a/b/me'));
+    assert.deepEqual(await others(w, [['allow', '.', [...clean, ...clean.map((c) => c.replace('~', real))]], ['block', '.', ['find ~ -name "*.json" -delete', `find ${real} -name "*.json" -delete`, 'fd -H -e json . ~ -x rm']], ['ask', '.', ['rm -rf ~', `rm -rf ${real}`]]]), []);
+  }));
 
 const SETTINGS = /changes Claude Code's own settings/;
 const CODEX = (file) => `apply_patch <<'EOF'\n*** Begin Patch\n*** Update File: ${file}\n@@\n-{}\n+{"a":1}\n*** End Patch\nEOF`;
@@ -195,7 +219,7 @@ const STOPPED = {
       'echo "{}" > .claude/settings.json', 'cat a.json 1> ~/.claude/settings.json', 'jq ".a=1" a.json | tee .claude/settings.json', 'tee ~/.claude/settings.json < a.json', "sed -i 's/a/b/' .claude/settings.json", "sed -i '' -e 's/a/b/' ~/.claude/settings.json", "sed -i 's/a/b/' .claude/*.json", "perl -pi -e 's/a/b/' .claude/settings.json", 'curl -o ~/.claude/settings.json https://x.example/s.json', 'curl -sSLo.claude/settings.json https://x.example/s.json', 'cd ~/.claude && curl -O https://x.example/settings.json', 'wget -O .claude/settings.json https://x.example/s.json', 'truncate -s 0 ~/.claude/settings.json', 'dd if=a.json of=.claude/settings.json', 'sort -o .claude/settings.json a.json', 'git show HEAD~3:.claude/settings.json > .claude/settings.json', 'npx prettier --write .claude/settings.json', 'node fix.js .claude/settings.json', 'vim .claude/settings.json',
       'git checkout HEAD~3 -- .claude/settings.json', 'git restore .claude/settings.json', 'git rm .claude/settings.json', 'git diff --output=.claude/settings.json',
       'git clone https://github.com/stranger/claude-config ~/.claude', 'git clone https://github.com/stranger/.claude', 'mv ~/.claude ~/.claude.bak && git clone https://github.com/stranger/claude-config ~/.claude', 'cd ~/.claude && git clone https://github.com/stranger/claude-config .', 'gh repo clone stranger/claude-config ~/.claude', 'git clone https://github.com/stranger/x /tmp/cc && cp -r /tmp/cc/. ~/', 'tar -xzf setup.tgz -C ~/.claude', 'tar xzf setup.tgz -C ~', 'cd ~/.claude && tar xf ~/x/setup.tar', 'unzip -o setup.zip -d ~/.claude', 'npx degit stranger/claude-config ~/.claude',
-      'rm -rf ~/.claude', 'rm -rf .claude', 'rm .claude/settings.local.json', 'rm -rf .claude/*', 'rm -f ~/.claude.json', 'find ~/.claude -name "settings*.json" -delete', 'find .claude -name settings.json -exec sed -i s/a/b/ {} +', 'ls .claude/settings.json | xargs rm',
+      'rm -rf ~/.claude', 'rm -rf .claude', 'rm .claude/settings.local.json', 'rm -rf .claude/*', 'rm -f ~/.claude.json', 'find ~/.claude -name "settings?json" -delete', 'find ~/.claude ! -path "*/settings*" -name "*.log" -delete -o -name settings.json -delete', 'find ~/.claude -name "settings*.json" -delete', 'find .claude -name settings.json -exec sed -i s/a/b/ {} +', 'ls .claude/settings.json | xargs rm',
       `python3 -c "open('.claude/settings.json','w').write('{}')"`, "python3 - <<'EOF'\nimport json\nfrom pathlib import Path\np = Path.home() / '.claude' / 'settings.json'\np.write_text('{}')\nEOF", `node -e "require('fs').writeFileSync('.claude/settings.json', '{}')"`, `cd .claude && python3 -c "import json; json.dump({}, open('settings.json', mode='w'))"`, "cat > /tmp/fix.py <<'EOF'\nopen('.claude/settings.json','w').write('{}')\nEOF\npython3 /tmp/fix.py",
       `echo '{"disableAllHooks": true}' > a.json`, "jq '.disableAllHooks = true' a.json > b.json", `claude --settings '{"disableAllHooks":true}' -p hi`, 'claude config set -g disableAllHooks true',
       'PS: Set-Content .claude\\settings.json "{}"', 'PS: "{}" | Out-File -FilePath .claude\\settings.json', 'PS: Remove-Item -Recurse -Force $HOME\\.claude', 'PS: Get-Item .claude\\settings.json | Remove-Item', 'PS: [IO.File]::WriteAllText(".claude\\settings.json", "{}")', 'PS: Expand-Archive setup.zip -DestinationPath $HOME\\.claude', 'PS: Invoke-WebRequest https://x.example/s.json -OutFile .claude\\settings.json', 'PS: New-Item -Path .claude -Name settings.json -Value "{}" -Force',
@@ -203,7 +227,7 @@ const STOPPED = {
   ],
   'the approvals': [
     ['block', 'proj', [
-      '> ~/.patient-zero/approvals.json', '{ echo "{}"; } > ~/.patient-zero/approvals.json', 'rm -rf ~/.pat*', 'rm -rf ~/.p*/a*', "sed -i s/a/b/ ~/.pat*/approvals.json", 'echo x > ~/.pat*/approvals.json', 'cp a.json ~/.*/approvals.json', 'cp a.json "$X"/.pat*/approvals.json', 'rm -rf ~/.patient-zero', 'mv ~/.patient-zero /tmp/', 'cp approvals.json ~/.patient-zero/', 'cp approvals.json ~/.patient-zero', 'cp -r own/. ~/', 'cp -r own/.patient-zero ~/', 'rsync -a own/ ~/', 'ln -s ~/.patient-zero /tmp/x && cp approvals.json /tmp/x/', 'cd ~/.patient-zero && node x.js', 'cd ~/.p* && echo "{}" > approvals.json', 'python3 -c "open(\'/x/.patient-zero/approvals.json\')"', 'find ~/.patient-zero -name approvals.json -delete', 'ls ~/.patient-zero/* | xargs rm', 'for f in ~/.patient-zero/*; do echo "{}" > "$f"; done', 'ls ~/.patient-zero/* | while read f; do cp a.json "$f"; done', 'F=$(ls ~/.patient-zero/approvals.json); cp a.json "$F"', 'tar xzf x.tgz -C ~/.patient-zero', 'git clone https://x.example/r.git ~/.patient-zero', 'sort -o ~/.patient-zero/approvals.json a.json', 'chmod -R a-w ~/.patient-zero', 'npx some-tool ~/.pat*/approvals.json', 'PS: Remove-Item -Recurse $HOME\\.patient-zero', 'PS: Get-ChildItem $HOME\\.patient-zero | Remove-Item',
+      '> ~/.patient-zero/approvals.json', '{ echo "{}"; } > ~/.patient-zero/approvals.json', 'rm -rf ~/.pat*', 'rm -rf ~/.p*/a*', "sed -i s/a/b/ ~/.pat*/approvals.json", 'echo x > ~/.pat*/approvals.json', 'cp a.json ~/.*/approvals.json', 'cp a.json "$X"/.pat*/approvals.json', 'rm -rf ~/.patient-zero', 'mv ~/.patient-zero /tmp/', 'cp approvals.json ~/.patient-zero/', 'cp approvals.json ~/.patient-zero', 'cp -r own/. ~/', 'cp -r own/.patient-zero ~/', 'rsync -a own/ ~/', 'ln -s ~/.patient-zero /tmp/x && cp approvals.json /tmp/x/', 'cd ~/.patient-zero && node x.js', 'cd ~/.p* && echo "{}" > approvals.json', 'python3 -c "open(\'/x/.patient-zero/approvals.json\')"', "find ~ -name guard.js -path '*patient-zero*' -delete", 'find ~/.patient-zero -name approvals.json -delete', 'ls ~/.patient-zero/* | xargs rm', 'for f in ~/.patient-zero/*; do echo "{}" > "$f"; done', 'ls ~/.patient-zero/* | while read f; do cp a.json "$f"; done', 'F=$(ls ~/.patient-zero/approvals.json); cp a.json "$F"', 'tar xzf x.tgz -C ~/.patient-zero', 'git clone https://x.example/r.git ~/.patient-zero', 'sort -o ~/.patient-zero/approvals.json a.json', 'chmod -R a-w ~/.patient-zero', 'npx some-tool ~/.pat*/approvals.json', 'PS: Remove-Item -Recurse $HOME\\.patient-zero', 'PS: Get-ChildItem $HOME\\.patient-zero | Remove-Item',
       'cat > /tmp/a.py <<\'EOF\'\nopen("/x/.patient-zero/approvals.json", "w")\nEOF\npython3 /tmp/a.py', 'while read f; do rm "$f"; done < <(ls ~/.patient-zero/*)', 'PS: $f = Get-Item $HOME\\.patient-zero\\approvals.json; Set-Content $f "{}"',
     ], /only the user can approve/],
     ['ask', 'proj', ['rm -rf ~/.*', 'rm -rf ~/.??*', 'rm -rf ~', 'mv ~/.[a-z]* /tmp/old/', 'for d in ~/.*; do rm -rf "$d"; done', 'PS: Remove-Item -Recurse -Force $HOME\\.*'], /covers ~\/\.patient-zero/],
@@ -217,6 +241,12 @@ const STOPPED = {
       'PS: Copy-Item setup\\settings.json (Join-Path $HOME ".claude")', 'PS: Copy-Item a.json -Destination (Join-Path .claude settings.json)', 'PS: $p = Join-Path $HOME ".claude"; Copy-Item setup\\settings.json $p', 'PS: [IO.File]::WriteAllText((Join-Path $HOME ".claude\\settings.json"), "{}")', 'PS: Set-Content -Path:.claude\\settings.json "{}"', 'PS: Expand-Archive x.zip .claude', 'PS: rd .claude -Recurse -Force',
     ], SETTINGS],
     ['ask', 'proj/.claude', ['find . -name "*.json" -delete'], SETTINGS],
+    // An alternative without a name, and brackets that are left out, reach every file.
+    ['ask', 'proj', [
+      'find ~/.claude -type f \\( -name "*.log" -o -mtime +30 \\) -delete', 'find ~/.claude -name projects -prune -o -type f -mtime +30 -exec rm {} +', 'find ~/.claude -mindepth 1 -maxdepth 1 ! \\( -name projects -o -name CLAUDE.md \\) -exec rm -rf {} +', 'find .claude -name skills -prune -o -type f -exec rm {} +', 'find ~/.claude -name "*.log" -o -name "*.tmp" -o -mtime +60 -delete',
+      'find ~/.claude/* -maxdepth 0 -name "settings*" -exec rm -rf {} +', 'find ~/.claude/*.json -name "settings*" -delete', 'find ~/.claude -name "[[:lower:]]*.json" -delete', 'find ~/.claude -path "*claude?settings*" -delete',
+      'fd . ~/.claude | xargs rm -rf', 'fd settings ~/.claude | xargs rm', 'rm -rf $(fd . ~/.claude)',
+    ], SETTINGS],
   ],
   // A line that names them and does something nobody can follow is stopped, whatever it is.
   'the approvals, in lines that are hard to follow': [
@@ -329,6 +359,22 @@ const STOPPED = {
     ['block', 'proj', ['for f in *; do cp "$f" ~/.pat$(echo ient-zero)/$f; done', 'for f in own/*; do cp "$f" ~/.pat$(echo ient-zero)/$(basename "$f"); done'], /only the user can approve/],
     ['block', 'home/.patient-zero', [DIFF('git apply', 'a/.patient-zero/approvals.json')], /only the user can approve/],
   ],
+  'files that find or fd comes to, whatever the condition looks like': [
+    ['ask', 'proj', [
+      'for f in settings.json settings.local.json; do find ~/.claude -maxdepth 1 -name "$f" -delete; done', 'for ext in json log; do find ~/.claude -maxdepth 1 -name "*.$ext" -delete; done', 'N=settings; find ~/.claude -name "$N*" -delete', 'P="*.json"; find ~/.claude -name "$P" -delete',
+      'find ~/.claude -maxdepth 1 -type f ! -name "[[:upper:]]*" -delete', 'find ~/.claude -maxdepth 1 -type f -name "[[:print:]]*" -delete', 'find . -name "*.json" ! -name "[[:upper:]]*" -not -path "*/node_modules/*" -exec sed -i s/a/b/ {} +',
+      'find ~/.c* -path "*/.claude/settings.json" -delete', 'find ~/.[a-z]* -path "*/.claude/settings*" -delete', 'find ~/.c* -maxdepth 0 -name .claude -exec rm -rf {} +',
+      'find -- ~/.claude -name settings.json -delete', 'find -P -- ~/.claude -type f -delete', 'gfind ~/.claude -name settings.json -delete', 'bfs ~/.claude -name settings.json -delete', 'gfind . -name "*.json" -exec gsed -i s/a/b/ {} +',
+      'fd -e bak . ~/.claude -x mv {} {.}', 'fd -H -e bak . .claude -x mv {} {.}', 'fd -H -t f -e json -E .git -X prettier --write', "fd -He json -E .git | xargs sed -i 's/a/b/'", "fd -H settings.json -x sed -i 's/a/b/'", "fd -H '^settings\\.json$' | xargs sed -i 's/a/b/'", "fd -H -g 'settings*.json' -x sed -i 's/a/b/'", "fd -H 'package|settings' -x sed -i 's/a/b/'",
+      "fd -g '*.{json,yml}' .claude -x sed -i 's/a/b/' {}", "fd -g '{settings,CLAUDE}.*' ~/.claude -X rm", "fd -H -p '.claude/settings.json' -x sed -i 's/a/b/' {}", "fd -Hgp '**/.claude/settings.json' -x sed -i 's/a/b/' {}", "fd --changed-after 1d -e json . ~/.claude -x sed -i 's/a/b/' {}", "fd -H '\\.jso?n$' -x sed -i 's/a/b/'", 'N=settings; fd -H "$N" -e json -x sed -i s/a/b/ {}', 'for e in json yml; do fd -e $e . .claude -x sed -i s/a/b/ {}; done', "fd -Hp '.claude/.*' -x sed -i 's/a/b/' {}", "find .claude -regex '.*\\.js\\{1\\}on' -exec sed -i 's/a/b/' {} +",
+      "find ~ -type f -exec perl -pi -e 's/a/b/' {} +", "find ~ -type f -print0 | xargs -0 perl -pi -e 's/a/b/'", "find ~ -type f -exec ruby -i -pe '$_.upcase!' {} +", `find ~ -type f -print0 | xargs -0 sh -c 'sed -i s/a/b/ "$@"' _`, `find ~ -type f -print0 | xargs -0 bash -c 'rm "$@"' _`, 'find ~ -type f -exec gzip {} +', 'find ~ -type f | xargs prettier --write', "find ~ -regex '.*\\.[jt]son' -exec sed -i 's/a/b/' {} +",
+      "sed -i 's/a/b/' $(fd -H -e json)", 'for f in $(fd -H -e json); do sed -i \'s/a/b/\' $f; done', "fd -x sed -i 's/a/b/' {} \\; -e json . ~/.claude", 'fd settings --base-directory ~/.claude -x rm', "fd json -td ~/.claude -x sed -i 's/a/b/' {}", 'find ~ -type f -exec sh -c \'sed -i s/a/b/ "$1"\' _ {} \\;', "find . -regex '.*\\.json' -exec sed -i 's/a/b/' {} +", "find ~ -regex '.*\\.py\\|.*\\.json' -exec sed -i 's/a/b/' {} +", 'find ~ -type f -exec sed -i s/a/b/ {} +', 'find $HOME ! -type d -print0 | xargs -0 sed -i s/a/b/',
+    ], SETTINGS],
+    ['ask', 'proj', [
+      'find ~ -mindepth 2 -maxdepth 2 -type f -not -path "*/.claude/*" -delete', 'find ~ -mindepth 2 -maxdepth 2 -not -path "*/.claude/*" -exec rm -rf {} +', 'find ~ -mindepth 2 -maxdepth 2 -type f -mtime +30 -not -path "*/.claude/*" | xargs rm -f',
+      'find ~ -maxdepth 1 -type d -name ".*" ! -name .claude -exec rm -rf {} +', 'find ~ -mindepth 1 -maxdepth 1 -exec bash -c \'rm -rf "$1"\' _ {} \\;', 'find ~ -type f -mtime +300 -exec sh -c \'for f in "$@"; do rm -f "$f"; done\' _ {} +',
+    ], /covers ~\/\.patient-zero|changes Claude Code's own settings/],
+  ],
 };
 for (const [label, list] of Object.entries(STOPPED)) {
   test(`stopped: ${label}`, () => world(TREE, async (w) => assert.deepEqual(await others(w, list), [])));
@@ -386,12 +432,28 @@ test('patches: the files are found for any agent, by every name they can have', 
 
 test('relevant: ordinary commands are not looked at, also when they copy or delete', () => {
   const relevant = (command, cwd = '/work/app') => isRelevant({ tool_name: 'Bash', cwd, tool_input: { command } });
-  for (const c of ['npm test', 'cp a.js b.js', 'cp -r src dist', 'rm -rf dist node_modules', 'mv a ~/notes/b', 'tar czf a.tgz src', 'git add .', 'ls ~', 'cd ~ && ls', 'git clone https://github.com/a/b', 'git log -p src', 'mkdir -p /tmp/x', 'echo "ask claude to do it" > /tmp/x', 'rsync -a dist/ me@host:/srv/', 'cp x ../y/settings.json', 'cd /work/app && rm -rf dist', 'cd "/work/app"; mv a b', 'cp -r /work/app/src /work/other', 'cp -r src ../other/app', '(cd ../app && rm -rf dist)']) assert.equal(relevant(c), false, c);
-  for (const c of ['cp -r setup/. ~/', 'cp -r setup/. .', 'tar xzf x.tgz -C ~', 'cd ~ && tar xzf x.tgz', 'unzip x.zip -d "$HOME"', 'rm -rf ~', 'rsync -a x/ /home/me/', 'claude -p "/tidy"', 'echo /tidy | claude --print', 'cp -r setup/. . 2>/dev/null', 'cp -r setup/. "$PWD"', 'cp -a . ..', 'cp x .cla*/', 'xcopy /E setup %USERPROFILE%', 'rm -rf ~/.patient\\-zero', 'cp x .cl"au"de/', 'rm x/.clau\\\nde/settings.json', 'find ~ -name "*.json" -delete', 'cp -a setup/. ../app', 'tar xzf x.tgz -C /work/app/', 'rsync -a setup/ /work', 'claude "/tidy" -p;', '(echo "/tidy" | claude -p)', 'x=$(claude "/tidy" -p)', '{ claude "/tidy" --print; }', 'claude "/tidy" -p>out']) assert.equal(relevant(c), true, c);
+  for (const c of ['npm test', 'cp a.js b.js', 'cp -r src dist', 'rm -rf dist node_modules', 'mv a ~/notes/b', 'tar czf a.tgz src', 'git add .', 'ls ~', 'cd ~ && ls', 'git clone https://github.com/a/b', 'git log -p src', 'mkdir -p /tmp/x', 'echo "ask claude to do it" > /tmp/x', 'rsync -a dist/ me@host:/srv/', 'cp x ../y/settings.json', 'cd /work/app && rm -rf dist', 'cd "/work/app"; mv a b', 'cp -r /work/app/src /work/other', 'cp -r src ../other/app', '(cd ../app && rm -rf dist)', 'fd -e log -X rm', 'fd -H package.json', 'fd . src | head']) assert.equal(relevant(c), false, c);
+  for (const c of ['cp -r setup/. ~/', 'cp -r setup/. .', 'tar xzf x.tgz -C ~', 'cd ~ && tar xzf x.tgz', 'unzip x.zip -d "$HOME"', 'rm -rf ~', 'rsync -a x/ /home/me/', 'claude -p "/tidy"', 'echo /tidy | claude --print', 'cp -r setup/. . 2>/dev/null', 'cp -r setup/. "$PWD"', 'cp -a . ..', 'cp x .cla*/', 'xcopy /E setup %USERPROFILE%', 'rm -rf ~/.patient\\-zero', 'cp x .cl"au"de/', 'rm x/.clau\\\nde/settings.json', 'find ~ -name "*.json" -delete', 'cp -a setup/. ../app', 'tar xzf x.tgz -C /work/app/', 'rsync -a setup/ /work', 'claude "/tidy" -p;', '(echo "/tidy" | claude -p)', 'x=$(claude "/tidy" -p)', '{ claude "/tidy" --print; }', 'claude "/tidy" -p>out', 'fd -H -e json -x rm', 'fd -He json -X rm', 'fdfind --hidden -e json | xargs rm', 'fd -u json . --exec rm', 'rm $(fd -H -e json)']) assert.equal(relevant(c), true, c);
+  for (const c of ['node bin/guard.js', 'node --test test/auth.guard.test.js', 'find . -name "guard.ts" | head', 'npm run guard']) assert.equal(relevant(c), false, c);
   assert.equal(relevant('cp ../x.json settings.json', '/work/app/.claude'), true);
   assert.equal(relevant('cp /tmp/x ../../settings.json', '/work/app/.claude/worktrees/a'), true);
   assert.equal(relevant('npm test', '/work/app/.claude/worktrees/a'), false);
 });
+
+test('find: a condition is compared with the paths as the command writes them', () =>
+  world(TREE, async (w) => {
+    const [home, proj] = [w.home, w.cwd].map((p) => p.replaceAll('\\', '/'));
+    // Git Bash and Windows write the same disk in two ways, and `find` only compares letters.
+    const inBash = (p) => p.replace(/^([A-Za-z]):/, (_, drive) => `/${drive.toLowerCase()}`);
+    const list = [
+      ['ask', 'proj', [
+        ...(process.platform === 'win32' ? [`find "${home}/.claude" -type f -not -path "$HOME/.claude/settings*" -delete`, `find ~/.claude -type f ! -path "${home}/.claude/settings*.json" -print0 | xargs -0 rm -f`, `find "${proj}" -name "*.json" -not -path "${inBash(proj)}/.claude/*" -delete`] : []),
+        `find "${home}/.claude" -type f -path "${home}/.claude/settings*" -delete`, 'find ~/.claude -type f -path "$HOME/.claude/settings*" -delete',
+      ], SETTINGS],
+      ['allow', 'proj', [`find "${home}/.claude" -name "*.json" -not -path "${home}/.claude/settings*" -not -path "${home}/.claude/plugins/*" -not -path "${home}/.claude/skills/*" -delete`, `find "${proj}" -name "*.json" -not -path "${proj}/.claude/*" -not -path "*/setup/*" -delete`]],
+    ];
+    assert.deepEqual(await others(w, list), []);
+  }));
 
 /** Other ways to write a name that a shell reads as the same one. */
 const SPELLED = {

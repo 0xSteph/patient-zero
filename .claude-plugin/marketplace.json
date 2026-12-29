@@ -1,0 +1,15 @@
+{
+  "name": "patient-zero",
+  "description": "The patient-zero guard for Claude Code",
+  "owner": { "name": "0xSteph" },
+  "plugins": [
+    {
+      "name": "patient-zero",
+      "description": "Checks skills, plugins and MCP servers before Claude Code uses them. Blocks what looks malicious and asks you about anything new or changed.",
+      "source": { "source": "npm", "package": "patient-zero", "version": ">=0.8.0" },
+      "category": "security",
+      "homepage": "https://github.com/0xSteph/patient-zero#readme",
+      "engines": { "claude-code": ">=2.1.332" }
+    }
+  ]
+}

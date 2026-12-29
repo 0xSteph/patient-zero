@@ -268,7 +268,7 @@ for (const [label, change] of Object.entries({
     guarded(async ({ home, change: edit, look }) => {
       await edit(change);
       assert.match(await look(), /^patient-zero: /);
-      assert.match(readWarning(home, 's-1'), /^patient-zero: /);
+      assert.match(readWarning({ home }, 's-1'), /^patient-zero: /);
     }));
 }
 
@@ -287,7 +287,7 @@ for (const [label, change] of Object.entries({
     guarded(async ({ home, change: edit, look }) => {
       await edit(change);
       assert.equal(await look(), null);
-      assert.equal(readWarning(home, 's-1'), null);
+      assert.equal(readWarning({ home }, 's-1'), null);
     }));
 }
 
@@ -314,7 +314,7 @@ test('watch: someone who is in the middle of writing the file is waited for', ()
     await writeFile(file, good.slice(0, 40));
     const [answer] = await Promise.all([look(), sleep(60).then(() => writeFile(file, good))]);
     assert.equal(answer, null);
-    assert.equal(readWarning(home, 's-1'), null);
+    assert.equal(readWarning({ home }, 's-1'), null);
   }));
 
 test('watch: a project can switch all hooks off, and its own local file goes before the others', () =>
@@ -435,7 +435,7 @@ test('watch: the warning is shown when its file appears, and not for the files o
   guarded(async ({ home, change, now }) => {
     await change((doc) => delete doc.hooks);
     await now();
-    const [name] = await readdir(path.join(home, '.patient-zero/warnings'));
+    const name = (await readdir(path.join(home, '.patient-zero/warnings'))).find((n) => n.endsWith('.txt'));
     const seen = (file, event = 'add') => start(home, { hook_event_name: 'FileChanged', file_path: file, event });
     const file = path.join(home, '.patient-zero/warnings', name);
     assert.match((await seen(file)).said.systemMessage, /taken out/);

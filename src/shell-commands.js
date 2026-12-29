@@ -1,4 +1,7 @@
 import { posix } from 'node:path';
+import { couldBeCalled, readFd, readFind } from './find-expression.js';
+import { couldBeHook, findsHook, listsHook } from './hook-script.js';
+import { endOfIf, outputFlow } from './output-flow.js';
 import { fromPowerShell, parse } from './shell-syntax.js';
 
 /** Knows what common shell commands do, well enough to spot installs and to tell looking from running. It never runs anything. */
@@ -27,7 +30,7 @@ const MAX_WORK = 100_000;
 const TOO_MANY = 'it names too many places';
 /** Characters and words read for one command, everything nested included. */
 const MAX_READ = 5_000_000;
-const TOO_LONG = 'this command is too long to check';
+export const TOO_LONG = 'this command is too long to check';
 /** `sudo env nice ...` in front of one command. */
 const MAX_WRAPPERS = 50;
 
@@ -410,7 +413,7 @@ export function withoutWrapper(command) {
 }
 
 /** The name of a program without its folder, version and ending, in small letters. */
-export const programName = (word) => fileName(word).replace(/\.(?:cmd|bat|ps1|com)$/i, '').replace(/(?<=.)@[\w.^~-]*$/, '').toLowerCase();
+export const programName = (word) => fileName(word).replace(/\.(?:cmd|bat|ps1|com)$/i, '').replace(/(?<=.)@[\w.^~-]*$/, '').toLowerCase().replace(/^(?:gfind|bfs)$/, 'find');
 
 /** Start a program from a package, as in `npx x` and `pnpm dlx x`. */
 const STARTS_PACKAGE = /^(?:npx|bunx|pnpx)$/;
@@ -729,24 +732,399 @@ export function changesNothing(command) {
 
 /** `patient-zero@latest`, `p0.cmd` or `.../patient-zero/bin/cli.js`. */
 const isOwnName = (word) => /^(?:npm:)?(?:patient-zero|p0)(?:\.(?:cmd|exe|ps1))?(?:@.*)?$/i.test(word.slice(Math.max(word.lastIndexOf('/'), word.lastIndexOf('\\')) + 1)) || (/bin[\\/]cli(?:\.js)?$/i.test(word) && /(?:^|[\\/])patient-zero[\\/]/i.test(word));
+/** The hook itself, in the package or in the plugin. A pattern can stand for the name and the version. No path is longer. */
+const isHookScript = (p) => p.length < 4_096 && couldBeHook(p);
+/** The folder of that, where code can name it without the way there. */
+const HOOK_FOLDER = /(?:^|[\\/])(?:node_modules|cache[\\/][^\\/]+)[\\/]patient-zero(?:[\\/][^\\/]+){0,2}$/i;
 /** In a word that only the shell knows the text of. */
 const UNKNOWN_WORD = /[$`*?[{(%]|^@/;
 /** Options of `node`, `bun` and `deno` with nothing behind them that belongs to them. */
-const ALONE_OPTION = /=|^-A$|^--(?:watch|test|check|hot|smol|bun|quiet|inspect.*|no-.*|enable-.*|expose.*|allow-.*|trace-.*|unstable.*|experimental-(?!loader|config).*)$/;
+const ALONE_OPTION = /=|^-[ATb-]$|^--(?:watch|test|check|hot|smol|bun|quiet|silent|cpu-prof|heap-prof|prof|transpile-only|esm|swc|files|inspect.*|no-.*|enable-.*|expose.*|allow-.*|trace-.*|throw-.*|pending-.*|abort-.*|preserve-symlinks.*|harmony.*|unstable.*|experimental-(?!loader|config).*)$/;
 /** Their code comes from the next word, so no word after it is a script. */
 const HAS_CODE = /^(?:-[ep]+|--eval|--print)$/;
+/** Start a file with JavaScript. */
+const RUNS_JS = /^(?:node|nodejs|bun|deno|tsx|ts-node(?:-esm)?)$/;
+/** Words of `find` in front of the first folder: `-L`, `-D tree`, `-O3`, `--` and, on a Mac, `-f x`. */
+export const BEFORE_START = /^-(?:-|[DEHLPXdfsx]+|O\d)$/;
 
 /** What `node` and the like may start: the first word that is no option. If that can belong to the option before it, the next one as well. */
 function scriptsOf(words) {
   const out = [];
   for (let i = 1; i < words.length && !HAS_CODE.test(words[i].text); i += 1) {
     const { text } = words[i];
+    // The script comes in, and what follows is for that.
+    if (text === '-') break;
     if (text.startsWith('-') || text === 'run') continue;
     out.push(i);
     const before = words[i - 1].text;
     if (!before.startsWith('-') || ALONE_OPTION.test(before)) break;
   }
   return out;
+}
+
+/** What another program puts there: `{}`, `$1`, `$@` and `$_`. */
+const PUT_IN = /^(?:\{\}|\$\{?[@*\d_]\}?|\$\(\))$/;
+/** Everything in a word that only the shell knows the text of. */
+const NOT_WRITTEN = /\$\{[^{}]*\}|\$\(\)|\$[\w@*]+|`[^`]*`|\{\}/g;
+const nameIn = (text) => /^\$\{?[!#]?(\w+)/.exec(text)?.[1];
+/** `$x.FullName` in PowerShell. */
+const PROPERTY = /^\.(?:fullname|path|name|definition|source)\b/i;
+const CHECKS_ONLY = /^(?:-c|--check)$/;
+const SAYS_ONLY = /^(?:-v|--version|-h|--help)$/;
+/** What these print can come from anywhere in the line. Of any other program it comes from its words, from what it gets and from the files it names. */
+const TELLS_ALL = /^(?:eval|source|\.|iex|invoke-expression|icm|invoke-command|pbpaste|xclip|xsel|wl-paste|get-clipboard|gcb|(?:print)?env|set|declare|fc|history|receive-job)$/;
+/** `$NODE x.js` starts JavaScript when the variable comes from `which node` or `nvm which 22`. */
+const FINDS_JS = /^(?:node|nodejs|bun|deno|tsx|ts-node(?:-esm)?|nvm|fnm|volta|asdf|mise)$/;
+/** From one variable or command to the next. Nobody writes more. */
+const MAX_STEPS = 60;
+/** Options of `grep` and `rg` with a value in the next word: names, and others. */
+const GREP_NAMES = /^(?:-[a-zA-Z]*g|--(?:include|glob|iglob))$/;
+const GREP_VALUES = /^(?:-[a-zA-Z]*[mABCdDef]|--(?:max-count|after-context|before-context|context|exclude|exclude-dir|exclude-from|regexp|file|type|type-not|max-depth|threads|sort|sortr|color|colour|binary-files|devices|directories)|-[tTjM])$/;
+const isFound = (w) => /^-(?:exec|ok)(?:dir)?$|^-[xX]$|^--exec(?:-batch)?$/.test(w.text);
+
+/** The word that `xargs -I{}` puts the names in for. */
+function markOf(c) {
+  const texts = c.words.map((w) => w.text);
+  const at = texts.findLastIndex((t) => fileName(t) === 'xargs');
+  if (at === -1) return undefined;
+  return texts.slice(at).map((t, n, xs) => (/^-[IJ]$/.test(t) ? xs[n + 1] : /^(?:-[IiJ]|--replace=)(.+)$/.exec(t)?.[1])).find(Boolean);
+}
+
+/** Does `node` start this word, as in `find -exec node {}`? One behind the script is only an argument. */
+function startsWord(words, isIt) {
+  if (!RUNS_JS.test(programName(words[0]?.text ?? ''))) return isIt(words[0]?.text ?? '');
+  const scripts = scriptsOf(words);
+  return !words.slice(1, scripts[0]).some((w) => CHECKS_ONLY.test(w.text)) && scripts.some((n) => isIt(words[n].text));
+}
+
+/** Does this program look through folders? Then this is where it starts and what the names have to fit, for `listsHook`. */
+function searchOf(program, words) {
+  const texts = words.slice(1).map((w) => w.text);
+  const has = (re) => texts.some((t) => re.test(t));
+  const isPowerShell = /^(?:get-childitem|gci)$/.test(program) || (/^(?:ls|dir)$/.test(program) && has(/^-(?:rec\w*|fi\w*|inc\w*|name|path|lit\w*|force)$/i));
+  const looks = isPowerShell ? has(/^-r/i) : /^(?:fd|fdfind)$/.test(program) || (/^(?:ls|dir)$/.test(program) && has(/^-[a-zA-Z]*R|^--recursive$/)) || (/^[ef]?grep$/.test(program) && has(/^-[a-zA-Z]*[rR]|^--(?:deref\w*-)?recursive$/)) || (/^(?:rg|ag|tree|du)$/.test(program) && has(/^(?:-[a-zA-Z]*[lgfa][a-zA-Z]*|--files.*)$/));
+  if (!looks) return null;
+  const own = words.slice(1).map(asPath);
+  if (/^fd/.test(program)) {
+    const { patterns, folders, endings, hidden } = readFd(own);
+    return { folders, asks: [patterns ?? [], endings.map((e) => `*.${e.replace(/^\./, '')}`)], hidden };
+  }
+  const hidden = !/^(?:rg|ag|tree)$/.test(program) || has(/^(?:-[a-zA-Z]*[Hua.][a-zA-Z]*|--(?:hidden|unrestricted|no-ignore.*))$/);
+  const greps = /grep$|^[ra]g$/.test(program);
+  // What `grep` looks for says nothing about the name of the file.
+  let isText = greps && !(program === 'ag' && has(/^-[a-zA-Z]*g$/)) && !has(/^(?:--files|-[a-zA-Z]*[ef]|--(?:regexp|file)(?:=.*)?)$/);
+  const [folders, asks] = [[], []];
+  for (const [i, text] of texts.entries()) {
+    const before = texts[i - 1] ?? '';
+    const name = greps ? /^--(?:include|i?glob)=(.*)$/s.exec(text)?.[1] ?? (GREP_NAMES.test(before) ? text : undefined) : isPowerShell && /^-(?:fi|inc)/i.test(before) ? text : undefined;
+    if (name !== undefined) asks.push(...(name.startsWith('!') ? [] : [name]));
+    else if (text.startsWith('-') || /^\d+$/.test(text) || (greps ? GREP_VALUES.test(before) : isPowerShell && /^-(?:e|dep|att)/i.test(before))) continue;
+    else if (isText) isText = false;
+    // The second word of `Get-ChildItem` is a pattern for the name.
+    else if (isPowerShell && folders.length > 0 && !/[/~$]/.test(text)) asks.push(text);
+    else folders.push(own[i]);
+  }
+  return { folders, asks: [asks], hidden };
+}
+
+/** How many commands get what this one prints, one after the other. */
+function pipeLength(all, i) {
+  let n = 0;
+  while (/^\|&?$/.test(all[i + n].command.op) && i + n + 1 < all.length) n += 1;
+  return n;
+}
+
+/** Does it name no file, as `cat` in `x | (y=$(cat))`? Then it reads what comes in. */
+function readsInput(c) {
+  const [first = '', ...args] = startedBy(c).map((w) => w.text);
+  if (c.words.some((w) => fileName(w.text) === 'xargs')) return true;
+  if (/^(?:perl|python[\d.]*|ruby|node|bun|deno|php)$/.test(first)) return args.some((t) => READS_STDIN.test(t));
+  const names = args.filter((t) => !/^[-+]|^\d+$/.test(t)).length;
+  return /^(?:cat|head|tail|tac|sort|uniq|tee|rev|nl|paste|column|fold|fmt)$/.test(first) ? names === 0 : /^(?:sed|g?awk|[ef]?grep|jq)$/.test(first) ? names < 2 : /^(?:tr|cut)$/.test(first);
+}
+/** Code, or `perl -ne`, that takes what comes in. */
+const READS_STDIN = /stdin|<>|<STDIN>|\binput\(|readFileSync\(0|\bgets\b|^-[lap]*n[lape]*$|^-[ln]*p[lne]*$/i;
+const IS_STDIN = /^\/dev\/(?:stdin|fd\/0)$|^\/proc\/self\/fd\/0$/;
+/** Code that starts or loads what is put there. */
+const LOADS = /\b(?:import|require|fork|spawn\w*|exec\w*|eval|from)\b[^;\n]{0,1000}(?:\$[({\w]|`)/;
+/** `F=x` with nothing behind it, so that it is for the whole line. */
+const isAssignment = (text) => /^\$?\w+=/.test(text);
+
+/** Tells which words start JavaScript, also behind `NODE=$(which node)`. */
+function startsJs(all) {
+  const isNamed = (words) => words.some((w) => FINDS_JS.test(programName(w.text)) || w.inner.some((s) => s.commands.some((c) => isNamed(c.words))));
+  const names = new Set();
+  for (const [i, { command: c }] of all.entries()) {
+    for (const w of c.words) {
+      const [, name, value] = /^\$?(\w+)=(.*)$/s.exec(w.text) ?? [];
+      // `$n = (Get-Command node).Source` was written as `n=_` and then the command.
+      if (name && isNamed([{ ...w, text: value }, ...(value === '_' ? all.slice(i + 1, i + 3).flatMap((x) => x.command.words) : [])])) names.add(name);
+    }
+  }
+  return ([first]) => Boolean(first) && (RUNS_JS.test(programName(first.text)) || (/^[$`]/.test(first.text) && (names.has(nameIn(first.text)) || isNamed([first]))));
+}
+
+/**
+ * Does a command here look up where the script behind the hooks is, and is something started here of which only the shell
+ * knows the name? Each name is followed back to the commands that it can come from. When that is not possible, all that
+ * does not just go to the screen counts.
+ */
+function startsFoundHook(all, values, isJs) {
+  const go = leadsTo(values);
+  const known = new Map(all.map(({ command, folders }, i) => [command, { folders, i }]));
+  const inFolders = (text, folders) => fillIn(text, values).flatMap((t) => [t, ...folders.flatMap((from) => go(from, t))]);
+  const flow = outputFlow(all, (text) => fillIn(text, values));
+
+  /** Variables that get what a command prints, with the words or commands that each gets it from. */
+  const filled = new Map();
+  /** The same for text that is all written there. It only matters because it takes the place of what the variable had before. */
+  const written = new Map();
+  let here = 0;
+  const put = (to, name, from, isPlain) => to.set(name, [...(to.get(name) ?? []), { i: here, from, isPlain, isOpen: to === filled }]);
+  /** @param {boolean} [isPlain] it always gets that, and has nothing left of what it had */
+  const fill = (name, from, isPlain = false) => put(filled, name, from, isPlain);
+  /** `$x = command` of PowerShell was written as `x=_` and then the command. A block can print anything that is in it. */
+  const nextTo = (i) => {
+    const next = all[i + 1]?.command;
+    const end0 = endOfIf(all, i);
+    if (end0 !== -1) return { commands: all.slice(i + 1, end0).map((x) => x.command) };
+    if (!next || (next.words.length === 0 ? next.op !== '(' : /^(?:if|for|foreach|while|do|switch|try)$/i.test(next.words[0].text))) return null;
+    const own = next.words.length === 0 ? flow.inBrackets(i + 1) : [];
+    let end = i + 1 + (own.length > 0 ? own.length + 1 : 0);
+    const out = [...own];
+    for (; end < all.length; end += 1) {
+      out.push(all[end].command);
+      if (!/^\|&?$/.test(all[end].command.op)) break;
+    }
+    return { commands: out };
+  };
+  for (const [i, { command: c }] of all.entries()) {
+    const texts = c.words.map((w) => w.text);
+    here = i;
+    const isOpen = (w) => w.inner.length > 0 || /[$`]/.test(w.text);
+    const own = withoutKeywords(c).words.map((w) => w.text);
+    const isPlain = own.every((t, n) => isAssignment(t) || (n === 0 && /^(?:export|local|declare|typeset|readonly)$/.test(t)));
+    for (const [n, w] of c.words.entries()) {
+      const [, name, value] = /^\$?(\w+)(?:\[[^\]]*\])?\+?=(.*)$/s.exec(w.text) ?? [];
+      // `x=(a b)`
+      if (name && value === '' && c.op === '(' && n === c.words.length - 1) fill(name, { commands: flow.inBrackets(i) }, isPlain && isAssignment(w.text));
+      else if (name && value === '_') fill(name, nextTo(i), isPlain && isAssignment(w.text));
+      else if (name && (value === '' || isOpen(w))) fill(name, { words: [w] }, isPlain && isAssignment(w.text));
+      else if (name && isPlain && isAssignment(w.text)) put(written, name, {}, true);
+      // `${x:=$(command)}`
+      for (const [, other] of w.inner.length > 0 ? w.text.matchAll(/\$\{(\w+):?=/g) : []) fill(other, { words: [w] });
+    }
+    // `$x = command` and `[string]$x = command`, where the parser left it as it is
+    const set = texts.slice(0, 6).indexOf('=');
+    const names = (set > 0 ? texts.slice(0, set) : texts[1] === 'in' ? texts.slice(0, 1) : []).flatMap((t) => [...t.matchAll(/\$\{?(\w+)/g)].map((m) => m[1]));
+    for (const name of names) fill(name, texts.length === 2 && c.op === '(' ? { commands: flow.inBrackets(i) } : { commands: [c, ...all.slice(i + 1, i + 1 + pipeLength(all, i)).map((x) => x.command)] });
+    // `gci -OutVariable x`, `gci | Tee-Object -Variable x` and `gci | Set-Variable x`
+    for (const [n, t] of texts.entries()) if (/^-(?:ov|outvariable|pv|pipelinevariable|variable)$/i.test(t) && texts[n + 1]) fill(texts[n + 1].replace(/^\+/, ''), { commands: [c] });
+    if (/^(?:set-variable|sv)$/i.test(texts[0])) for (const t of texts.slice(1)) if (/^\w+$/.test(t)) fill(t, { words: c.words.slice(1), ...flow.input(i) });
+    const at = texts.slice(0, 3).findIndex((t) => /^(?:for|foreach|select|read|mapfile|readarray)$/.test(t));
+    // A loop of PowerShell has `_` there, and the command in brackets behind it.
+    if (/^for|^select/.test(texts[at])) {
+      const from = texts.includes('_') ? nextTo(i) : texts[at + 2] === 'in' ? { words: c.words.slice(at + 3) } : null;
+      if (!/^for/.test(texts[at]) && texts[at + 2] !== 'in') continue;
+      if (!from?.words || from.words.some(isOpen)) fill(texts[at + 1], from, true);
+      else put(written, texts[at + 1], {}, true);
+    } else if (at !== -1) for (const t of [...texts.slice(at + 1), 'REPLY', 'MAPFILE']) if (/^\w+$/.test(t)) fill(t, flow.input(i));
+  }
+
+  /** Does this say what the variable is itself, as in `F=$(basename $F)`? */
+  const usesName = (name, { words = [], commands = [] }) => words.some((w) => new RegExp(`\\$\\{?[!#]?${name}\\b`).test(w.text) || w.inner.some((x) => usesName(name, x))) || commands.some((c) => usesName(name, c) || usesName(name, { words: c.input }));
+  /** What a variable can have been given by the time that `at` runs. */
+  const fillsAt = (name, at) => {
+    const isNew = (x) => x.isPlain && Boolean(x.from) && !usesName(name, x.from);
+    return flow.inUse([...filled.get(name), ...(written.get(name) ?? [])], at, isNew).filter((x) => x.isOpen);
+  };
+
+  const origins = new Map();
+  /** Where a variable gets its text from. One that takes part in its own making over others is not followed. */
+  const originOfName = (name, level, at) => {
+    const fills = fillsAt(name, at);
+    const key = `${name} ${fills.map((x) => x.i)}`;
+    if (!origins.has(key)) {
+      origins.set(key, null);
+      const from = fills.map((x) => x.from && originOf(x.from, x.i, level + 1, name));
+      if (!from.includes(null)) origins.set(key, new Set(from.flatMap((x) => [...x])));
+    }
+    return origins.get(key);
+  };
+  /** What `xargs` or `find -exec` puts into the code of a shell. */
+  const marks = all.some(({ command: c }) => c.words.some((w) => SHELL.test(fileName(w.text)))) ? all.flatMap(({ command: c }) => (c.words.some(isFound) ? ['{}'] : [markOf(c)])).filter(Boolean) : [];
+  /**
+   * The commands that this text can come from, or null when that takes more than a look at them.
+   * @param {{ words?: Word[], commands?: Command[], input?: Word[], isGiven?: boolean }} from `isGiven` for the words of `xargs` itself
+   * @param {number} [here] the command that uses it
+   */
+  const originOf = ({ words = [], commands = [], input = [], isGiven = false }, here, level = 0, self = '', seen = new Set()) => {
+    const out = new Set();
+    const add = (from) => {
+      for (const c of from ?? []) out.add(c);
+      return Boolean(from);
+    };
+    if (level > MAX_STEPS) return null;
+    const files = [];
+    for (const w of [...words, ...input]) {
+      for (const c of flow.inFile(w.text, here)) files.push(c);
+      if (IS_STDIN.test(w.text) || (!isGiven && marks.some((mark) => w.text.includes(mark)))) return null;
+      if (w.quotes && !w.fills && w.inner.length === 0) continue;
+      if ([...w.text.matchAll(NOT_WRITTEN)].some(([x]) => PUT_IN.test(x) && x !== '$()' && x !== '{}') || (w.inner.length === 0 && /`|\$\(/.test(w.text))) return null;
+      if (!w.inner.every((x) => add(originOf({ commands: x.commands }, here, level + 1, self, seen)))) return null;
+      const names = new Set([...w.text.matchAll(/\$\{?[!#]?(\w+)/g)].map((m) => m[1]).filter((name) => name !== self && filled.has(name)));
+      if (![...names].every((name) => add(originOfName(name, level, here)))) return null;
+    }
+    for (const c of [...commands, ...files]) {
+      if (seen.has(c)) continue;
+      seen.add(c);
+      flow.use(20);
+      const program = programName(startedBy(c)[0]?.text ?? '');
+      const at = known.get(c)?.i;
+      if (at === undefined || TELLS_ALL.test(program) || SHELL.test(program) || /^[$`]/.test(program) || flow.functions.has(program)) return null;
+      // Of what it counts, only a number is left.
+      const from = flow.counts(at) ? { commands: [] } : (flow.input(at) ?? {});
+      // `$(cat)` gets what the command around it gets.
+      if (!from.commands && !from.input && readsInput(c)) return null;
+      const isGiven = c.words.some((w) => isFound(w) || fileName(w.text) === 'xargs');
+      const own = c.op === '(' ? flow.inBrackets(at) : [];
+      if (!add(originOf({ words: c.words, isGiven, commands: [...(from.commands ?? []), ...own], input: [...c.input, ...(from.input ?? [])] }, all[at].inner ? here : at, level + 1, self, seen))) return null;
+      out.add(c);
+    }
+    return out;
+  };
+
+  /** What the rest of the line can get in a way that nobody can follow here. */
+  let others = null;
+  const feeds = () => {
+    if (others) return others;
+    others = new Set();
+    for (const [i, { command: c }] of all.entries()) {
+      const isLine = flow.goesTo(i) === 'line' || (c.words.some(isFound) && c.words.some((w) => SHELL.test(w.text)));
+      if (isLine) others.add(c);
+      // What is in a file that is read, and what a function is given.
+      const from = isLine ? { commands: [c] } : flow.functions.has(programName(startedBy(c)[0]?.text ?? '')) ? { words: c.words, ...flow.input(i) } : {};
+      for (const other of originOf(from, i) ?? []) others.add(other);
+    }
+    return others;
+  };
+
+  /** What stands behind the part that only the shell knows, or null when all of it is written there. */
+  const restOf = (text) => {
+    const open = [...text.matchAll(NOT_WRITTEN)];
+    if (open[0]?.index !== 0 || !open.some(([x]) => PUT_IN.test(x) || filled.has(nameIn(x)))) return null;
+    return text.slice(open.at(-1).index + open.at(-1)[0].length).replace(PROPERTY, '');
+  };
+  /** The same for the folders that a `cd` leads to. */
+  const moves = all.flatMap(({ command: c }, i) => {
+    const { words } = withoutKeywords(c);
+    return CHANGES_FOLDER.test(words[0]?.text ?? '') ? words.slice(1).map((w) => [restOf(asPath(w))?.replace(/\/$/, ''), { words: [w] }, i]).filter(([rest]) => rest !== undefined) : [];
+  });
+  /** What stands behind such a part in something that is started, each with the commands that the part can come from. */
+  const starts = new Map();
+  const made = new Map();
+  const start = (rest, from, here) => {
+    if (rest !== '' && !['guard.js', 'guard'].some((name) => couldBeCalled(fileName(rest), name))) return;
+    if (!starts.has(rest)) starts.set(rest, new Set());
+    if (from && !made.has(from)) made.set(from, originOf(from, here));
+    for (const c of made.get(from) ?? feeds()) {
+      flow.use();
+      starts.get(rest).add(c);
+    }
+    // In a `switch` of PowerShell, it is something else.
+    if (from?.isOpen) for (const c of feeds()) starts.get(rest).add(c);
+  };
+  /** Does it print names, or text of its own? That is no script, whatever the names are of. */
+  const printsNames = (c) => {
+    const own = startedBy(c);
+    const program = programName(own[0]?.text ?? '');
+    if (c.words.some((w) => fileName(w.text) === 'xargs') || c.input.some((w) => !w.given) || [...c.words, ...c.input].some((w) => LOADS.test(w.text))) return false;
+    if (/^(?:find|fd|fdfind)$/.test(program)) return !own.some(isFound);
+    return own.length === 0 || /^(?:ls|tree|du|dir|gci|get-childitem|echo|printf|write-output|wc|:|basename|dirname|realpath|jq)$/.test(program) || (/^rg$|^[ef]?grep$/.test(program) && own.some((w) => /^-[a-zA-Z]*[lLc]|^--(?:files|count)/.test(w.text))) || readsInput(c);
+  };
+  /** Can what is in a file, or comes in, be a script that was looked up? */
+  const isCode = (from, here) => {
+    const origin = from && originOf(from, here);
+    return !origin || ![...origin].every(printsNames);
+  };
+  /** `$_` is what comes through the pipe in PowerShell, and the last word before in Bash. */
+  const lastOf = (i) => {
+    for (let n = i - 1; n >= 0 && all[n + 1].last; n -= 1) if (/^(?:%|foreach-object)$/i.test(all[n].command.words[0]?.text ?? '')) return { commands: flow.before(n) };
+    return all[i].last ? { commands: [all[i].last], isOpen: true } : null;
+  };
+  for (const [i, { command: c }] of all.entries()) {
+    const started = startedBy(c);
+    const own = c.words.slice(0, c.words.length - started.length).map((w) => w.text);
+    const at = own.findLastIndex((t) => fileName(t) === 'xargs');
+    // In `xargs -I% sh -c 'node %'` it stands for the same.
+    const mark = markOf(c) ?? (all[i].inner ? marks.find((x) => x !== '{}') : undefined);
+    const scripts = isJs(started) ? scriptsOf(started) : [0];
+    if (started.length === 0 || (isJs(started) && started.slice(1, scripts[0]).some((w) => CHECKS_ONLY.test(w.text)))) continue;
+    const file = own.findIndex((t, n) => n > at && at !== -1 && /^(?:-a|--arg-file)$/.test(own[n - 1]));
+    const given = file === -1 ? flow.input(i) : { words: [c.words[file]] };
+    // `node (x)` in PowerShell, `xargs node`, and `cat x | node`
+    if (scripts.length === 0 && c.op === '(') start('', { commands: flow.inBrackets(i) }, i);
+    else if (scripts.length === 0 && (at !== -1 || given) && !started.some((w) => HAS_CODE.test(w.text) || SAYS_ONLY.test(w.text)) && (at !== -1 || given.input?.some((w) => !w.given) || isCode(given, i))) start('', given, i);
+    // `deno run x` reads like `npx x`.
+    const isScript = isJs(started) || own.some((t) => programName(t) === 'deno');
+    for (const n of scripts) {
+      const text = mark ? asPath(started[n]).replaceAll(mark, '{}') : asPath(started[n]);
+      const rest = restOf(text);
+      // A copy of it
+      const from = { words: [started[n]], isGiven: at !== -1 };
+      if (rest === null && isScript && flow.inFile(text, i).length > 0 && isCode(from, i)) start('', from, i);
+      if (rest !== null) start(rest, /^\{\}/.test(text) ? (at === -1 ? null : given) : /^\$_/.test(text) ? (c.words.some((w) => /^(?:%|foreach-object)$/i.test(w.text)) ? flow.input(i) : lastOf(i)) : from, i);
+      else if (isScript && !ABSOLUTE.test(text)) for (const [front, to, n] of moves) start(`${front}/${text}`, to, n);
+    }
+  }
+
+  const search = (words, folders, prints, near) => {
+    const texts = words.map((w) => w.text);
+    const start = texts.findIndex((t, i) => i > 0 && !BEFORE_START.test(t) && texts[i - 1] !== '-D');
+    const first = texts.findIndex((t, i) => i >= start && start > 0 && /^(?:[-!]|\\?\()/.test(t));
+    const from = start === -1 ? [] : words.slice(start, first === -1 ? words.length : first).map(asPath);
+    const finds = readFind(first === -1 ? [] : words.slice(first), (program, deletes) => !deletes && startsWord(startedBy({ words: program, input: [], output: [], op: '' }), (t) => t === '{}'), prints);
+    return (from.length > 0 ? from : ['.']).some((f) => fillIn(f, values).some((t) => findsHook(t, folders.flatMap((x) => go(x, t)), finds, near)));
+  };
+  /** Does this command print where the script is? With `rest` behind it, that can be the folder. */
+  const shows = (c, rest, folders = known.get(c)?.folders ?? []) => {
+    let words = startedBy(c);
+    const at = words.slice(0, 6).findIndex((w) => /^(?:=|in)$/.test(w.text));
+    if (at !== -1) words = words.slice(at + 1);
+    const program = programName(words[0]?.text ?? '');
+    const near = rest !== '';
+    if (program === 'find') return search(words, folders, true, near);
+    const looks = searchOf(program, words);
+    if (looks) return listsHook(looks.folders, looks.asks, (t) => inFolders(t, folders), { hidden: looks.hidden, near });
+    if (program === 'locate') return words.some((w) => /patient-zero|\.claude/i.test(w.text));
+    if (near && words.some((w) => /installed_plugins\.json$/i.test(w.text))) return true;
+    // Without `-d`, these print what is in the folder.
+    const inside = near && /^(?:ls|dir|gci|get-childitem)$/.test(program);
+    return words.some((w) => [asPath(w), ...(near ? [asPath(w) + rest] : []), ...(inside ? [`${asPath(w)}/*${rest}`] : [])].some((t) => inFolders(t, folders).some(isHookScript)));
+  };
+  if ([...starts].some(([rest, from]) => [...from].some((c) => shows(c, rest)))) return true;
+
+  // `find -exec node {}` and `fd -x node`
+  return all.some(({ command: c, folders }) => {
+    const started = startedBy(c);
+    const at = started.findIndex(isFound);
+    if (at === -1) return false;
+    const program = programName(started[0].text);
+    if (program === 'find') return search(started, folders, false, false);
+    if (!/^(?:fd|fdfind)$/.test(program)) return false;
+    const run = started.slice(at + 1);
+    const isAlone = RUNS_JS.test(programName(run[0]?.text ?? '')) && scriptsOf(run).length === 0 && !run.some((w) => CHECKS_ONLY.test(w.text) || HAS_CODE.test(w.text));
+    return (isAlone || startsWord(run, (t) => t === '{}')) && shows({ ...c, words: started.slice(0, at) }, '', folders);
+  });
+}
+
+/** The commands that only show a file to whoever reads what the line prints, so that nothing else in it gets that. */
+export function onlyShown(command) {
+  const all = walk(command, '', () => []);
+  // `cat x > /dev/null; node $_`, and `exec > x` for all that comes after it
+  if (all.some(({ command: c }) => c.words.some((w) => /\$(?:_|\{_\})/.test(w.text)) || (c.words[0]?.text === 'exec' && c.output.length > 0))) return new Set();
+  const flow = outputFlow(all);
+  return new Set(all.filter(({ command: c }, i) => LOOKS.has(withoutKeywords(c).words[0]?.text.toLowerCase()) && flow.goesTo(i) === 'screen').map((x) => x.command));
 }
 
 /**
@@ -758,7 +1136,8 @@ export function guardCommands(command, cwd = '') {
   const values = variablesIn(command);
   const go = leadsTo(values);
   const all = walk(command, cwd.replace(/\\/g, '/'), go);
-  all.forEach(({ command: c, folders }, i) => {
+  const isJs = startsJs(all);
+  all.forEach(({ command: c, folders, before }, i) => {
     const words = wordsOf(c);
     if (LOOKS.has(words[0]?.toLowerCase())) return;
     let next;
@@ -768,7 +1147,10 @@ export function guardCommands(command, cwd = '') {
     }
     const isOwn = (w) => fillIn(w.path, values).some((t) => isOwnName(t) || (/cli(?:\.js)?$/i.test(t) && folders.some((from) => go(from, t).some(isOwnName)))) || w.inner.some((s) => s.commands.some((x) => x.words.some((y) => isOwnName(y.text))));
     const started = startedBy(c);
-    const at = (/^(?:node|bun|deno)$/.test(programName(started[0]?.text ?? '')) ? scriptsOf(started) : started.length > 0 ? [0] : []).find((n) => isOwn(started[n])) ?? -1;
+    const scripts = isJs(started) ? scriptsOf(started) : started.length > 0 ? [0] : [];
+    if (scripts.some((n) => fillIn(started[n].path, values).some((t) => /guard(?:\.js)?$|[*?[{]/i.test(t) && [t, ...folders.flatMap((from) => go(from, t))].some(isHookScript)))) out.push('guard');
+    if (/^(?:node|bun|deno|python[\d.]*|py)$/.test(programName(started[0]?.text ?? '')) && folders.some((f) => HOOK_FOLDER.test(f)) && [...started, ...c.input.filter((w) => w.given)].map((w) => w.text).concat(printed(before)).some((t) => /[(\s]/.test(t) && /\bguard(?:\.js)?\b|\bapprovals\b/.test(t))) out.push('guard');
+    const at = scripts.find((n) => isOwn(started[n])) ?? -1;
     // `& (gcm patient-zero) approve x`
     const byBrackets = all[i - 2]?.command.words[0]?.text === '.run' && all[i - 1].command.op === ')' && all[i - 1].command.words.some(isOwn);
     if (at === -1 && !byBrackets) return;
@@ -777,7 +1159,16 @@ export function guardCommands(command, cwd = '') {
     if (sub) out.push(...fillIn(asPath(sub), values).map((t) => t.trim().split(/\s/)[0]).map((t) => (t === '' || UNKNOWN_WORD.test(t) ? '?' : t)));
     else if (c.op === '(' || c.words.some((w) => fileName(w.text) === 'xargs')) out.push('?');
   });
-  return out;
+  return !out.includes('guard') && startsFoundHook(all, values, isJs) ? [...out, 'guard'] : out;
+}
+
+/**
+ * Is this patient-zero's own `check`, which changes nothing? Any program can be given these words, so only the one that
+ * starts counts.
+ */
+export function onlyChecks(command) {
+  const [first = '', second = '', third] = startedBy(command).map((w) => w.text);
+  return (/^(?:patient-zero|p0)(?:@[\w.-]+)?$/.test(first) && second === 'check') || (programName(first) === 'node' && isOwnName(second) && third === 'check');
 }
 
 /** Where a `cd` leads, for `walk`, with the variables of the command filled in. */
@@ -948,12 +1339,14 @@ const onlyMentions = (command) => isHarmless({ ...command, words: command.words.
  * @param {string|Script} command
  * @param {string} [cwd]
  * @param {string[]} [clis] agents whose own command line counts: `claude`, `codex`
- * @returns {Array<{ kind: 'source'|'plugin'|'mcp'|'opaque', value: string, command?: string, env?: Object, ref?: string, catalogue?: boolean, clone?: boolean, marketplace?: string, cli?: string }>}
- *   `ref` is the branch, tag or commit the command asks for. `catalogue` marks a plugin marketplace, and
+ * @param {string|null} [plugin] what the settings call the plugin of patient-zero, when that is what runs
+ * @returns {Array<{ kind: 'source'|'plugin'|'mcp'|'opaque'|'removal', value: string, command?: string, env?: Object, ref?: string, catalogue?: boolean, clone?: boolean, marketplace?: string, cli?: string }>}
+ *   `removal` takes the plugin of patient-zero away. `ref` is the branch, tag or commit the command asks for. `catalogue` marks a plugin marketplace, and
  *   `marketplace` is the one a plugin is taken from, and `cli` the agent a plugin or server is added to. `clone` marks a repository that git puts in a folder for
  *   skills, which can also be one of another kind
  */
-export function agentInstalls(command, cwd = '', clis = ['claude']) {
+export function agentInstalls(command, cwd = '', clis = ['claude'], plugin = null) {
+  const market = plugin?.split('@').pop().toLowerCase();
   const found = [];
   for (const part of nestedCommands(command)) for (const value of skillInstallSources(part)) found.push({ kind: 'source', value });
   const values = variablesIn(command);
@@ -965,7 +1358,8 @@ export function agentInstalls(command, cwd = '', clis = ['claude']) {
     let read = 0;
     words.forEach((w, i) => {
       const name = w.replace(/^.*[\\/]/, '').replace(/\.(?:exe|cmd)$/i, '').replace(/@[\w.^~-]+$/, '');
-      const own = clis.includes(name) || (name === 'codex.js' && clis.includes('codex'));
+      // `npx @anthropic-ai/claude-code` is the same program.
+      const own = clis.includes(name) || (name === 'codex.js' && clis.includes('codex')) || (name === 'claude-code' && clis.includes('claude'));
       const script = name === CODEX_INSTALLER && clis.includes('codex');
       if (!own && !script && !INSTALLERS.test(name)) return;
       // Each of these reads the rest of the words, which adds up in a command written to be slow.
@@ -976,7 +1370,7 @@ export function agentInstalls(command, cwd = '', clis = ['claude']) {
         if (value) found.push({ kind: 'source', value, ref: optionValue(words, i + 3, ['--pin', '--ref']) });
       } else if (/^claw(?:d)?hub$/.test(name) && /^(?:install|add)$/.test(at(i + 1))) {
         for (const value of positionals(words, i + 2)) found.push({ kind: 'opaque', value });
-      } else if (own) found.push(...cliInstalls(words, i, name.replace(/\.js$/, '')));
+      } else if (own) found.push(...cliInstalls(words, i, name.replace(/\.js$|-code$/, ''), market, values));
       else if (script) found.push(...skillInstaller(words, i + 1));
       else if (name === 'git' || name === 'gh') {
         const cloned = clonedBy(words.slice(i));
@@ -989,7 +1383,7 @@ export function agentInstalls(command, cwd = '', clis = ['claude']) {
 }
 
 /** `claude` or `codex` at position `i`, adding a plugin, a marketplace or an MCP server to itself. */
-function cliInstalls(words, i, cli) {
+function cliInstalls(words, i, cli, market, values = new Map()) {
   const at = (n) => words[n] ?? '';
   if (cli === 'codex') {
     const plain = codexWords(words, i + 1);
@@ -1008,11 +1402,31 @@ function cliInstalls(words, i, cli) {
     }
     return sub === 'mcp' && said[0] === 'add' ? serverAdded(words, rest[0].at + 1, cli) : [];
   }
-  const sub = i + 1;
+  // Options can stand in front: `claude --model opus plugin ...`. Some take more than one value.
+  let sub = i + 1;
+  const ends = (n) => !at(n) || /^(?:-|plugins?$|mcp$)/.test(at(n));
+  while (at(sub).startsWith('-')) {
+    const many = /^--(?:add-dir|mcp-config|(?:dis)?allowed-?tools|tools)$/i.test(at(sub));
+    sub += 1;
+    if (!ends(sub)) sub += 1;
+    while (many && !ends(sub)) sub += 1;
+  }
+  // The value of an option in front can be called that as well.
+  while (/^(?:plugins?|mcp)$/.test(at(sub)) && /^(?:plugins?|mcp)$/.test(at(sub + 1))) sub += 1;
   if (/^plugins?$/.test(at(sub))) {
     if (at(sub + 1) === 'marketplace' && at(sub + 2) === 'add') {
       const [value] = positionals(words, sub + 3);
       return value ? [{ kind: 'source', value, catalogue: true, ref: undefined, cli }] : [];
+    }
+    const off = /^(?:disable|uninstall|remove|rm)$/.test(at(sub + 1)) ? sub + 2 : at(sub + 1) === 'marketplace' && /^(?:remove|rm)$/.test(at(sub + 2)) ? sub + 3 : null;
+    if (off !== null) {
+      const given = words.slice(off, words.includes('--', off) ? words.indexOf('--', off) : undefined);
+      if (given.some((w, n) => /^(?:-h|--help)$/.test(w) && !/^(?:-s|--scope)$/.test(given[n - 1]))) return [];
+      const named = positionals(words, off).flatMap((n) => fillIn(n, values));
+      // Only where the plugin runs can a name that nobody knows here, or all of them, be this one.
+      const isThis = (n) => /^patient-zero(?:@|$)/i.test(n) || (market !== undefined && /[$`*?[{]/.test(n)) || (off === sub + 3 && n.toLowerCase() === market);
+      const all = market !== undefined && (named.length === 0 || given.some((w) => /^(?:-a|--all)$/.test(w)));
+      return all || named.some(isThis) ? [{ kind: 'removal', value: named.find(isThis) ?? 'all plugins', cli }] : [];
     }
     if (/^(?:install|i)$/.test(at(sub + 1))) return positionals(words, sub + 2).map((value) => ({ kind: 'plugin', value, marketplace: optionValue(words, sub + 2, ['--marketplace']), cli }));
   } else if (at(sub) === 'mcp' && /^add(?:-json)?$/.test(at(sub + 1))) return serverAdded(words, sub + 2, cli);

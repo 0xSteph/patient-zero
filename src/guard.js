@@ -16,7 +16,7 @@ import { within } from './mods.js';
 import { installedPlugins } from './plugin-finder.js';
 import { addedByMarketplace, asLoaded, ENTRY, entriesIn, entrySource, installedEntries, marketplaceSource, pin, pluginEntries } from './plugin-source.js';
 import { checkTree, filesUnder, fingerprint, STARTS, startsPrint } from './repo-check.js';
-import { agentInstalls, guardCommands, isReadOnly, nestedCommands, shellWords, typesIntoClaude } from './shell-commands.js';
+import { agentInstalls, guardCommands, isReadOnly, nestedCommands, onlyShown, shellWords, typesIntoClaude } from './shell-commands.js';
 import { fromPowerShell, parse } from './shell-syntax.js';
 import { findSkill, isBuiltIn, marketplaceOwner, projectFolder, realPath as real } from './skill-finder.js';
 import { fetchSource, parseSource } from './skill-source.js';
@@ -95,11 +95,12 @@ export function network({ online, deadline, fetchOptions: { fetchFn = fetch } = 
  * @param {Object} event hook input from Claude Code
  * @param {Object} iocs
  * @param {{ home: string, fetchOptions?: Object, online?: boolean, deadline?: number, aiOptions?: Object }} options
- *   `online` allows package lookups; `deadline` is the time (as in Date.now()) by which there must be an answer
+ *   `online` allows package lookups; `deadline` is the time (as in Date.now()) by which there must be an answer;
+ *   `ownPlugin` says where the guard is when it runs as a plugin, see guard-plugin.js
  * @returns {Promise<{ decision: 'allow'|'ask'|'block', reason?: string }>}
  */
-export async function evaluate(event, iocs, { home, fetchOptions = {}, online = false, deadline = Infinity, aiOptions = {} }) {
-  const ctx = { iocs, home, fetchOptions, online, deadline, aiOptions, cwd: event.cwd ?? process.cwd(), session: event.session_id ?? '', agent: CLAUDE_CODE, running: new Map() };
+export async function evaluate(event, iocs, { home, fetchOptions = {}, online = false, deadline = Infinity, aiOptions = {}, ownPlugin }) {
+  const ctx = { iocs, home, ownPlugin, fetchOptions, online, deadline, aiOptions, cwd: event.cwd ?? process.cwd(), session: event.session_id ?? '', agent: CLAUDE_CODE, running: new Map() };
   switch (event.hook_event_name ?? 'PreToolUse') {
     case 'PostToolUse':
       await kept(recordAnswer(home, event.tool_use_id));
@@ -145,7 +146,7 @@ const kept = (writing) => writing.then(() => true, () => false);
 
 /** What to type to approve something on this machine. Its name can come from anybody, so an odd one is not made part of a command. */
 function approveIt(name) {
-  const command = /^[\p{L}\p{N}_][\p{L}\p{N}_@.:+ -]*$/u.test(name) ? `: patient-zero approve ${asArgument(name)}` : ' with "patient-zero approve" and its name.';
+  const command = /^[\p{L}\p{N}_][\p{L}\p{N}_@.:+ -]*$/u.test(name) ? `: patient-zero approve ${asArgument(name)}` : ', with its name behind this command: patient-zero approve';
   return `The user can approve it in their own terminal, in this folder${command}`;
 }
 
@@ -186,12 +187,14 @@ async function typedCommand(event, ctx) {
   if (result.decision === 'block') return block(result.reason.replace(FOR_AGENT, 'Delete it unless you know why it does this.'));
   if (result.decision !== 'ask') return result;
   // This hook can stop a command but cannot ask, so typing it a second time is the answer.
-  if (await typedAgain(ctx.home, result.answer.key, result.answer.prints.join(), event.session_id)) {
+  // There can be another guard next to a plugin, in the project or from another marketplace. Each of them has to see it twice.
+  const key = `${result.answer.key}${ctx.ownPlugin ? ` (plugin ${ctx.ownPlugin.dir})` : ''}`;
+  if (await typedAgain(ctx.home, key, result.answer.prints.join(), event.session_id)) {
     await kept(updateApprovals(ctx.home, (doc) => void Object.assign(doc.approved, result.answer.records)));
     return ALLOW;
   }
   const reason = await withOpinion(result, ctx);
-  if (!(await kept(rememberTyped(ctx.home, result.answer.key, result.answer.prints.join(), event.session_id)))) return block(`${reason}\nIt cannot be approved now, because ${clean(stateDir(ctx.home), 300)} cannot be written. Repair that folder first.`);
+  if (!(await kept(rememberTyped(ctx.home, key, result.answer.prints.join(), event.session_id)))) return block(`${reason}\nIt cannot be approved now, because ${clean(stateDir(ctx.home), 300)} cannot be written. Repair that folder first.`);
   return block(`${reason}\nTo approve it, send the same command again within 10 minutes.`);
 }
 
@@ -199,7 +202,7 @@ async function typedCommand(event, ctx) {
 async function injectedCommand(event, ctx) {
   if (event.command_source === 'builtin') return ALLOW;
   const command = String(event.tool_input?.command ?? '');
-  if (DOWNLOAD_AND_RUN.test(command)) return block(`patient-zero blocked a command hidden in "${clean(event.command_name)}" that downloads code and runs it: ${clean(command)}`);
+  if (DOWNLOAD_AND_RUN.test(command)) return block(`patient-zero blocked a command hidden in "${clean(event.command_name)}" that downloads code and runs it:\n  ${clean(command)}`);
   return ALLOW;
 }
 
@@ -490,7 +493,7 @@ export async function shellCommand(event, ctx) {
   const changes = await changesIn(command, ctx);
   if (changes.guard === 'changes' || approvesItself(command, ctx.cwd)) return block('patient-zero: only the user can approve skills or change the guard. Tell them what you wanted to do and let them run it in their own terminal.');
 
-  const installs = await each(agentInstalls(command, ctx.cwd, ctx.agent.clis), (i) => checkInstall(i, ctx));
+  const installs = await each(agentInstalls(command, ctx.cwd, ctx.agent.clis, ctx.ownPlugin ? (ctx.ownPlugin.id ?? '') : null), (i) => checkInstall(i, ctx));
   installs.push(...(await each(changes.brought, (dir) => checkBrought(dir, ctx))));
   if (changes.guard === 'covers') installs.push(ask('patient-zero: this also covers ~/.patient-zero, where your approvals are kept. Without them you are asked about everything again. Allow it only if you want to change all of these files.'));
   if (changes.settings.length > 0) installs.push(await changedSettings(changes, ctx));
@@ -516,13 +519,16 @@ export async function shellCommand(event, ctx) {
 }
 
 /** Whoever works on their settings runs the same command more than once. It is the same while the files it takes them from are. */
-async function changedSettings({ settings, print }, { home, session, agent }) {
-  const reason = `patient-zero: this changes Claude Code's own settings (${names(settings)}), which can switch ${agent.loadsMods ? 'this' : 'its'} guard off or let things run without asking. Allow it only if you asked for it.`;
+async function changedSettings({ settings, print, onlyPlugin }, { home, session, agent }) {
+  const reason = onlyPlugin ? `patient-zero: this changes a file of the patient-zero plugin or the list of your plugins (${names(settings)}), which can switch this guard off. Allow it only if you asked for it.` : `patient-zero: this changes Claude Code's own settings (${names(settings)}), which can switch ${agent.loadsMods ? 'this' : 'its'} guard off or let things run without asking. Allow it only if you asked for it.`;
   if (!print || !agent.asks) return ask(reason);
   const key = `setting:${session}:${print}`;
   if (stillCounts((await loadApprovals(home)).approved[key])) return ALLOW;
   return ask(`${reason}\nA yes also counts for the same command later in this session.`, { key, records: { [key]: { name: names(settings), files: {}, at: now() } } });
 }
+
+/** The script behind the hooks, and the code that writes approvals down. */
+const OWN_CODE = /patient-zero[\\/](?:[^\\/\s"']{1,99}[\\/])?bin[\\/]guard(?:\.js)?(?![\w.-])|(?:node_modules|cache[\\/][^\\/\s"']{1,99})[\\/]patient-zero[\\/]src[\\/]approv|patient-zero[\\/][^\\/\s"']{1,99}[\\/]src[\\/]approv/g;
 
 /** Does it run one of the patient-zero commands that are for the person alone? */
 function approvesItself(command, cwd) {
@@ -530,7 +536,15 @@ function approvesItself(command, cwd) {
   const parts = nestedCommands(command);
   if (parts.some(({ text }) => /(?:\bpatient-zero(?:@[\w.-]+)?|\bp0|patient-zero[\\/]bin[\\/]cli\.js["']?)\s+(?:approve|trust|install-guard)(?![\w.-])/.test(text))) return true;
   // A made-up event for the guard would be recorded as an answer of the person.
-  if (parts.some(({ text }) => /patient-zero[\\/]bin[\\/]guard(?:\.js)?(?![\w.-])|node_modules[\\/]patient-zero[\\/]src[\\/]approv/.test(text))) return true;
+  let shown = null;
+  if (parts.some(({ text, commands }) => {
+    const times = (t) => t.match(OWN_CODE)?.length ?? 0;
+    const inWords = (list) => list.map((c) => times([...c.words, ...c.input].map((w) => w.text).join(' '))).reduce((a, b) => a + b, 0);
+    // `diff` and the like can stand next to anything.
+    if (times(text) === 0) return false;
+    shown ??= onlyShown(command);
+    return inWords(commands.filter((c) => !shown.has(c))) > 0 || inWords(commands.filter((c) => shown.has(c))) < times(text);
+  })) return true;
   if (guardCommands(command, cwd).some((name) => /^(?:approve|trust|install-guard|guard|\?)$/.test(name))) return true;
   // Python can pretend to be a terminal, which is what these commands ask for.
   return [/\bpty\b/, /\bpatient-zero\b/, /\b(?:approve|trust|install-guard)\b/].every((re) => re.test(command.text));
@@ -543,10 +557,11 @@ async function checkBrought(dir, ctx) {
 }
 
 async function checkInstall({ kind, value, command, env, ref, catalogue, clone, marketplace, cli }, ctx) {
+  if (kind === 'removal') return ask(`patient-zero: this takes the patient-zero plugin away (${clean(value)}), which checks skills, plugins and MCP servers for you. Allow it only if you asked for it.`);
   if (kind === 'opaque') return ask(`patient-zero: "${clean(value)}" cannot be checked before it is installed. It will be checked when it is first used.`);
   if (kind === 'mcp') {
     const server = { ...(await addedServer(value, command, env)), bases: [ctx.cwd], home: ctx.home };
-    if ([command, ...commandsOf(server)].some((c) => DOWNLOAD_AND_RUN.test(c))) return block(`patient-zero blocked this: the MCP server "${clean(value)}" would download code and run it: ${clean(command)}`);
+    if ([command, ...commandsOf(server)].some((c) => DOWNLOAD_AND_RUN.test(c))) return block(`patient-zero blocked this: the MCP server "${clean(value)}" would download code and run it:\n  ${clean(command)}`);
     const pkg = await checkServerPackage([server.command, ...server.args], ctx.iocs, { ...network(ctx), server });
     if (pkg?.malicious) return block(`patient-zero blocked this: ${pkg.line}. It would run as the MCP server "${clean(value)}". Tell the user.`);
     return ask([`patient-zero: this adds the MCP server "${clean(value)}", which runs on your machine whenever ${(cli === 'claude' ? CLAUDE_CODE : ctx.agent).name} is open.`, ...indent([...describeServer(server), ...(pkg ? [pkg.line] : [])])].join('\n'));
@@ -826,13 +841,15 @@ export async function checkServer(s, { approved, trusted, unsealed }, ctx) {
  * @param {{ home: string, cwd: string, sessionId?: string, env?: Object, iocs?: Object, transcript?: string, timeUp?: () => Promise<*> }} session
  *   `transcript` is the file Claude Code keeps the session in. For `timeUp` see `inTime`
  */
-export async function sessionNotice({ home, cwd, sessionId, env, iocs, transcript, timeUp }) {
+export async function sessionNotice({ home, cwd, sessionId, env, iocs, transcript, timeUp, ownPlugin }) {
   const { approved, trusted, unsealed, unsealedTrust } = await loadApprovals(home);
   const names = new Set();
   const mods = [];
   let [seen, servers, malware] = [[], [], []];
   const late = await inTime([async () => {
-    const plugins = await installedPlugins(home, { cwd, sessionId, env });
+    // Not about itself: whoever could change this plugin could change this line.
+    const self = ownPlugin && (await real(ownPlugin.dir));
+    const plugins = (await installedPlugins(home, { cwd, sessionId, env })).filter((p) => !self || !within(self, p.path));
     // Side by side, because most of the time goes into waiting for the disk.
     seen = await Promise.all(plugins.map(async (plugin) => {
       // One plugin that cannot be read must not hide the others.
@@ -864,7 +881,7 @@ export async function sessionNotice({ home, cwd, sessionId, env, iocs, transcrip
     }
   }], timeUp);
   const other = await otherAccount(transcript, home);
-  const about = other ? `patient-zero: this session has its settings, skills and plugins in ${clean(other)}, but the guard looks in ${clean(claudeDir(home))}, so it cannot check them well. To change that, open a terminal where CLAUDE_CONFIG_DIR names the first of these (or is not set, for ~/.claude), and run "patient-zero install-guard" with the options you used before.` : null;
+  const about = other ? `patient-zero: this session has its settings, skills and plugins in ${clean(other)}, but the guard looks in ${clean(claudeDir(home))}, so it cannot check them well.${ownPlugin ? '' : ' To change that, open a terminal where CLAUDE_CONFIG_DIR names the first of these (or is not set, for ~/.claude), and run "patient-zero install-guard" with the options you used before.'}` : null;
   const strange = [...Object.values(unsealed).map((v) => `"${clean(v.name)}"`), ...unsealedTrust.map((t) => `trust in "${clean(t)}"`)];
   const more = strange.length > 5 ? ` and ${strange.length - 5} more` : '';
   const forged = strange.length > 0 ? `patient-zero: something other than patient-zero wrote approvals into its file: ${strange.slice(0, 5).join(', ')}${more}. They do not count. A script can do that, and so does an older copy of patient-zero. To settle it, run "patient-zero install-guard" again in your own terminal, with the options you used before.` : null;

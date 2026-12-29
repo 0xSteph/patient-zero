@@ -57,7 +57,7 @@ These look at the files around a skill: hooks, plugins, mods, MCP servers, tasks
 | Rule | Severity | Meaning |
 |---|---|---|
 | `autorun-download` | high | Something that starts by itself downloads code and runs it |
-| `hooks-disabled` | high | Project settings for Claude Code or Codex switch off every hook, security checks included. `check` reports it either way. A guard only blocks for the agent it guards, and mentions it for the other |
+| `hooks-disabled` | high | Project settings for Claude Code or Codex switch off every hook, security checks included, or the plugin of patient-zero. `check` reports it either way. A guard only blocks for the agent it guards, and mentions it for the other |
 | `env-hijack` | high | Project settings load extra code into other programs, point patient-zero at other rules, or set `PATH` to a folder in the project |
 | `env-hijack` | medium | Project settings set `PATH` in any other way |
 | `api-redirect` | medium | Project settings send Claude traffic to a different server |
@@ -205,9 +205,21 @@ There is no such switch in your own settings. `disableAllHooks` stops mods, but 
 | `SessionStart` | Lists plugins, mods and MCP servers you have not approved, plugins that changed since, and known malware that a hook or server starts, approved or not, also when a lookup after an earlier call found it out. What stands behind `npm run` or in a script is looked at when the plugin is used. This gets 20 seconds. Known malware is looked for first, and the message says so when the list is not complete. Also names approvals that patient-zero did not write, and parts of the guard that are missing |
 | `ConfigChange`, `FileChanged` | [Notice when something takes the guard out of the settings](#when-a-script-changes-the-guard-or-the-approvals), and keep it on in the session that is open. Not with `--managed`, which needs neither |
 
-After you update patient-zero, run `install-guard` again. That adds events a newer version needs. Until you do, the guard works as before, and tells you at the start of a session.
+**As a plugin** of Claude Code, patient-zero has the same hooks, in `hooks/hooks.json`. What is different:
 
-**What you already have** is checked when you run `install-guard` for the first time, and approved if it passes, so that the first day is not all questions. The command lists what it approved, and what it left for you. Mods are always left for you. On later runs it lists what arrived since and asks once about all of it. Without a terminal it approves nothing then.
+- **It leaves the work to a guard in your own settings or in those of the machine,** if there is a whole one when the session starts, and it shows that Claude Code runs it. That is decided again after `/clear`. While that guard is missing from the settings, or the file has a mistake or says `disableAllHooks`, the plugin checks as well, so you can be asked twice until that is repaired. The same goes when Claude Code does not start that guard, for example because an organization allows only its own hooks. When an organization switches the plugin on for everybody, only a guard in the settings of the machine counts. A guard from 0.7.1 or earlier does not show that it runs after `/clear`, and one for the whole machine never does, so update that one. A script that adds something that only looks like a guard does not switch the plugin off, and you are told when that happens in an open session. A guard that only a project has does not count.
+- **Claude's own tools for files cannot write to `~/.patient-zero`.** The guard in your settings has a permission rule for that. A plugin cannot have one, so it looks at each file that Claude writes.
+- **It asks before Claude changes the plugin itself,** the list of your plugins or the copy of the marketplace, and before `claude plugin disable` or `uninstall` takes it away. A command that runs the file behind its hooks is stopped, because it could answer for you. One that changes that file is stopped or asked about. As with the approvals, a script or a program that hides what it does can still change them.
+- **When it is switched off or uninstalled,** the session that is open keeps it, and you are told once, with the next command. If you use `/clear` before that, you are told after the next change to your settings. After `/branch` or `/resume`, only a short note in the terminal tells you. It does not hold back the change itself, except for `disableAllHooks`, which would stop it at once.
+- **Nothing is approved beforehand.** `npx patient-zero@latest approve --installed` does what the first `install-guard` does, and asks before it approves.
+- **It finds Claude Code's folder by the place it is in.** With `CLAUDE_CONFIG_DIR`, only `approve` and the like need a terminal where it is set. If you keep plugins somewhere else with `CLAUDE_CODE_PLUGIN_CACHE_DIR`, it looks in `~/.claude` for the rest.
+- **Its messages name its own copy of the program,** as in `node ".../bin/cli.js" approve tidy`. `npx` would follow the settings of the project you are in.
+
+What a project can do to a plugin and not to the guard in your settings is [in the guide](GUARD.md#plugin-or-settings).
+
+After you update patient-zero, run `install-guard` again. It adds events a newer version needs. Until you do, the guard works as before, and tells you at the start of a session. The plugin does not need this.
+
+**What you already have** is checked when you run `install-guard` for the first time, and approved if it passes, so that the first day is not all questions. The command lists what it approved, and what it left for you. Mods are always left for you. If you used the plugin before, it asks first. On later runs it lists what arrived since and asks once about all of it. Without a terminal it approves nothing then.
 
 **If you use `CLAUDE_CONFIG_DIR`**, for example for a second account, run `install-guard` in a terminal where it is set. The guard is then added to the settings in that folder, and looks there for your skills, plugins and MCP servers. Run it once for each folder you use, `~/.claude` included. For a second folder, a skill in `~/.agents/skills` that you have not approved yet counts as having arrived since. Run `approve` in a terminal with the same setting. The folder must be a full path. It is written into the hook's own command, because the guard does not follow the variable itself: a project may be able to change it. With `--project` or `--managed`, one hook serves every account. It looks in the folder that was set when you ran the command, and tells you at the start of a session that uses another one. A scan reads the folder as well as `~/.claude`, when the variable is set where you start it.
 
@@ -288,6 +300,7 @@ Until you restart Claude Code, that session also ignores other changes to its se
 What this does not cover:
 
 - **A program that was written to get around patient-zero.** The seals are no secret, so it can make them too, and it can change patient-zero itself. With `install-guard --managed`, and patient-zero installed where your account cannot write, it cannot take the guard out or change it. It can still make up approvals.
+- **A name that one program makes from what another one found**, such as the folder of a file that `find` printed. The guard follows what the common programs change, but not every way in which they can be combined.
 - **The next session.** When the guard is out of the settings, no guard runs there, so nothing can warn you again. Act on the first message.
 - **A change while no session is open.**
 - **A script that clears everything in one go.** When it takes the guard out and then deletes `~/.patient-zero` or uninstalls patient-zero, the message can be gone before you see it.
@@ -441,7 +454,7 @@ Limits:
 - **A mod that is already running** can overrule the guard and hide its warnings. See [Mods](#mods).
 - **A plugin named with `--plugin-dir`** is not listed at the start of a session, because hooks are not told about it.
 - **A folder that is downloaded and copied in the same command** does not exist yet when the guard looks. A mod in it is reported when the next session starts.
-- **A project that sets `disableAllHooks`** switches the guard off, unless it was installed with `--managed`. When that happens during a session, [you are told](#when-a-script-changes-the-guard-or-the-approvals).
+- **A project that sets `disableAllHooks`** switches the guard off, unless it was installed with `--managed`. With `enabledPlugins` it can do that to the plugin. When that happens during a session, [you are told](#when-a-script-changes-the-guard-or-the-approvals).
 - **Malware already running as you** can make up approvals and change the guard. The guard protects the door, not a house that has been broken into.
 
 So prefer skills from publishers you know, and read `SKILL.md` before you install.

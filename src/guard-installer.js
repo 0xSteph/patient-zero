@@ -2,6 +2,7 @@ import { mkdir, readFile, realpath, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { claudeDir, otherClaudeDir } from './claude-dir.js';
+import { installedAt, PLUGIN_ARGS } from './guard-plugin.js';
 
 // Also matches the hook written by 0.3.0, so an upgrade replaces it.
 const TAG = '--patient-zero';
@@ -54,16 +55,29 @@ function hooksFor(program, managed) {
   };
 }
 
+/**
+ * What hooks/hooks.json says. A plugin has the same file on every system, so Node is the one on PATH and NODE_OPTIONS stays.
+ * Nor can it add a rule for ~/.patient-zero, so the guard looks at the tools that write files as well.
+ */
+export function pluginHooks() {
+  const hooks = hooksFor({ command: 'node', args: PLUGIN_ARGS }, false);
+  hooks.PreToolUse.matcher = `${MATCHER}|Edit|MultiEdit|Write|NotebookEdit`;
+  return Object.fromEntries(Object.entries(hooks).map(([event, group]) => [event, [group]]));
+}
+
 /** Without one of these, something gets past the guard or nobody hears that it is gone. The first three have to stop things. */
 export const NEEDED = ['PreToolUse', 'UserPromptExpansion', 'PreSkillShellCommand', 'ConfigChange', 'SessionStart'];
 
-const isOurs = (hook) => MARKER.test([hook?.command, ...(Array.isArray(hook?.args) ? hook.args : [])].join(' '));
+/** A project can write anything into its settings, also what has no text. */
+const isOurs = (hook) => MARKER.test([hook?.command, ...(Array.isArray(hook?.args) ? hook.args : [])].filter((part) => typeof part === 'string').join(' '));
 
-const covers = (matcher, event) => [undefined, '', '*'].includes(matcher) || (event === 'PreToolUse' && MATCHER.split('|').every((name) => String(matcher).split('|').includes(name)));
+const covers = (matcher, event) => [undefined, '', '*'].includes(matcher) || (event === 'PreToolUse' && typeof matcher === 'string' && MATCHER.split('|').every((name) => matcher.split('|').includes(name)));
 
 /** Which of those hooks does this settings file not have, or not in a way that works? The version of the guard and the place of Node don't matter. */
 export function missingHooks(settings) {
-  const works = (hook, event) => isOurs(hook) && hook.type === 'command' && !hook.async && hook.if === undefined && (NEEDED.indexOf(event) > 2 || hook.onFailure === 'block');
+  // Claude Code leaves out a hook with anything else in there.
+  const isText = ({ args }) => args === undefined || (Array.isArray(args) && args.every((a) => typeof a === 'string'));
+  const works = (hook, event) => isOurs(hook) && isText(hook) && hook.type === 'command' && !hook.async && !hook.asyncRewake && hook.if === undefined && (NEEDED.indexOf(event) > 2 || hook.onFailure === 'block');
   return NEEDED.filter((event) => {
     const groups = settings?.hooks?.[event];
     return !(Array.isArray(groups) && groups.some((g) => covers(g?.matcher, event) && Array.isArray(g?.hooks) && g.hooks.some((h) => works(h, event))));
@@ -75,7 +89,7 @@ export function missingHooks(settings) {
  * telling anyone, which is worse than having no guard.
  */
 export function assertPermanent(guardPath, command) {
-  if (/[\\/]_npx[\\/]|[\\/]dlx-/.test(guardPath)) throw new Error(`the guard needs a permanent install. Run \`npm install -g patient-zero\`, then \`${command}\`.`);
+  if (/[\\/]_npx[\\/]|[\\/]dlx-|[\\/]plugins[\\/]cache[\\/]/.test(guardPath) || [path.dirname(guardPath), path.dirname(path.dirname(guardPath))].some(installedAt)) throw new Error(`the guard needs a permanent install. Run \`npm install -g patient-zero\`, then \`${command}\`.`);
 }
 
 /**

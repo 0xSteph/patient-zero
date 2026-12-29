@@ -11,7 +11,7 @@
  * Needs the npm registry.
  */
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir, userInfo } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -105,26 +105,44 @@ try {
   expect('check passes an honest skill', `check --offline "${at('skills/good')}"`, 0);
   expect('install installs a clean package, without a warning from Node', 'install semver@7.6.3', 0, (r) => installed('semver') && !/DeprecationWarning/.test(r.output));
 
+  /** Starts a hook as Claude Code does, for a tool that Claude is about to use. */
+  const guardOf = (hook) => (tool_name, tool_input) => {
+    const input = JSON.stringify({ hook_event_name: 'PreToolUse', session_id: 's', tool_use_id: 't', cwd: project, tool_name, tool_input });
+    // Claude Code starts a hook without a shell when it has a list of arguments.
+    if (!hook.args) return run(hook.command, { input });
+    // The hook starts Node without NODE_OPTIONS, so without the stand-in: tell the guard where the home folder is.
+    const r = spawnSync(hook.command, [...hook.args, '--home', home], { cwd: project, env, input, encoding: 'utf8', timeout: 120_000 });
+    return { code: r.status, output: `${r.stdout}${r.stderr}${r.error ? r.error.message : ''}` };
+  };
+  const tryGuard = (who, guard) => {
+    const plain = guard('Bash', { command: 'git status' });
+    step(`${who} says nothing about an ordinary command`, plain.code === 0 && plain.output.trim() === '', `exit ${plain.code}\n${plain.output}`);
+    const bad = guard('Skill', { skill: 'bad' });
+    // A guard that cannot start its own code blocks everything, with the same exit code.
+    step(`${who} blocks a skill that steals`, bad.code === 2 && !/could not check/.test(bad.output), `exit ${bad.code}\n${bad.output}`);
+  };
+
+  // Claude Code installs the same package as a plugin, and puts it here.
+  const packed = at('tool/node_modules/patient-zero');
+  const plugin = at('home/.claude/plugins/cache/patient-zero/patient-zero', version);
+  if (!asked || existsSync(path.join(packed, '.claude-plugin/plugin.json'))) {
+    cpSync(packed, plugin, { recursive: true });
+    const needs = run('npm ci --omit=dev --ignore-scripts', { cwd: plugin });
+    step('npm installs exactly what the plugin needs', needs.code === 0, needs.output);
+    const read = (file) => (existsSync(path.join(plugin, file)) ? JSON.parse(readFileSync(path.join(plugin, file), 'utf8')) : null);
+    step('the package is a plugin, with its own version and what it needs', read('.claude-plugin/plugin.json')?.version === version && Boolean(read('npm-shrinkwrap.json')) && existsSync(path.join(plugin, 'node_modules/yaml')), readdirSync(plugin).join(' '));
+    const own = read('hooks/hooks.json')?.hooks.PreToolUse[0].hooks[0];
+    step('the plugin has a hook', Boolean(own));
+    if (own) tryGuard('the plugin', guardOf({ ...own, args: own.args.map((a) => a.replace('${CLAUDE_PLUGIN_ROOT}', plugin)) }));
+    rmSync(path.join(home, '.claude/plugins'), { recursive: true, force: true });
+  }
+
   expect('install-guard', 'install-guard', 0);
   const settings = path.join(home, '.claude', 'settings.json');
   const hooks = existsSync(settings) ? (JSON.parse(readFileSync(settings, 'utf8')).hooks ?? {}) : {};
   const hook = hooks.PreToolUse?.[0]?.hooks?.[0];
   step('the guard is in the settings', Boolean(hook), JSON.stringify(hooks));
-  if (hook) {
-    const guard = (tool_name, tool_input) => {
-      const input = JSON.stringify({ hook_event_name: 'PreToolUse', session_id: 's', tool_use_id: 't', cwd: project, tool_name, tool_input });
-      // Claude Code starts a hook without a shell when it has a list of arguments.
-      if (!hook.args) return run(hook.command, { input });
-      // The hook starts Node without NODE_OPTIONS, so without the stand-in: tell the guard where the home folder is.
-      const r = spawnSync(hook.command, [...hook.args, '--home', home], { cwd: project, env, input, encoding: 'utf8', timeout: 120_000 });
-      return { code: r.status, output: `${r.stdout}${r.stderr}${r.error ? r.error.message : ''}` };
-    };
-    const plain = guard('Bash', { command: 'git status' });
-    step('the guard says nothing about an ordinary command', plain.code === 0 && plain.output.trim() === '', `exit ${plain.code}\n${plain.output}`);
-    const bad = guard('Skill', { skill: 'bad' });
-    // A guard that cannot start its own code blocks everything, with the same exit code.
-    step('the guard blocks a skill that steals', bad.code === 2 && !/could not check/.test(bad.output), `exit ${bad.code}\n${bad.output}`);
-  }
+  if (hook) tryGuard('the guard', guardOf(hook));
   // Claude must not be able to switch it off, and there is no person here either.
   expect('install-guard --remove needs a person', 'install-guard --remove', 2, () => /patient-zero/.test(readFileSync(settings, 'utf8')));
   step('what the tool remembers went into the temporary home folder', existsSync(path.join(home, '.patient-zero')));
