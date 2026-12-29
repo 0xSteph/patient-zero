@@ -21,7 +21,7 @@ function hits(condition) {
 
 /** Every one of these is certain, so the answer has to be that of `find` itself. */
 const CERTAIN = [
-  '', '-name "*.json"', '-type f', '-type d', '! -type f', '-not -name "*.json" -type f', '-name "*.json" -o -name "*.log"',
+  '', '-name "*.json"', '-type f', '-type d', '-not -name "*.json" -type f', '-name "*.json" -o -name "*.log"',
   '\\( -name "*.log" -o -type d \\) -print', '! \\( -name notes -o -name "*.log" \\) -print', '-name notes -prune -o -type f -print', '-name notes -prune -o -print',
   '-type d -name notes -prune -o -name "*.json" -print', '-path "./plugins/*" -print', '-path "*/x/*"', '-not -path "*/plugins*" -name "*.js*"', '-path "*n*s*.json"', '-path ./plugins -prune -o -name "*.js" -print',
   '-maxdepth 1', '-mindepth 1 -maxdepth 1', '-mindepth 2 -name "*.json"', '-maxdepth 0 -name .', '-name "[a-n]*" -type f', '-name "[!a-n]*" -type f', '-name "?.log"', '-name "s*" -print -o -name "a*" -print',
@@ -57,6 +57,8 @@ test('find: each part of a condition counts where it stands', () => {
     ['-name "*.log" -mtime +30', ['a.log']],
     ['-name "*.log" -o -mtime +30', all],
     ['! -newer x -type f -maxdepth 1', ['a.log', 'settings.json']],
+    // A file with settings can be a link to another one.
+    ['! -type f', all],
     ['-regex ".*log"', all],
     // The shell can put other names there, and a variable can be anything.
     ['! -name *.json -type f -maxdepth 1', ['a.log', 'settings.json']],
