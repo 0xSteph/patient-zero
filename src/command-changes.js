@@ -5,6 +5,7 @@ import path from 'node:path';
 import { stateDir } from './approvals.js';
 import { mentionOf, otherClaudeDir } from './claude-dir.js';
 import { CLAUDE_DIR, couldBe, isShortFor, LOOK, MAX_SPELLINGS, piecesOf, reader, spellings, WILDCARD, withoutBraces } from './command-paths.js';
+import { finder } from './find-expression.js';
 import { changesInBrackets, changesOf, GETS_FILE, patchedBy, putTogether } from './program-effects.js';
 import { ABSOLUTE, asPath, CHANGES_FOLDER, fillIn, isHarmless, nestedCommands, NOWHERE, onlyChecks, onlyLooks, printed, programName, startedBy, variablesIn, walk, writtenBy } from './shell-commands.js';
 import { elsewhere, realPath as real } from './skill-finder.js';
@@ -53,8 +54,10 @@ const MATTERS = /settings|installed_plugins|known_marketplaces|managed|\.claude|
 /** In code, where the plugin of the guard is, and what says that it is there. */
 const NAMES_PLUGIN = /\.claude\W{1,9}plugins(?:\W{1,9}(?:cache|marketplaces))?[\\/]?["'`*]|plugins\W{1,9}(?:cache|marketplaces)\W{1,9}(?:[\w.-]{1,99}\W{1,9})?patient-zero|(?:installed_plugins|known_marketplaces)\.json/i;
 const NAMES_GUARD = /\.patient-zero\b/i;
-/** Names that every version of the plugin has, also when nobody can look at its folder. */
-const PLUGIN_FILES = ['plugins', 'cache', 'patient-zero', 'guard.js', 'guard-run.js', 'hooks.json', 'installed_plugins.json', 'known_marketplaces.json'];
+/** What every version of the plugin has, for when nobody can look at its folder. */
+const PLUGIN_FILES = ['bin/guard.js', 'src/guard-run.js', 'hooks/hooks.json', 'package.json'];
+/** What npm put there does not count. */
+const NOT_OWN = ['node_modules', '.git'];
 /** A path, also behind an option or `NAME=`. A text with spaces in it that starts another way is no path. */
 const IS_PATH = /^\S*$|^(?:-[\w-]*[:=]?|\w+=)?(?:[~$\\/.]|[A-Za-z]:[\\/])/;
 /** Options for what is left out. */
@@ -99,16 +102,6 @@ function fits(part, name) {
   if (!WILDCARD.test(part)) return 0;
   if (couldBe(part, name)) return /[^.]/.test(part.replace(/\[[^\]]*\]|\$\{[^}]*\}|\$\w*|`[^`]*`|%\w+%|[*?{},]/g, '')) ? 2 : 1;
   return !name.startsWith('.') && /^(?:[*?]|\[[^\]]*\]|\$\w*|\$\{[^}]*\}|\$\(\)|\{\})+$/.test(part) ? 1 : 0;
-}
-
-/** Does a pattern of `find -path` fit all of a path? A `*` also stands for a slash there. */
-function fitsPath(pattern, full) {
-  const [first, ...more] = pattern.split('*');
-  const last = more.pop();
-  if (last === undefined) return pattern === full;
-  let at = full.startsWith(first) ? first.length : -1;
-  for (const text of more) if (at !== -1) at = full.indexOf(text, at) === -1 ? -1 : full.indexOf(text, at) + text.length;
-  return at !== -1 && full.length - last.length >= at && full.endsWith(last);
 }
 
 /** The same for a file, where `$NAME.json` says nothing yet: only what is in front of the ending counts. */
@@ -183,6 +176,7 @@ async function placesIn(command, { cwd, home, own, ownPlugin }) {
   const holders = [...values].filter(([name, all]) => /^\w+$/.test(name) && [...all].some(named)).map(([name]) => name);
   /** Links that the command itself makes, and what they lead to. */
   const made = [];
+  let pluginParts = null;
 
   /** A word as it could read once its variables are filled in. */
   const readings = (word, moves = false) => {
@@ -272,10 +266,37 @@ async function placesIn(command, { cwd, home, own, ownPlugin }) {
       }),
 
     /**
-     * The names from this folder on to each part of the plugin that is below it, none when it is in there itself, and what
-     * the folder is called. That is null when the command does not say which of the files in there it is.
+     * Everything of the plugin that counts: the folders of plugins that hold it, its own folders, and the code and lists in them.
+     * @returns {Promise<Array<{ parts: string[], kind: 'f'|'d' }>>} `parts` is the full path
      */
-    waysToPlugin: ({ written, unknown }) => (unknown ? [] : ofPlugin.filter((target) => written.every((name, i) => i >= target.length || fits(name, target[i]) > 0)).map((target) => ({ self: written.length <= target.length ? target[written.length - 1] : WILDCARD.test(written.at(-1)) ? null : written.at(-1), way: target.slice(written.length) }))),
+    pluginParts: () => (pluginParts ??= (async () => {
+      const all = new Map();
+      const add = (parts, kind) => all.set(parts.join('/'), { parts, kind });
+      const isFile = (name) => /\.(?:[cm]?js|json)$/i.test(name);
+      for (const file of ownPlugin?.files ?? []) {
+        const inside = [];
+        const look = async (full, way) => {
+          const entries = way.length < 9 ? await disk.list(full) : null;
+          for (const e of entries ?? []) {
+            if (NOT_OWN.includes(e.name)) continue;
+            if (e.isDirectory() || isFile(e.name)) inside.push([[...way, e.name.toLowerCase()], e.isDirectory() ? 'd' : 'f']);
+            if (e.isDirectory()) await look(path.join(full, e.name), [...way, e.name.toLowerCase()]);
+          }
+        };
+        if (!isFile(file)) {
+          await look(file, []);
+          const version = inside.find(([way, kind]) => way.length === 1 && kind === 'd')?.[0][0] ?? '0.8.0';
+          for (const f of PLUGIN_FILES) inside.push(...[version, ...f.split('/')].map((_, i, way) => [way.slice(0, i + 1), i === way.length - 1 ? 'f' : 'd']));
+        }
+        for (const target of await both(file)) {
+          for (let n = target.lastIndexOf('plugins') + 1 || target.length; n < target.length; n += 1) add(target.slice(0, n), 'd');
+          add(target, isFile(file) ? 'f' : 'd');
+          for (const [way, kind] of inside) add([...target, ...way], kind);
+        }
+      }
+      return [...all.values()];
+    })()),
+    states: guards,
 
     /** Is it a file with settings? 2 when it says so, 1 when it is among what a pattern covers. */
     settings(place) {
@@ -427,84 +448,51 @@ export async function changesIn(command, { cwd, home, own, ownPlugin }) {
     }
   };
 
-  /** Is a file with settings among what `find` looks for in a folder above it? */
-  const foundInside = async (place, hits) => {
-    const inside = places.namesIn(place);
-    if (!(places.isLive(place) || inside.length > 1) || !hits([...places.names, ...inside, ...(own ? [] : ['.claude.json'])])) return false;
-    for (const name of inside) if (await places.holdsSettings(path.join(place.full, name))) return true;
-    return false;
-  };
-
-  /** Do the patterns behind `-path` leave out every file with settings below a folder? They are for the path as `find` writes it. */
-  const leavesOut = (from, paths, place) => {
-    const start = from.replace(/(?<=.)\/$/, '');
-    const below = places.claude(place) ? places.names : [...places.namesIn(place).flatMap((dir) => places.names.map((n) => `${dir}/${n}`)), ...(places.isHome(place) ? ['.claude.json'] : [])];
-    const files = places.settings(place) ? [start] : below.map((name) => `${start}/${name}`);
-    // Whether one fits is not certain when it has more than stars in it, or when the shell writes the folder in another way.
-    const plain = /^(?!.*\/\/)[\w./-]+$/.test(start);
-    const isOut = ({ not, pattern }, file) => (not ? !/[$`~]/.test(pattern) && fitsPath(pattern, file) : plain && !/[?[\\$`~]/.test(pattern) && !fitsPath(pattern, file));
-    return paths.length > 0 && files.length > 0 && files.every((file) => paths.some((p) => isOut(p, file)));
-  };
-
-  /**
-   * What `find` would have to be called off for: the folders on the way to the plugin, and what is in it, below this place.
-   * `groups` says which names it looks for, `skips` what it leaves out, and `depth` how far down it goes.
-   */
-  const findsPlugin = async ({ from, groups, wholes, skips, depth, filesOnly }, place) => {
-    const ways = places.waysToPlugin(place);
-    if (ways.length === 0) return false;
-    // Without a letter in it, a name fits anything. `*/x/*` is for what is in x.
-    const hits = (list) => groups.length === 0 || groups.some((g) => list.some((x) => g.some((n) => fits(n.toLowerCase(), x) === 2) || g.every((n) => fits(n.toLowerCase(), x) > 0)));
-    const start = from.replace(/(?<=.)\/$/, '');
-    const inside = await namesOfPlugin();
-    const isMeant = (file) => wholes.some((p) => !/[?[\\$`~]/.test(p) && fitsPath(p.toLowerCase(), file.toLowerCase()));
-    const isLeftOut = (file) => skips.some((p) => !/[$`~]/.test(p) && fitsPath(p, file));
-    for (const { self, way } of ways) {
-      // It also finds the place where it starts.
-      const onTheWay = [[self, start], ...way.map((name, i) => [name, [start, ...way.slice(0, i + 1)].join('/')]).slice(0, depth)];
-      if (onTheWay.some(([name, file], i) => (!filesOnly || i === way.length) && (hits(name ? [name] : inside) || isMeant(file)) && !isLeftOut(file))) return true;
-      // Nobody knows here what a file in there is called, so a pattern has to leave out all of them.
-      const inIt = [start, ...way].join('/');
-      if (depth > way.length && (hits(inside) || inside.some((name) => isMeant(`${inIt}/${name}`))) && !['/\u0001', '/\u0001/\u0001'].every((rest) => isLeftOut(inIt + rest))) return true;
-    }
-    return false;
-  };
-
-  /** What the code and the folders of the plugin are called, and the folders on the way to them. What npm put there does not count. */
-  let pluginNames = null;
-  const namesOfPlugin = () => (pluginNames ??= (async () => {
-    const all = new Set(PLUGIN_FILES);
-    const look = async (full, deep) => {
-      all.add(path.basename(full).toLowerCase());
-      if (deep === 0 || path.basename(full) === 'node_modules') return;
-      for (const e of (await disk.list(full)) ?? []) {
-        if (e.isDirectory()) await look(path.join(full, e.name), deep - 1);
-        else if (/\.(?:[cm]?js|json)$/i.test(e.name)) all.add(e.name.toLowerCase());
-      }
-    };
-    for (const file of ownPlugin?.files ?? []) {
-      const parts = partsOf(file);
-      for (const name of parts.slice(parts.lastIndexOf('plugins'))) all.add(name);
-      await look(file, 8);
-    }
-    return [...all];
-  })());
+  const { reaches, wayTo, reachesAny } = finder(home);
 
   /** `find a b -name x -delete` */
-  const foundBelow = async (change, folders) => {
-    const { from, names, paths = [], removes } = change;
-    const hits = (list) => names.length === 0 || names.some((n) => list.some((x) => fits(n.toLowerCase(), x) === 2));
-    const all = names.length === 0 || names.some((n) => /^[*?.{},]+$/.test(n.replace(/\[[^\]]*\]/g, '*')));
+  const foundBelow = async ({ from, names, finds, removes }, folders) => {
+    const asks = (list) => names.some((n) => list.some((x) => fits(n.toLowerCase(), x) === 2));
+    const any = reachesAny(finds, from);
     for (const place of await places.of(from, folders)) {
+      const { written } = place;
+      const isMet = (way, kind) => reaches(finds, wayTo(from, written, way, kind));
+      /** Files with settings in the folder that is called this. */
+      const isMetIn = (way) => isMet(way, 'd') || places.names.some((n) => isMet([...way, n], 'f'));
       const [guard, claude] = [places.guard(place), places.claude(place)];
-      if (guard === 'named' || (guard && names.length > 0 && hits(['.patient-zero', 'approvals.json']))) reachesGuard('changes');
-      else if (guard && names.length === 0 && removes) reachesGuard('covers');
-      if (await findsPlugin(change, place)) inPlugin(from);
-      if (leavesOut(from, paths, place)) continue;
-      // It can also start at the file itself.
-      if (places.settings(place) && (all || hits([path.basename(place.full).toLowerCase()]))) inSettings(from);
-      if (claude ? claude !== 'unknown' && (all || hits(places.names)) : names.length > 0 && (await foundInside(place, hits))) inSettings(from);
+      const isState = () => places.states.some((way) => way.length < written.length || isMet(way, '?') || isMet([...way, 'approvals.json'], '?'));
+      if (guard === 'named' || (guard && asks(['.patient-zero', 'approvals.json']) && isState())) reachesGuard('changes');
+      else if (guard && removes && (any || isMet(written, '?'))) reachesGuard('covers');
+
+      const file = places.settings(place);
+      if (file) {
+        // It starts at the file itself, or at everything that fits a pattern.
+        const [last, above] = [written.at(-1), written.slice(0, -1)];
+        const fit = places.names.filter((n) => fits(last, n) > 0);
+        if ((fit.length > 0 ? fit : [last]).some((n) => isMet([...above, n], 'f'))) inSettings(from);
+      }
+      if (claude ? claude !== 'unknown' && isMetIn(written) : await isMetBelow(place, isMet, isMetIn, any ? asks : () => true)) inSettings(from);
+      // What reaches any file from further up is judged as a whole.
+      if (ownPlugin && !place.unknown && (!any || claude || file || places.plugin(place)) && (await findsPlugin(written, isMet))) inPlugin(from);
     }
+  };
+
+  /** Does it come to a file with settings from the folder above `.claude`? */
+  const isMetBelow = async (place, isMet, isMetIn, asks) => {
+    const inside = places.namesIn(place);
+    if (!(places.isLive(place) || inside.length > 1) || !asks([...places.names, ...inside, ...(own ? [] : ['.claude.json'])])) return false;
+    for (const name of inside) {
+      if (!(await places.holdsSettings(path.join(place.full, name)))) continue;
+      if (isMetIn([...place.written, name]) || (!own && places.isHome(place) && isMet([...place.written, '.claude.json'], 'f'))) return true;
+    }
+    return false;
+  };
+
+  /** Does it come to a part of the plugin, or to a folder that holds it? */
+  const findsPlugin = async (written, isMet) => {
+    const parts = (await places.pluginParts()).filter((p) => p.parts.length >= written.length && written.every((name, i) => fits(name, p.parts[i]) > 0));
+    disk.work(parts.length / 10);
+    return parts.some((p) => isMet(p.parts, p.kind));
   };
 
   /** Files whose names come from another command in the line. */
@@ -525,7 +513,8 @@ export async function changesIn(command, { cwd, home, own, ownPlugin }) {
       const [first, ...args] = startedBy(c);
       const program = programName(first?.text ?? '');
       if (/^(?:find|fd|fdfind)$/.test(program)) {
-        for (const change of changesOf({ ...c, words: [...c.words, { text: '-delete', path: '-delete', inner: [] }] })) if (change.how === 'found') await foundBelow({ ...change, removes }, folders);
+        const more = program === 'find' ? [] : ['-X', 'rm'].map((text) => ({ text, path: text, inner: [] }));
+        for (const change of changesOf({ ...c, words: [...c.words, ...more], prints: true })) if (change.how === 'found') await foundBelow({ ...change, removes }, folders);
         continue;
       }
       const what = GREPS.test(program) && !args.some((w) => SAYS_WHAT.test(w.text)) ? args.find((w) => !/^-/.test(w.text)) : null;

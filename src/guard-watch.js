@@ -142,7 +142,9 @@ export async function hasOtherGuard({ home, moved, managedDir, ownPlugin }) {
  */
 export function showThatItRuns({ session_id: id, hook_event_name: name }, { home }) {
   const file = fileOf(home, id, 'runs');
-  if (file && (name === 'SessionStart' || !existsSync(file))) write(home, file, '');
+  const at = (f) => quietly(() => statSync(f).mtimeMs) ?? 0;
+  // A plugin that was loaded into an open session does not go by a mark from before that.
+  if (file && (name === 'SessionStart' || !existsSync(file) || at(file) < at(fileOf(home, id, 'plugin')))) write(home, file, '');
 }
 
 /** Did it show that since then? Both start at once, and a session that is continued can have a mark from the last time. Up to 0.7.1 there is only the list of its hooks. */
@@ -159,7 +161,7 @@ const recordOf = (event, where) => textOf(fileOf(where.home, event.session_id, '
  * Should the plugin leave this session to another guard? That is decided when the session starts, or with the first event
  * after /clear, which gives it another name, and after the plugin was loaded into an open session. A script that writes
  * something that looks like a guard into the settings later does not switch the plugin off with it. Until the other guard
- * shows that it runs, the plugin only leaves the start of the session to it, where nothing is stopped.
+ * shows that it runs, the plugin checks as well.
  */
 export async function standsAside(event, where) {
   const { home, moved } = where;
@@ -187,9 +189,14 @@ export async function standsAside(event, where) {
     return false;
   }
   if (other) {
-    const runs = !opens && isRunning(home, id, 0);
+    let runs = isRunning(home, id, Date.now());
+    // Both start at once, and this is the first thing that the other one does.
+    for (let i = 0; opens && !runs && i < 15; i += 1) {
+      await sleep(100);
+      runs = isRunning(home, id, Date.now());
+    }
     write(home, fileOf(home, id, 'plugin'), runs ? 'aside' : `either\n${enabled ? file : ''}`);
-    return runs || opens;
+    return runs;
   }
   const last = had === 'unsure' && !enabled ? { from } : !enabled && !starts && where.ownPlugin.id ? lastFound(home, files) : null;
   write(home, fileOf(home, id, 'plugin'), enabled ? `enabled\n${file}` : last ? `enabled\n${last.from}` : 'other');
@@ -253,7 +260,7 @@ async function whatIsWrongForPlugin(event, where) {
     return { text: `patient-zero: this plugin was switched off or taken away (${shown(by)}). It still runs in this session. If you did not do this, switch it on again before you start another one: claude plugin enable ${where.ownPlugin.id}` };
   }
   // It was taken out of one file, and another one still says yes.
-  if (had === 'enabled' && file !== from) write(where.home, fileOf(where.home, event.session_id, 'plugin'), `enabled\n${file}`);
+  if (['enabled', 'either'].includes(had) && from && file !== from) write(where.home, fileOf(where.home, event.session_id, 'plugin'), `${had}\n${file}`);
   const added = had === 'either' ? null : await hasOtherGuard(where);
   return added ? { text: `patient-zero: ${shown(added)} ${ADDED} From the next session on, this plugin leaves the work to it. If you did not run "patient-zero install-guard" just now, something else wrote that: take the hooks with "--patient-zero" out of that file before you start another session.` } : null;
 }
@@ -265,9 +272,9 @@ export async function startWatching(event, where) {
   const { NEEDED } = await import('./guard-installer.js');
   const { missing, managed } = await lookForGuard(where);
   const id = event.session_id;
+  sweep(home);
   if (managed) return {};
   quietly(() => mkdirSync(watchFolder(home), { recursive: true, mode: 0o700 }));
-  sweep(home);
   // After /clear or a summary the same program goes on, perhaps without settings that it refused before.
   const isNew = !['clear', 'compact'].includes(event.source);
   if (isNew) {

@@ -6,7 +6,7 @@ import path from 'node:path';
 import semver from 'semver';
 
 import { loadApprovals } from '../src/approvals.js';
-import { assertPermanent, installGuard, pluginHooks, removeGuard } from '../src/guard-installer.js';
+import { assertPermanent, installGuard, missingHooks, pluginHooks, removeGuard } from '../src/guard-installer.js';
 import { guardedEdit, pluginCommand, pluginPlace, startedAs, withCommand } from '../src/guard-plugin.js';
 import { sessionNotice } from '../src/guard.js';
 import { readWarning, rememberRemoval } from '../src/guard-watch.js';
@@ -259,6 +259,18 @@ const TAKES_IT_AWAY = [
   // What is left out in one half says nothing about the other.
   "find ~/.claude ! -path '*/plugins*' -name '*.log' -delete -o -name plugins -exec rm -rf {} +",
   "find ~/.claude -not -path '*/plugins/*' -name '*.tmp' -exec rm {} ';' , -name guard.js -delete",
+  // An alternative without a name, or brackets that are left out, reach everything.
+  "find ~/.claude/plugins ! \\( -name '*.log' -o -name '*.md' \\) -type f -delete",
+  "find ~/.claude/plugins -type f \\( -name '*.log' -o -mtime +30 \\) -delete",
+  'find ~/.claude/plugins -name marketplaces -prune -o -type f -exec rm {} +',
+  // Behind the action it says nothing about what is taken away.
+  "find ~/.claude -name plugins -exec rm -rf {} ';' -type f",
+  // Parts of the path to it.
+  ...['*src*.js', '*bin*guard*', '*patient?zero*guard*'].map((p) => `find ~/.claude/plugins -path '${p}' -delete`),
+  "find ~/.claude/plugins/cache/patient-zero -name '[[:alnum:]]*' -type f -delete",
+  'fd . ~/.claude/plugins | xargs rm -rf',
+  'rm -rf $(fd . ~/.claude/plugins)',
+  "fd -e js . ~/.claude/plugins | xargs sed -i s/2/0/",
   // A folder that brings another plugins folder along.
   'cp -r setup/.claude ~/',
   'cp -r setup/.claude/. ~/.claude/',
@@ -318,6 +330,11 @@ const LEAVES_IT = [
   "find ~ -type f -not -path '*/.claude/*' -exec sed -i s/a/b/ {} +",
   "find ~ -path '*/node_modules/*' -name '*.map' -delete",
   "find ~/.claude -name '*~' -delete",
+  "find ~/.claude -mindepth 1 -maxdepth 1 -not -path '*/plugins' -not -path '*/settings*' -exec rm -rf {} +",
+  "cd ~/.claude && find . -path './projects/*/*' -mtime +30 -delete",
+  "find ~ -mindepth 1 -maxdepth 1 -type d ! -name '.*' -exec git -C {} pull \\;",
+  "find ~/.claude -name '*.[0-9]*' -delete",
+  'find ~/.claude/plugins/cache/shop -type f -delete',
   // Its texts do nothing.
   "find ~ -name '*.md' -exec sed -i s/a/b/ {} +",
   `cd ${AT} && npm ls`,
@@ -428,8 +445,8 @@ test('plugin: it leaves the work to a guard in the settings of the person, and n
     assert.equal(await asks('a2'), true, 'it is only in the settings');
     await other(w, 'a2', bash('ls'));
     assert.equal(await asks('a2'), false);
-    assert.deepEqual(await start(w, dir, { ...OPENS, session_id: 'b' }), { code: 0, err: '', said: null });
-    await other(w, 'b');
+    const [plugin] = await Promise.all([start(w, dir, { ...OPENS, session_id: 'b' }), other(w, 'b')]);
+    assert.deepEqual(plugin, { code: 0, err: '', said: null });
     assert.equal(await asks('b'), false);
     // Up to 0.7.1 it left only a list of its hooks.
     await start(w, dir, { ...OPENS, session_id: 'b2' });
@@ -456,6 +473,38 @@ test('plugin: it leaves the work to a guard in the settings of the person, and n
     await write(w.home, { 'machine/managed-settings.json': { enabledPlugins: { [ID]: true }, allowManagedHooksOnly: true } });
     await installGuard({ guardPath: path.join(ROOT, 'bin/guard.js'), home: w.home });
     assert.equal(await asks('e'), true);
+  }));
+
+test('plugin: a guard in the settings that Claude Code does not start is no reason to be quiet', () =>
+  world({ 'proj/.claude/skills/tidy/SKILL.md': SKILL('tidy'), 'home/.claude/mods/night/index.js': 'export default {}' }, async (w) => {
+    const dir = await installed(w);
+    await installGuard({ guardPath: path.join(ROOT, 'bin/guard.js'), home: w.home });
+    // It says at the start what there is to say.
+    assert.match(JSON.stringify((await start(w, dir, OPENS)).said ?? ''), /patient-zero/);
+    // And not next to one that runs, also when that one is a moment later.
+    const [plugin] = await Promise.all([start(w, dir, { ...OPENS, session_id: 'r' }), new Promise((done) => setTimeout(done, 300)).then(() => other(w, 'r'))]);
+    assert.equal(plugin.said, null);
+    // Loaded into an open session, it does not go by a mark from the last time.
+    const mark = path.join(w.home, '.patient-zero/warnings/old.runs');
+    await write(w.home, { '.patient-zero/warnings/old.runs': '' });
+    await utimes(mark, new Date(Date.now() - 3_600_000), new Date(Date.now() - 3_600_000));
+    const old = { session_id: 'old' };
+    assert.ok(question(await start(w, dir, skill('tidy', old))));
+    // A guard that does run shows that again with the next event.
+    await other(w, 'old', bash('ls'));
+    assert.equal(question(await start(w, dir, skill('tidy', old))), undefined);
+  }));
+
+test('plugin: a guard whose words are not all text is none, so its loss is noticed', () =>
+  world({}, async (w) => {
+    await installGuard({ guardPath: path.join(ROOT, 'bin/guard.js'), home: w.home });
+    const text = await readFile(path.join(w.home, '.claude/settings.json'), 'utf8');
+    assert.deepEqual(missingHooks(JSON.parse(text)), []);
+    for (const odd of [null, {}, 3]) {
+      const changed = JSON.parse(text);
+      changed.hooks.PreToolUse[0].hooks[0].args.push(odd);
+      assert.deepEqual(missingHooks(changed), ['PreToolUse']);
+    }
   }));
 
 test('plugin: after /clear, and in a session that it was loaded into, it notices the same things', () =>

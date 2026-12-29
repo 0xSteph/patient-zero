@@ -118,7 +118,7 @@ program
 program
   .command('approve [name]')
   .description('Review a skill, plugin or MCP server on this machine and approve it')
-  .option('--installed', 'approve everything that passes the check in your own Claude Code settings, but not what belongs to a project')
+  .option('--installed', 'approve everything that passes the check in your own Claude Code settings, and every installed plugin, but nothing else that belongs to a project')
   .option('--offline', 'use the bundled IoC database')
   .option('--ai', 'also ask Claude Code for a second opinion (sends the files to Anthropic and uses your plan)')
   .option('--ai-model <name>', 'which Claude model to ask (default: opus)')

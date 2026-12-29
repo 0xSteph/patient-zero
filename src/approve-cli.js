@@ -1,4 +1,4 @@
-import { realpath, stat } from 'node:fs/promises';
+import { readdir, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import * as codex from './agents/codex.js';
@@ -363,7 +363,8 @@ export async function approveExisting(iocs, { home, codexHome = path.join(home, 
   const revoked = [];
   const { approved, trusted, revoked: takenBack, guarded } = await loadApprovals(home);
   // A guard was running here, and nothing is known about it any more. The person is putting back what a script took out.
-  const wasCleared = guarded.length === 0 && (await stat(watchFolder(home)).then(() => true, () => false));
+  // One for the whole machine only leaves marks.
+  const wasCleared = guarded.length === 0 && (await readdir(watchFolder(home)).then((names) => names.length === 0 || names.some((n) => !n.endsWith('.runs')), () => false));
   const first = !again && !wasCleared && !guarded.includes(folder);
   const arrived = ({ shared }) => !first || (shared && guarded.length > 0);
   const left = new Set(Object.keys(takenBack).map(locationOf));

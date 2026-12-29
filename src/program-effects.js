@@ -1,4 +1,5 @@
 import { piecesOf, RUNNER, whatItRuns, WILDCARD, withoutBraces } from './command-paths.js';
+import { readFind } from './find-expression.js';
 import { readOptions } from './program-options.js';
 import { ABSOLUTE, asPath, clonedBy, gitLeavesFiles, handsOver, isGitCommand, isHarmless, nestedCommands, NOWHERE, printed, programName, SHELL, startedBy } from './shell-commands.js';
 
@@ -17,15 +18,13 @@ import { ABSOLUTE, asPath, clonedBy, gitLeavesFiles, handsOver, isGitCommand, is
  *   unpack: files that nobody has seen go into the folder `to`
  *   given: `to` is an argument of a program that is not known. With `folder` it is one of a program that can write, with
  *     an option that is not known, so that a folder counts as well
- *   found: files below `from`, with one of these `names` if there are any, and only those whose path fits `paths`: a list
- *     of patterns, each with `not` when it is for what is left out. `skips` are patterns for what is left out in any case,
- *     `groups` has the names by condition and `wholes` the patterns for a whole path, `depth` says how many folders down it looks, and `filesOnly` that it finds no folders
+ *   found: the files that `find` comes to below `from`, of which `finds` says which ones it acts on. `names` are those that it asks for
  *   listed: whatever was printed before it
  *   code: a program in another language, as text
  *   runs: starts something that is not known, in the folder it is in
  *   updates: gives files in the folder `to` other content, such as `git pull`
  *   unclear: has options that are not known here, and one of them could write to a file
- * @typedef {{ how: string, to?: string, from?: string|null, contents?: boolean|'folder', deep?: boolean, replaces?: boolean, link?: boolean, move?: boolean, names?: string[], paths?: Array<{ not: boolean, pattern: string }>, skips?: string[], groups?: string[][], wholes?: string[], depth?: number, filesOnly?: boolean, inPlace?: boolean, removes?: boolean, text?: string, folder?: boolean }} Change
+ * @typedef {{ how: string, to?: string, from?: string|null, contents?: boolean|'folder', deep?: boolean, replaces?: boolean, link?: boolean, move?: boolean, names?: string[], finds?: import('./find-expression.js').Finds, removes?: boolean, text?: string, folder?: boolean }} Change
  */
 
 // ---------- what programs do ----------
@@ -153,67 +152,59 @@ const MAX_FINDS = 5;
 /** The same as lastPart for a pattern, where a `?` is a letter and not what follows an address. */
 const lastName = (p) => p.replace(/[\\/]+$/, '').replace(/^.*[\\/]/, '');
 
-/** What `find` does with what it finds, also when it hands that to another program. */
-function find(words, { finds = 0 }) {
+/** What `find` does with what it finds, also when it hands that to another program. With `prints`, a program that changes files gets what it prints. */
+function find(words, { finds: depth = 0, prints = false }) {
   const texts = words.map((w) => w.text);
-  const at = texts.findIndex((t) => /^-(?:delete|exec|execdir|ok|okdir)$/.test(t));
   const out = write(words.filter((_, i) => /^-(?:fprint0?|fprintf|fls)$/.test(texts[i - 1])).map((w) => w.path));
-  if (at === -1 || texts.includes('-empty')) return out;
+  if (!prints && !texts.some((t) => /^-(?:delete|exec|execdir|ok|okdir)$/.test(t))) return out;
+  if (depth === MAX_FINDS) return [...given(words), { how: 'runs' }];
   // `find -L x`, `find -D tree x` and, on a Mac, `find -f x`
   const start = texts.findIndex((t, i) => !/^-(?:[DEHLPXdfsx]+|O\d)$/.test(t) && texts[i - 1] !== '-D');
-  const first = texts.findIndex((t, i) => i >= start && /^[-(!]/.test(t));
-  const from = words.slice(start, first === -1 ? start : first).map((w) => w.path);
-  const tests = texts.slice(first, at);
+  const first = texts.findIndex((t, i) => i >= start && /^(?:[-!]|\\?\()/.test(t));
+  const from = start === -1 ? [] : words.slice(start, first === -1 ? words.length : first).map((w) => w.path);
+  let removes = false;
+  let changes = false;
+  const finds = readFind(first === -1 ? [] : words.slice(first), (program, deletes) => {
+    const does = deletes ? [{ how: 'remove', to: '{}' }] : changesOf({ words: program, input: [], output: [], op: '', finds: depth + 1 });
+    const own = does.filter((d) => [d.to, d.from].some((p) => p?.includes('{}')) || d.how === 'listed');
+    const changed = own.filter((d) => d.how !== 'copy' || d.move || d.to?.includes('{}'));
+    out.push(...does.filter((d) => !own.includes(d)), ...own.filter((d) => d.how === 'copy').map((d) => ({ ...d, from: null })));
+    removes ||= changed.some((d) => d.how === 'remove' || d.removes || d.move);
+    changes ||= changed.length > 0;
+    return changed.length > 0;
+  }, prints);
+  if (!changes && !prints) return out;
   const nots = (i) => {
     let n = 0;
     while (/^(?:!|-not)$/.test(texts[i - 1 - n])) n += 1;
     return n;
   };
-  let inside = false;
-  /** All words but those of the programs it starts. */
-  const mine = texts.filter((t, i) => {
-    if (inside) inside = !(t === ';' || (t === '+' && texts[i - 1] === '{}'));
-    else if (/^-(?:exec|ok)(?:dir)?$/.test(t)) inside = true;
-    else return true;
-    return false;
-  });
-  // With one of these in it, also behind the first thing it does, a condition says nothing about the whole.
-  const either = mine.some((t) => /^(?:-o|-or|,|\\?[()])$/.test(t));
-  const paths = either || tests.includes('-prune') ? [] : words.slice(0, at).flatMap((w, i) => {
-    if (!/^-(?:path|wholename)$/.test(texts[i - 1])) return [];
-    const not = nots(i - 1);
-    // Without quotes the shell can put other names in the place of `*/x/*`.
-    return not > 1 || (not === 1 && !w.quotes && /\*.*\//.test(w.text)) ? [] : [{ not: not === 1, pattern: w.path }];
-  });
-  // -prune is true for each file, so what is left out in front of it stays out.
-  const skips = either ? [] : words.slice(0, at).filter((w, i) => /^-(?:path|wholename)$/.test(texts[i - 1]) && nots(i - 1) === 1 && w.quotes).map((w) => w.path);
-  const depths = mine.filter((_, i) => mine[i - 1] === '-maxdepth').map(Number);
-  const depth = depths.length === 1 && depths[0] >= 0 ? depths[0] : Infinity;
-  const filesOnly = !either && mine.some((t, i) => t === 'f' && mine[i - 1] === '-type' && !/^(?:!|-not)$/.test(mine[i - 2]));
-  // `*x*y*` can have folders where its stars are.
-  const wholes = words.filter((_, i) => /^-i?(?:path|wholename)$/.test(texts[i - 1]) && nots(i - 1) % 2 === 0).map((w) => w.path);
-  /** For each condition. A path that ends in stars has the folder in front of them as well. */
-  const groups = words.map((w, i) => {
+  const names = words.flatMap((w, i) => {
     // What is left out is no name of what is found.
     if (!/^-i?(?:name|path|wholename)$/.test(texts[i - 1]) || nots(i - 1) % 2 === 1) return [];
     const last = lastName(w.path);
     // `-path "./x/*"` finds what is in x.
     return [last, ...(/^[*?]+$/.test(last) ? [lastName(w.path.slice(0, -last.length))] : [])].filter(Boolean).map((n) => n.replace(/^([*?])(?=[*?]*[^*?])/, WITH_DOT));
-  }).filter((g) => g.length > 0);
-  if (finds === MAX_FINDS) return [...given(words), { how: 'runs' }];
-  const does = texts[at] === '-delete' ? [{ how: 'remove', to: '{}' }] : changesOf({ words: words.slice(at + 1).filter((w) => !/^[;+]$/.test(w.text)), input: [], output: [], op: '', finds: finds + 1 });
-  const own = does.filter((d) => [d.to, d.from].some((p) => p?.includes('{}')) || d.how === 'listed');
-  const changed = own.filter((d) => d.how !== 'copy' || d.move || d.to?.includes('{}'));
-  return [...out, ...does.filter((d) => !own.includes(d)), ...own.filter((d) => d.how === 'copy').map((d) => ({ ...d, from: null })), ...(changed.length > 0 ? (from.length > 0 ? from : ['.']).map((f) => ({ how: 'found', from: f, names: groups.flat(), groups, wholes, paths, skips, depth, filesOnly, removes: changed.some((d) => d.how === 'remove' || d.removes || d.move) })) : [])];
+  });
+  return [...out, ...(from.length > 0 ? from : ['.']).map((f) => ({ how: 'found', from: f, names, finds, removes }))];
 }
 
 /** `fd -e json . x -X rm` is `find x -exec rm {}`. A pattern, folders and the values of options can stand in any order. */
 function fd(words, command) {
   const at = words.findIndex((w) => /^(?:-[xX]|--exec|--exec-batch)$/.test(w.text));
   if (at === -1) return [];
-  const from = words.slice(0, at).map(({ path: p }) => (/^-.*?=/s.test(p) ? p.slice(p.indexOf('=') + 1) : p)).filter((p) => !p.startsWith('-'));
+  const endings = [];
+  const from = words.slice(0, at).map(({ path: p }) => p).filter((p, i, all) => {
+    // `-e js`, also behind other letters.
+    const [is, own] = /^(?:-[a-zA-Z]*e|--extension)(?:=(.+))?$/.exec(p) ?? [];
+    if (own) endings.push(own);
+    if (is || !/^(?:-[a-zA-Z]*e|--extension)$/.test(all[i - 1] ?? '')) return !is;
+    endings.push(p);
+    return false;
+  }).map((p) => (/^-.*?=/s.test(p) ? p.slice(p.indexOf('=') + 1) : p)).filter((p) => !p.startsWith('-'));
   const program = words.slice(at + 1);
-  return find([...[...from, ...(from.length < 2 ? ['.'] : []), '-exec'].map(wordOf), ...program, ...(program.some((w) => /\{[./]*\}/.test(w.text)) ? [] : [wordOf('{}')])], command);
+  const names = endings.flatMap((e, i) => [i === 0 ? '(' : '-o', '-iname', `*.${e.replace(/^\./, '')}`]);
+  return find([...[...from, ...(from.length < 2 ? ['.'] : []), ...names, ...(names.length > 0 ? [')'] : []), '-exec'].map(wordOf), ...program, ...(program.some((w) => /\{[./]*\}/.test(w.text)) ? [] : [wordOf('{}')])], command);
 }
 
 /** Give files in a repository other content, without a word about which. */

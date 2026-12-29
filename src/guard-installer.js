@@ -75,7 +75,9 @@ const covers = (matcher, event) => [undefined, '', '*'].includes(matcher) || (ev
 
 /** Which of those hooks does this settings file not have, or not in a way that works? The version of the guard and the place of Node don't matter. */
 export function missingHooks(settings) {
-  const works = (hook, event) => isOurs(hook) && hook.type === 'command' && !hook.async && hook.if === undefined && (NEEDED.indexOf(event) > 2 || hook.onFailure === 'block');
+  // Claude Code leaves out a hook with anything else in there.
+  const isText = ({ args }) => args === undefined || (Array.isArray(args) && args.every((a) => typeof a === 'string'));
+  const works = (hook, event) => isOurs(hook) && isText(hook) && hook.type === 'command' && !hook.async && hook.if === undefined && (NEEDED.indexOf(event) > 2 || hook.onFailure === 'block');
   return NEEDED.filter((event) => {
     const groups = settings?.hooks?.[event];
     return !(Array.isArray(groups) && groups.some((g) => covers(g?.matcher, event) && Array.isArray(g?.hooks) && g.hooks.some((h) => works(h, event))));

@@ -27,7 +27,7 @@ In Claude Code:
 
 Claude Code gets the plugin from npm. It is the same package that `npm install patient-zero` gives you, with the exact versions of what it needs.
 
-It asks once about each skill, plugin and MCP server you already have. To approve all of your own that pass the check in one go, run this in your own terminal, in your home folder. What belongs to a project is not included:
+It asks once about each skill, plugin and MCP server you already have. To approve all of your own that pass the check in one go, run this in your own terminal, in your home folder. What belongs to a project is not included, except plugins that you installed for one:
 
 ```sh
 npx patient-zero@latest approve --installed
@@ -52,7 +52,7 @@ patient-zero install-guard
 
 Then restart open Claude Code sessions.
 
-The first `install-guard` approves what you already have, if it passes the check, and lists it. It leaves out what belongs to a project. If you used the plugin before, it asks first, and without a terminal it approves nothing. When you run it again, for example after an update, it asks before it approves what arrived since, and leaves out what you took back.
+The first `install-guard` approves what you already have, if it passes the check, and lists it. It leaves out what belongs to a project, except plugins that you installed for one. If you used the plugin before, it asks first, and without a terminal it approves nothing. When you run it again, for example after an update, it asks before it approves what arrived since, and leaves out what you took back.
 
 If you move Claude Code's settings with `CLAUDE_CONFIG_DIR`, add and remove the guard [in a terminal where that is set](SKILLS.md#the-claude-code-guard).
 

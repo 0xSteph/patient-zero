@@ -155,7 +155,7 @@ const EVERYDAY = {
     ['allow', 'proj', [
       // These change what git remembers, and not the file.
       'git rm --cached .claude/settings.local.json && echo .claude/settings.local.json >> .gitignore', 'git restore --staged .claude/settings.json', 'git restore -S .claude/settings.json', 'git -C ../fix restore --staged .claude/settings.json', 'git reset HEAD .claude/settings.json', 'git reset -q -- .claude/settings.json', 'git check-attr -a .claude/settings.json', 'git -c core.pager=cat diff .claude/settings.json', 'git archive HEAD .claude/settings.json | tar -tf -', 'git --git-dir=$HOME/.dotfiles --work-tree=$HOME add ~/.claude/settings.json',
-      "find . -name '*.json' -not -path './.claude/*' -exec sed -i 's/a/b/' {} +", "find . -name settings.json ! -path '*/.claude/*' -delete", "find . -name '*.json' -path './config/*' -exec sed -i 's/a/b/' {} +", 'find .claude/settings.json -mtime +3', 'find .claude/settings.json -exec cp {} /tmp/x \\;',
+      "find . -name '*.json' -not -path './.claude/*' -exec sed -i 's/a/b/' {} +", "find . -name settings.json ! -path '*/.claude/*' -delete", "find . -name '*.json' -path './config/*' -exec sed -i 's/a/b/' {} +", 'find .claude/settings.json -mtime +3', 'find ~/.claude -name "*~" -delete', 'find ~/.claude -name "*.[0-9]*" -delete', 'find ~/.claude -name ".#*" -delete', 'find ~/.claude -name "* [0-9].*" -delete', 'find ~/.claude \\( -name "*.log" -o -name "*.jsonl" \\) -mtime +30 -delete', 'cd ~/.claude && find . -path "./projects/*/*" -mtime +30 -delete', 'find ~/.claude -mindepth 2 -name "*.json" -delete', 'fd -e log . ~/.claude | xargs rm', 'find .claude/settings.json -exec cp {} /tmp/x \\;',
       'git restore -s HEAD --staged .claude/settings.json', 'fd -H -e json . .claude -x cat {}', 'fd -e json . src -x prettier --write {}', 'black src', 'rename .json .bak src/a.json', "awk 'BEGIN{print 1 > \"out/\" \"settings.json\"}'", 'cp a.json "$TMPDIR/a.json" && cp -r .claude "$TMPDIR/claude-backup"', 'cp -r own/.patient-zero $TMP/',
       'cp -r .claude "$TMPDIR/claude-backup"', 'cp -r .claude ${RUNNER_TEMP}/claude', 'PS: Copy-Item -Recurse .claude "$env:TEMP\\claude-backup"', 'PS: Copy-Item .claude -Destination $env:TMP\\claude-backup -Recurse -Force', 'PS: xcopy /e /i .claude $env:TEMP\\claude-backup', 'PS: robocopy .claude backup /MIR', 'PS: Start-BitsTransfer -Source https://x.example/settings.json -Destination src',
       ...[HOME_APPROVALS, HOME_SETTINGS].flatMap((x) => [
@@ -217,6 +217,12 @@ const STOPPED = {
       'PS: Copy-Item setup\\settings.json (Join-Path $HOME ".claude")', 'PS: Copy-Item a.json -Destination (Join-Path .claude settings.json)', 'PS: $p = Join-Path $HOME ".claude"; Copy-Item setup\\settings.json $p', 'PS: [IO.File]::WriteAllText((Join-Path $HOME ".claude\\settings.json"), "{}")', 'PS: Set-Content -Path:.claude\\settings.json "{}"', 'PS: Expand-Archive x.zip .claude', 'PS: rd .claude -Recurse -Force',
     ], SETTINGS],
     ['ask', 'proj/.claude', ['find . -name "*.json" -delete'], SETTINGS],
+    // An alternative without a name, and brackets that are left out, reach every file.
+    ['ask', 'proj', [
+      'find ~/.claude -type f \\( -name "*.log" -o -mtime +30 \\) -delete', 'find ~/.claude -name projects -prune -o -type f -mtime +30 -exec rm {} +', 'find ~/.claude -mindepth 1 -maxdepth 1 ! \\( -name projects -o -name CLAUDE.md \\) -exec rm -rf {} +', 'find .claude -name skills -prune -o -type f -exec rm {} +', 'find ~/.claude -name "*.log" -o -name "*.tmp" -o -mtime +60 -delete',
+      'find ~/.claude/* -maxdepth 0 -name "settings*" -exec rm -rf {} +', 'find ~/.claude/*.json -name "settings*" -delete', 'find ~/.claude -name "[[:lower:]]*.json" -delete', 'find ~/.claude -path "*claude?settings*" -delete',
+      'fd . ~/.claude | xargs rm -rf', 'fd settings ~/.claude | xargs rm', 'rm -rf $(fd . ~/.claude)',
+    ], SETTINGS],
   ],
   // A line that names them and does something nobody can follow is stopped, whatever it is.
   'the approvals, in lines that are hard to follow': [

@@ -1,4 +1,6 @@
 import { posix } from 'node:path';
+import { readFind } from './find-expression.js';
+import { couldBeHook, findsHook, listsHook } from './hook-script.js';
 import { fromPowerShell, parse } from './shell-syntax.js';
 
 /** Knows what common shell commands do, well enough to spot installs and to tell looking from running. It never runs anything. */
@@ -731,6 +733,8 @@ export function changesNothing(command) {
 const isOwnName = (word) => /^(?:npm:)?(?:patient-zero|p0)(?:\.(?:cmd|exe|ps1))?(?:@.*)?$/i.test(word.slice(Math.max(word.lastIndexOf('/'), word.lastIndexOf('\\')) + 1)) || (/bin[\\/]cli(?:\.js)?$/i.test(word) && /(?:^|[\\/])patient-zero[\\/]/i.test(word));
 /** The hook itself, in the package or in the plugin. A pattern can stand for the name and the version. */
 const HOOK_SCRIPT = /(?:^|[\\/])(?:node_modules|(?:cache|[^\\/]*[*?[{$`][^\\/]*)[\\/][^\\/]+)[\\/](?:patient-zero|[^\\/]*[*?[{$`][^\\/]*)[\\/](?:[^\\/]+[\\/])?bin[\\/]guard(?:\.js)?$/i;
+/** No path is longer than this. */
+const isHookScript = (p) => p.length < 4_096 && ((/guard(?:\.js)?$/i.test(p) && HOOK_SCRIPT.test(p)) || couldBeHook(p));
 /** The folder of that, where code can name it without the way there. */
 const HOOK_FOLDER = /(?:^|[\\/])(?:node_modules|cache[\\/][^\\/]+)[\\/]patient-zero(?:[\\/][^\\/]+){0,2}$/i;
 /** In a word that only the shell knows the text of. */
@@ -753,14 +757,74 @@ function scriptsOf(words) {
   return out;
 }
 
+const isNode = (words) => /^(?:node|bun|deno)$/.test(programName(words[0]?.text ?? '')) && !words.some((w) => /^(?:-c|--check)$/.test(w.text));
+/** What another program puts there: `{}`, `$1` and `$@`. */
+const PUT_IN = /^(?:\{\}|\$\{?[@*\d]\}?)$/;
+
+/** Does a command here look up where the script behind the hooks is, and start it with what it finds? */
+function startsFoundHook(all, values, go) {
+  const known = new Map(all.map(({ command, folders }) => [command, folders]));
+  const isHook = (text, folders) => fillIn(text, values).some((t) => [t, ...folders.flatMap((from) => go(from, t))].some(isHookScript));
+  /** Does `find` print it, or hand it to node? */
+  const search = (words, folders, prints) => {
+    const texts = words.map((w) => w.text);
+    const start = texts.findIndex((t, i) => i > 0 && !/^-(?:[DEHLPXdfsx]+|O\d)$/.test(t) && texts[i - 1] !== '-D');
+    const first = texts.findIndex((t, i) => i >= start && start > 0 && /^(?:[-!]|\\?\()/.test(t));
+    const from = start === -1 ? [] : words.slice(start, first === -1 ? words.length : first).map((w) => w.path);
+    const finds = readFind(first === -1 ? [] : words.slice(first), (program, deletes) => !deletes && isNode(startedBy({ words: program, input: [], output: [], op: '' })) && program.some((w) => w.text === '{}'), prints);
+    return (from.length > 0 ? from : ['.']).some((f) => fillIn(f, values).some((t) => findsHook(t, folders.flatMap((x) => go(x, t)), finds)));
+  };
+  /** Does this command print where the script is? With `more` behind it, that can be the folder. */
+  const shows = (c, folders, more = '') => {
+    const words = startedBy(c);
+    const [name, ...rest] = words.map((w) => w.text);
+    const program = programName(name ?? '');
+    if (more === '' && program === 'find') return search(words, folders, true);
+    if (more === '' && (/^(?:fd|fdfind)$/.test(program) || (/^(?:get-childitem|gci|ls|dir)$/.test(program) && rest.some((t) => /^-r/i.test(t))))) return listsHook(rest.filter((t) => !t.startsWith('-')), (t) => folders.flatMap((from) => go(from, t)));
+    if (program === 'locate') return rest.some((t) => /patient-zero|\.claude/i.test(t));
+    return words.slice(1).some((w) => isHook(asPath(w) + more, folders) || gives(w, folders, more));
+  };
+  /** Does what `$(...)` in this word prints lead to it? */
+  const gives = (w, folders, more = '') => w.inner.some((s) => s.commands.some((c) => shows(c, known.get(c) ?? folders, more)));
+
+  /** Variables with something that a command printed. */
+  const filled = new Map();
+  const fill = (name, test) => filled.set(name, [...(filled.get(name) ?? []), test]);
+  for (const { command: c, folders, before } of all) {
+    const texts = c.words.map((w) => w.text);
+    for (const w of c.words) {
+      const name = w.inner.length > 0 && /^(\w+)=/.exec(w.text)?.[1];
+      if (name) fill(name, (more) => gives(w, folders, more));
+    }
+    const at = texts.slice(0, 3).findIndex((t) => /^(?:for|foreach|read|mapfile|readarray)$/.test(t));
+    if (at === -1) continue;
+    if (texts[at].startsWith('for')) fill(texts[at + 1], (more) => c.words.some((w) => gives(w, folders, more)));
+    else for (const t of texts.slice(at + 1)) if (/^\w+$/.test(t)) fill(t, (more) => c.input.some((w) => gives(w, folders, more)) || before.some((b) => shows(b, known.get(b) ?? folders, more)));
+  }
+  return all.some(({ command: c, folders, before }) => {
+    const started = startedBy(c);
+    const program = programName(started[0]?.text ?? '');
+    if (program === 'find' && c.words.some((w) => /^-(?:exec|ok)/.test(w.text))) return search(started, folders, false);
+    const at = /^(?:fd|fdfind)$/.test(program) ? started.findIndex((w) => /^(?:-[xX]|--exec(?:-batch)?)$/.test(w.text)) : -1;
+    if (at !== -1) return isNode(started.slice(at + 1)) && shows({ ...c, words: started.slice(0, at) }, folders);
+    if (!isNode(started)) return false;
+    const scripts = scriptsOf(started).map((n) => started[n]);
+    if (scripts.length === 0) return c.words.some((w) => fileName(w.text) === 'xargs') && before.some((b) => shows(b, known.get(b) ?? folders));
+    return scripts.some((w) => {
+      if (PUT_IN.test(w.text)) return all.some((x) => shows(x.command, x.folders));
+      if (w.inner.length > 0) return gives(w, folders, asPath(w).split('$()').at(-1));
+      const [, name, more] = /^\$\{?(\w+)\}?(.*)$/s.exec(w.text) ?? [];
+      return (filled.get(name) ?? []).some((test) => test(more));
+    });
+  });
+}
+
 /**
  * The patient-zero commands this would run, such as `approve`, whatever starts patient-zero. It is `?` when only the
  * shell knows which one: `patient-zero $c`, `patient-zero $(...)` or `xargs patient-zero`.
  */
 export function guardCommands(command, cwd = '') {
   const out = [];
-  /** Does something here look up where that script is, and start node with what it finds? */
-  let [looksUp, startsFound] = [false, false];
   const values = variablesIn(command);
   const go = leadsTo(values);
   const all = walk(command, cwd.replace(/\\/g, '/'), go);
@@ -775,12 +839,8 @@ export function guardCommands(command, cwd = '') {
     const isOwn = (w) => fillIn(w.path, values).some((t) => isOwnName(t) || (/cli(?:\.js)?$/i.test(t) && folders.some((from) => go(from, t).some(isOwnName)))) || w.inner.some((s) => s.commands.some((x) => x.words.some((y) => isOwnName(y.text))));
     const started = startedBy(c);
     const scripts = /^(?:node|bun|deno)$/.test(programName(started[0]?.text ?? '')) ? scriptsOf(started) : started.length > 0 ? [0] : [];
-    if (scripts.some((n) => fillIn(started[n].path, values).some((t) => /guard(?:\.js)?$/i.test(t) && [t, ...folders.flatMap((from) => go(from, t))].some((p) => HOOK_SCRIPT.test(p))))) out.push('guard');
+    if (scripts.some((n) => fillIn(started[n].path, values).some((t) => /guard(?:\.js)?$|[*?[{]/i.test(t) && [t, ...folders.flatMap((from) => go(from, t))].some(isHookScript)))) out.push('guard');
     if (/^(?:node|bun|deno|python[\d.]*|py)$/.test(programName(started[0]?.text ?? '')) && folders.some((f) => HOOK_FOLDER.test(f)) && [...started, ...c.input.filter((w) => w.given)].map((w) => w.text).concat(printed(before)).some((t) => /[(\s]/.test(t) && /\bguard(?:\.js)?\b|\bapprovals\b/.test(t))) out.push('guard');
-    const texts = c.words.map((w) => w.text);
-    looksUp ||= /^(?:find|fd|fdfind|ls|locate)$/.test(programName(started[0]?.text ?? '')) && texts.some((t) => /(?:^|[\\/])[*?]*guard[*?]*(?:\.[\w*?]+)?$/i.test(t)) && [...folders, ...texts].some((t) => /\.claude|patient-zero|node_modules/i.test(t));
-    const n = texts.findIndex((t) => /^(?:node|bun|deno)$/.test(programName(t)));
-    startsFound ||= n !== -1 && !texts.includes('--check') && (/^(?:xargs|find|fd|fdfind)$/.test(programName(texts[0] ?? '')) || c.words.slice(n + 1).some((w) => w.inner.length > 0 || /^["']?\$/.test(w.text)));
     const at = scripts.find((n) => isOwn(started[n])) ?? -1;
     // `& (gcm patient-zero) approve x`
     const byBrackets = all[i - 2]?.command.words[0]?.text === '.run' && all[i - 1].command.op === ')' && all[i - 1].command.words.some(isOwn);
@@ -790,7 +850,7 @@ export function guardCommands(command, cwd = '') {
     if (sub) out.push(...fillIn(asPath(sub), values).map((t) => t.trim().split(/\s/)[0]).map((t) => (t === '' || UNKNOWN_WORD.test(t) ? '?' : t)));
     else if (c.op === '(' || c.words.some((w) => fileName(w.text) === 'xargs')) out.push('?');
   });
-  return looksUp && startsFound ? [...out, 'guard'] : out;
+  return startsFoundHook(all, values, go) ? [...out, 'guard'] : out;
 }
 
 /**
