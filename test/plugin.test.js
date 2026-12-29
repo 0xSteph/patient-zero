@@ -317,6 +317,7 @@ const LEAVES_IT = [
   "find ~ -name '*.js' -not -path '*/plugins/*' -not -path '*/x/*' -exec sed -i s/a/b/ {} +",
   "find ~ -type f -not -path '*/.claude/*' -exec sed -i s/a/b/ {} +",
   "find ~ -path '*/node_modules/*' -name '*.map' -delete",
+  "find ~/.claude -name '*~' -delete",
   // Its texts do nothing.
   "find ~ -name '*.md' -exec sed -i s/a/b/ {} +",
   `cd ${AT} && npm ls`,

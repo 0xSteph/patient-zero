@@ -435,7 +435,7 @@ test('watch: the warning is shown when its file appears, and not for the files o
   guarded(async ({ home, change, now }) => {
     await change((doc) => delete doc.hooks);
     await now();
-    const [name] = await readdir(path.join(home, '.patient-zero/warnings'));
+    const name = (await readdir(path.join(home, '.patient-zero/warnings'))).find((n) => n.endsWith('.txt'));
     const seen = (file, event = 'add') => start(home, { hook_event_name: 'FileChanged', file_path: file, event });
     const file = path.join(home, '.patient-zero/warnings', name);
     assert.match((await seen(file)).said.systemMessage, /taken out/);

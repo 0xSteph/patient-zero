@@ -494,7 +494,7 @@ export async function changesIn(command, { cwd, home, own, ownPlugin }) {
   const foundBelow = async (change, folders) => {
     const { from, names, paths = [], removes } = change;
     const hits = (list) => names.length === 0 || names.some((n) => list.some((x) => fits(n.toLowerCase(), x) === 2));
-    const all = names.length === 0 || names.some((n) => !/\w/.test(n.replace(/\[[^\]]*\]/g, '')));
+    const all = names.length === 0 || names.some((n) => /^[*?.{},]+$/.test(n.replace(/\[[^\]]*\]/g, '*')));
     for (const place of await places.of(from, folders)) {
       const [guard, claude] = [places.guard(place), places.claude(place)];
       if (guard === 'named' || (guard && names.length > 0 && hits(['.patient-zero', 'approvals.json']))) reachesGuard('changes');
