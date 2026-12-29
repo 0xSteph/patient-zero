@@ -35,7 +35,7 @@ npx patient-zero@latest approve --installed
 
 `approvals`, `approve`, `revoke`, `trust` and `check` work the same way: write `npx patient-zero@latest` in place of `patient-zero`. Everything with `install-guard` needs `npm install -g patient-zero` first.
 
-**Don't use npx inside a project you don't trust.** There npm follows the project's own settings, which can make it run something else under this name. When the plugin tells you to approve something, it names its own copy on your disk instead, and that command is safe to run there.
+**Don't use npx inside a project you don't trust.** There npm follows the project's own settings, which can make it run something else under this name. When the plugin tells you to approve something, it names its own copy on your disk instead, and that command is safe to run there. On Windows, use PowerShell or Git Bash for it: `cmd.exe` first looks for `node` in the folder you are in, so a project could put its own there.
 
 If you use `CLAUDE_CONFIG_DIR`, run these commands in a terminal where it is set.
 
@@ -52,7 +52,7 @@ patient-zero install-guard
 
 Then restart open Claude Code sessions.
 
-The first `install-guard` approves what you already have, if it passes the check, and lists it. When you run it again, for example after an update, it asks before it approves what arrived since, and leaves out what you took back.
+The first `install-guard` approves what you already have, if it passes the check, and lists it. If you used the plugin before, it asks first, and without a terminal it approves nothing. When you run it again, for example after an update, it asks before it approves what arrived since, and leaves out what you took back.
 
 If you move Claude Code's settings with `CLAUDE_CONFIG_DIR`, add and remove the guard [in a terminal where that is set](SKILLS.md#the-claude-code-guard).
 

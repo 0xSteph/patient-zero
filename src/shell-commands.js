@@ -729,6 +729,8 @@ export function changesNothing(command) {
 
 /** `patient-zero@latest`, `p0.cmd` or `.../patient-zero/bin/cli.js`. */
 const isOwnName = (word) => /^(?:npm:)?(?:patient-zero|p0)(?:\.(?:cmd|exe|ps1))?(?:@.*)?$/i.test(word.slice(Math.max(word.lastIndexOf('/'), word.lastIndexOf('\\')) + 1)) || (/bin[\\/]cli(?:\.js)?$/i.test(word) && /(?:^|[\\/])patient-zero[\\/]/i.test(word));
+/** The hook itself, in the package or in the plugin. A pattern can stand for the name and the version. */
+const HOOK_SCRIPT = /(?:^|[\\/])(?:node_modules|plugins[\\/]cache[\\/][^\\/]+)[\\/](?:patient-zero|[^\\/]*[*?[{$`][^\\/]*)[\\/](?:[^\\/]+[\\/])?bin[\\/]guard(?:\.js)?$/i;
 /** In a word that only the shell knows the text of. */
 const UNKNOWN_WORD = /[$`*?[{(%]|^@/;
 /** Options of `node`, `bun` and `deno` with nothing behind them that belongs to them. */
@@ -768,7 +770,9 @@ export function guardCommands(command, cwd = '') {
     }
     const isOwn = (w) => fillIn(w.path, values).some((t) => isOwnName(t) || (/cli(?:\.js)?$/i.test(t) && folders.some((from) => go(from, t).some(isOwnName)))) || w.inner.some((s) => s.commands.some((x) => x.words.some((y) => isOwnName(y.text))));
     const started = startedBy(c);
-    const at = (/^(?:node|bun|deno)$/.test(programName(started[0]?.text ?? '')) ? scriptsOf(started) : started.length > 0 ? [0] : []).find((n) => isOwn(started[n])) ?? -1;
+    const scripts = /^(?:node|bun|deno)$/.test(programName(started[0]?.text ?? '')) ? scriptsOf(started) : started.length > 0 ? [0] : [];
+    if (scripts.some((n) => fillIn(started[n].path, values).some((t) => /guard(?:\.js)?$/i.test(t) && [t, ...folders.flatMap((from) => go(from, t))].some((p) => HOOK_SCRIPT.test(p))))) out.push('guard');
+    const at = scripts.find((n) => isOwn(started[n])) ?? -1;
     // `& (gcm patient-zero) approve x`
     const byBrackets = all[i - 2]?.command.words[0]?.text === '.run' && all[i - 1].command.op === ')' && all[i - 1].command.words.some(isOwn);
     if (at === -1 && !byBrackets) return;
@@ -979,7 +983,7 @@ export function agentInstalls(command, cwd = '', clis = ['claude'], plugin = nul
         if (value) found.push({ kind: 'source', value, ref: optionValue(words, i + 3, ['--pin', '--ref']) });
       } else if (/^claw(?:d)?hub$/.test(name) && /^(?:install|add)$/.test(at(i + 1))) {
         for (const value of positionals(words, i + 2)) found.push({ kind: 'opaque', value });
-      } else if (own) found.push(...cliInstalls(words, i, name.replace(/\.js$|-code$/, ''), market));
+      } else if (own) found.push(...cliInstalls(words, i, name.replace(/\.js$|-code$/, ''), market, values));
       else if (script) found.push(...skillInstaller(words, i + 1));
       else if (name === 'git' || name === 'gh') {
         const cloned = clonedBy(words.slice(i));
@@ -992,7 +996,7 @@ export function agentInstalls(command, cwd = '', clis = ['claude'], plugin = nul
 }
 
 /** `claude` or `codex` at position `i`, adding a plugin, a marketplace or an MCP server to itself. */
-function cliInstalls(words, i, cli, market) {
+function cliInstalls(words, i, cli, market, values = new Map()) {
   const at = (n) => words[n] ?? '';
   if (cli === 'codex') {
     const plain = codexWords(words, i + 1);
@@ -1011,9 +1015,17 @@ function cliInstalls(words, i, cli, market) {
     }
     return sub === 'mcp' && said[0] === 'add' ? serverAdded(words, rest[0].at + 1, cli) : [];
   }
-  // Options can stand in front, each with at most one value: `claude --model opus plugin ...`
+  // Options can stand in front: `claude --model opus plugin ...`. Some take more than one value.
   let sub = i + 1;
-  while (at(sub).startsWith('-')) sub += !at(sub + 1) || /^(?:-|plugins?$|mcp$)/.test(at(sub + 1)) ? 1 : 2;
+  const ends = (n) => !at(n) || /^(?:-|plugins?$|mcp$)/.test(at(n));
+  while (at(sub).startsWith('-')) {
+    const many = /^--(?:add-dir|mcp-config|(?:dis)?allowed-?tools|tools)$/i.test(at(sub));
+    sub += 1;
+    if (!ends(sub)) sub += 1;
+    while (many && !ends(sub)) sub += 1;
+  }
+  // The value of an option in front can be called that as well.
+  while (/^(?:plugins?|mcp)$/.test(at(sub)) && /^(?:plugins?|mcp)$/.test(at(sub + 1))) sub += 1;
   if (/^plugins?$/.test(at(sub))) {
     if (at(sub + 1) === 'marketplace' && at(sub + 2) === 'add') {
       const [value] = positionals(words, sub + 3);
@@ -1021,11 +1033,13 @@ function cliInstalls(words, i, cli, market) {
     }
     const off = /^(?:disable|uninstall|remove|rm)$/.test(at(sub + 1)) ? sub + 2 : at(sub + 1) === 'marketplace' && /^(?:remove|rm)$/.test(at(sub + 2)) ? sub + 3 : null;
     if (off !== null) {
-      if (/^(?:-h|--help)$/.test(at(off))) return [];
-      const named = positionals(words, off);
-      const isThis = (n) => /^patient-zero(?:@|$)|[$`*?[{]/i.test(n) || (off === sub + 3 && n.toLowerCase() === market);
-      // Without a name, or with an option for all of them, this one is among them.
-      return named.length === 0 || named.some(isThis) || words.slice(off).some((w) => /^(?:-a|--all)$/.test(w)) ? [{ kind: 'removal', value: named[0] ?? 'all plugins', cli }] : [];
+      const given = words.slice(off, words.includes('--', off) ? words.indexOf('--', off) : undefined);
+      if (given.some((w, n) => /^(?:-h|--help)$/.test(w) && !/^(?:-s|--scope)$/.test(given[n - 1]))) return [];
+      const named = positionals(words, off).flatMap((n) => fillIn(n, values));
+      // Only where the plugin runs can a name that nobody knows here, or all of them, be this one.
+      const isThis = (n) => /^patient-zero(?:@|$)/i.test(n) || (market !== undefined && /[$`*?[{]/.test(n)) || (off === sub + 3 && n.toLowerCase() === market);
+      const all = market !== undefined && (named.length === 0 || given.some((w) => /^(?:-a|--all)$/.test(w)));
+      return all || named.some(isThis) ? [{ kind: 'removal', value: named.find(isThis) ?? 'all plugins', cli }] : [];
     }
     if (/^(?:install|i)$/.test(at(sub + 1))) return positionals(words, sub + 2).map((value) => ({ kind: 'plugin', value, marketplace: optionValue(words, sub + 2, ['--marketplace']), cli }));
   } else if (at(sub) === 'mcp' && /^add(?:-json)?$/.test(at(sub + 1))) return serverAdded(words, sub + 2, cli);

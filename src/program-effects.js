@@ -561,7 +561,7 @@ export function changesOf(command, { texts = [], written = new Map() } = {}) {
   // `conda run -n x python -c "..."`
   const other = RUNNER.test(name) || SHELL.test(name) ? -1 : args.findIndex((w) => RUNNER.test(programName(w.text)));
   if (other !== -1) out.push(...changesOf({ ...command, words: args.slice(other), output: [] }, { texts, written }));
-  if (!RUNNER.test(name) || inPlace) return [...out, ...given(SHELL.test(name) || handsOver(name) ? args.filter((w) => !/\s/.test(w.text)) : args), ...known.map((text) => ({ how: 'code', text })), { how: 'runs' }];
+  if (!RUNNER.test(name) || inPlace) return [...out, ...given(SHELL.test(name) || handsOver(name) ? args.filter((w) => !/\s/.test(w.text)) : args, { inPlace }), ...known.map((text) => ({ how: 'code', text })), { how: 'runs' }];
   if (args.some((w, i) => w.text === '-m' && args[i + 1]?.text === 'json.tool')) return [...out, ...write([sorted(args, /^(?:-m|--indent)$/).rest[1]])];
   const { files, code, input } = whatItRuns(words, 0, name);
   const inputs = input ? [...texts, ...command.input.filter((w) => w.given).map((w) => w.text)] : [];

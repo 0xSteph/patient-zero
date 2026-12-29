@@ -232,8 +232,7 @@ export async function runGuard(args = []) {
   const edit = plugin && name === 'PreToolUse' ? guardedEdit(event, where) : null;
   // Without permission prompts, nobody would be asked.
   if (edit) return edit.block || event.permission_mode === 'bypassPermissions' ? finish(2, process.stderr, `${edit.block ?? edit.ask}\n`) : answer(toAsk(edit.ask));
-  // One that is started from a folder of its own can be anywhere.
-  if (!isRelevant(event, plugin && !plugin.id ? [moved, plugin.dir] : moved, home)) return answer();
+  if (!isRelevant(event, plugin ? [moved, ...plugin.places] : moved, home)) return answer();
   useClaudeDir(home, moved);
 
   // Decide before Claude Code gives up waiting: older versions let the call through on a timeout.

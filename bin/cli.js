@@ -165,7 +165,7 @@ async function runScan(opts, command) {
     if (command.args.length > 0) throw new Error(notACommand(command.args));
     await runScanImpl(opts);
   } catch (err) {
-    process.stderr.write(pc.red(`patient-zero: fatal: ${printable(err.message)}\n`));
+    process.stderr.write(pc.red(toType(`patient-zero: fatal: ${printable(err.message)}\n`)));
     if (opts.debug) process.stderr.write(err.stack + '\n');
     process.exit(EXIT_ERROR);
   }
@@ -640,16 +640,16 @@ async function runRemoveCodexGuard(where) {
 
 /** Approve what is installed already, and say what came of it. `agent` is `codex` for that one, and `all` for someone who asked for just this. */
 async function approveWhatIsThere(iocs, { all = false, ...options }) {
-  const question = all ? 'This passes the check' : 'This arrived since you added the guard, and passes the check';
+  const question = all || !options.again ? 'This passes the check' : 'This arrived since you added the guard, and passes the check';
   const listed = (names) => `  ${names.map(shown).join(', ')}\n`;
   const inTerminal = process.stdin.isTTY && process.stdout.isTTY;
   let asked = false;
   const confirm = inTerminal ? (names) => (asked = true) && askInTerminal(`\n${question}:\n${listed(names)}Approve all of it? [y/N] `) : undefined;
   const { passed, waiting, revoked, review, failed } = await approveExisting(iocs, { online: true, ...options, confirm });
-  if (passed.length > 0) print(`\nChecked and approved ${asked && !all ? 'what arrived since' : 'what you already have'}:\n${listed(passed)}`);
+  if (passed.length > 0) print(`\nChecked and approved ${asked && !all && options.again ? 'what arrived since' : 'what you already have'}:\n${listed(passed)}`);
   if (waiting.length > 0) print(`\nNot approved yet, although it passes the check:\n${listed(waiting)}${options.agent === 'codex' ? 'Using it is stopped until you approve it. To review one, run' : 'You will be asked when it is used. To review one now, run'} "patient-zero approve <name>".\n`);
   if (revoked.length > 0) print(`\nNot approved, because you took this back:\n${listed(revoked)}To approve one again, run "patient-zero approve <name>".\n`);
-  for (const r of review) print(pc.yellow(`\nLeft for you to decide: ${shown(r.name)}\n  ${r.reason}\n`));
+  for (const r of review) print(pc.yellow(`\nLeft for you to decide: ${shown(r.name)}\n  ${r.reason}${r.how ? `\n${r.how}` : ''}\n`));
   for (const f of failed) print(pc.red(`\nNot approved: ${shown(f.name)}\n${f.reason}\n`));
   return passed.length + waiting.length + revoked.length + review.length + failed.length;
 }

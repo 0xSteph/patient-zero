@@ -2,7 +2,7 @@ import { mkdir, readFile, realpath, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { claudeDir, otherClaudeDir } from './claude-dir.js';
-import { PLUGIN_ARGS } from './guard-plugin.js';
+import { installedAt, PLUGIN_ARGS } from './guard-plugin.js';
 
 // Also matches the hook written by 0.3.0, so an upgrade replaces it.
 const TAG = '--patient-zero';
@@ -86,7 +86,7 @@ export function missingHooks(settings) {
  * telling anyone, which is worse than having no guard.
  */
 export function assertPermanent(guardPath, command) {
-  if (/[\\/]_npx[\\/]|[\\/]dlx-|[\\/]plugins[\\/]cache[\\/]/.test(guardPath)) throw new Error(`the guard needs a permanent install. Run \`npm install -g patient-zero\`, then \`${command}\`.`);
+  if (/[\\/]_npx[\\/]|[\\/]dlx-|[\\/]plugins[\\/]cache[\\/]/.test(guardPath) || [path.dirname(guardPath), path.dirname(path.dirname(guardPath))].some(installedAt)) throw new Error(`the guard needs a permanent install. Run \`npm install -g patient-zero\`, then \`${command}\`.`);
 }
 
 /**

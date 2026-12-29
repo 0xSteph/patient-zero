@@ -12,12 +12,21 @@ export const PLUGIN_ARGS = ['${CLAUDE_PLUGIN_ROOT}/bin/guard.js', '--plugin', '-
 /** Tools that write a file. Settings can forbid them a folder. A plugin cannot, so it has to look at each one. */
 const EDITS = /^(?:Edit|MultiEdit|Write|NotebookEdit)$/;
 /** `<claude>/plugins/cache/<marketplace>/<plugin>/<version>` */
-const INSTALLED = /^((.*)[\\/]plugins)[\\/]cache[\\/]([^\\/]+)[\\/]([^\\/]+)[\\/][^\\/]+$/s;
+const INSTALLED = /^((.*)[\\/]([^\\/]+))[\\/]cache[\\/]([^\\/]+)[\\/]([^\\/]+)[\\/][^\\/]+$/s;
+
+/** The parts of that place, or null. CLAUDE_CODE_PLUGIN_CACHE_DIR can have any name, and then Claude Code's own list shows what it is. */
+export function installedAt(dir) {
+  const [, root, above, called, marketplace, name] = INSTALLED.exec(dir) ?? [];
+  if (!root || (called !== 'plugins' && !existsSync(path.join(root, 'installed_plugins.json')))) return null;
+  return { root, above: called === 'plugins' ? above : null, marketplace, name };
+}
 
 /** `\\?\c:\x`, `\\localhost\c$\x` and `\\wsl$\Ubuntu\mnt\c\x` are `c:\x`. A drive of another machine is taken for one of this one. */
 const DRIVE_BY_NETWORK = /^[\\/]{2}(?:[?.][\\/]UNC[\\/])?(?:wsl(?:\$|\.localhost)[\\/][^\\/]+[\\/]mnt[\\/]([a-z])|[^\\/]+[\\/]([a-z])\$)(?=[\\/]|$)/i;
 const OTHER_MACHINE = /^[\\/]{2}(?:[?.][\\/]UNC[\\/]|(?![?.][\\/]))/i;
-const byDrive = (p) => (process.platform === 'win32' ? p.replace(/^[\\/]{2}[?.][\\/](?=[a-z]:)/i, '').replace(DRIVE_BY_NETWORK, (all, a, b) => `${a ?? b}:`) : p);
+/** `\\?\GLOBALROOT\Device\Mup\x` and `\\.\Global\UNC\x` are `\\x`. */
+const NETWORK = /^[\\/]{2}[?.][\\/](?:GLOBALROOT[\\/](?:(?!Harddisk)[^\\/]+[\\/]){0,3}|Global[\\/])?(?:UNC|Mup)[\\/]/i;
+const byDrive = (p) => (process.platform === 'win32' ? p.replace(NETWORK, () => '\\\\').replace(/^[\\/]{2}[?.][\\/](?=[a-z]:)/i, '').replace(DRIVE_BY_NETWORK, (all, a, b) => `${a ?? b}:`) : p);
 
 /** As Windows and links would have it, also for a file that is not there yet. `steps` ends links that go round. */
 function real(file, steps = 40) {
@@ -49,21 +58,23 @@ function inside(dir, file) {
  * Where is this plugin? Nothing in a project can change that, unlike CLAUDE_CONFIG_DIR and CLAUDE_PLUGIN_ROOT.
  * @param {string} script the path of bin/guard.js as it was started
  * @param {string} home
- * @returns {{ dir: string, claude: string|null, id: string|null, files: string[] }} `dir` holds every version of it.
+ * @returns {{ dir: string, claude: string|null, id: string|null, files: string[], places: string[] }} `dir` holds every version of it.
  *   `claude` is Claude Code's folder when that is not ~/.claude. A folder that is only for plugins, which one can have
- *   elsewhere too, says nothing about that. `id` is what the settings call the plugin, and `files` decide whether it is there in the next session. A plugin that runs from another place has none of these three
+ *   elsewhere too, says nothing about that. `id` is what the settings call the plugin, and `files` decide whether it is there in the next session. A plugin that runs from another place has none of these three.
+ *   `places` are folders that a command can name without the usual words in it
  */
 export function pluginPlace(script, home) {
   const dir = path.dirname(path.dirname(path.resolve(script)));
-  const [, plugins, claude, marketplace, name] = INSTALLED.exec(dir) ?? [];
-  if (!plugins) return { dir, claude: null, id: null, files: [dir] };
+  const { root: plugins, above: claude, marketplace, name } = installedAt(dir) ?? {};
+  if (!plugins) return { dir, claude: null, id: null, files: [dir], places: [dir] };
   const all = path.dirname(dir);
-  const isUsual = path.relative(real(claude), real(path.join(home, '.claude'))) === '';
+  const isUsual = !claude || path.relative(real(claude), real(path.join(home, '.claude'))) === '';
   return {
     dir: all,
     claude: !isUsual && ['settings.json', 'projects'].some((name) => existsSync(path.join(claude, name))) ? claude : null,
     id: `${name}@${marketplace}`,
     files: [all, path.join(plugins, 'marketplaces', marketplace), ...['installed_plugins.json', 'known_marketplaces.json'].map((f) => path.join(plugins, f))],
+    places: path.basename(plugins) === 'plugins' ? [] : [plugins],
   };
 }
 
@@ -97,9 +108,9 @@ export function hasPackages() {
   });
 }
 
-const NAMED = '(?:approve|approvals|revoke|trust|untrust|check)';
+const NAMED = '(?:approve|approvals|revoke|trust|untrust|check|scan)';
 const QUOTED = new RegExp(`run "patient-zero (${NAMED}[^"\\n]*)"\\.?`, 'g');
-const PLAIN = new RegExp(`(?<![\\w./@-])(?:npx )?patient-zero(?= ${NAMED}\\b)`, 'g');
+const PLAIN = new RegExp(`(?<=: )patient-zero(?= ${NAMED}\\b)`, 'g');
 const SETTLE = /run "patient-zero install-guard" again(?: in your own terminal)?, with the options you used before\.?/g;
 
 /**
@@ -110,7 +121,7 @@ const SETTLE = /run "patient-zero install-guard" again(?: in your own terminal)?
 export const pluginCommand = (script) => `node "${path.join(path.dirname(path.resolve(script)), 'cli.js')}"`;
 
 /** The same for the program itself, or null when it was started by its name. */
-export const startedAs = (script) => (INSTALLED.test(path.dirname(path.dirname(script))) ? pluginCommand(script) : process.env.npm_command === 'exec' ? 'npx patient-zero@latest' : null);
+export const startedAs = (script) => (installedAt(path.dirname(path.dirname(script))) ? pluginCommand(script) : process.env.npm_command === 'exec' ? 'npx patient-zero@latest' : null);
 
 /** A message with that command in it. What was read from the checked files stands further to the right, and stays as it is. */
 export function withCommand(text, command) {

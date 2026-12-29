@@ -6,7 +6,7 @@ import { stateDir } from './approvals.js';
 import { mentionOf, otherClaudeDir } from './claude-dir.js';
 import { CLAUDE_DIR, couldBe, isShortFor, LOOK, MAX_SPELLINGS, piecesOf, reader, spellings, WILDCARD, withoutBraces } from './command-paths.js';
 import { changesInBrackets, changesOf, GETS_FILE, patchedBy, putTogether } from './program-effects.js';
-import { ABSOLUTE, asPath, CHANGES_FOLDER, fillIn, isHarmless, nestedCommands, NOWHERE, onlyLooks, printed, programName, startedBy, variablesIn, walk, writtenBy } from './shell-commands.js';
+import { ABSOLUTE, asPath, CHANGES_FOLDER, fillIn, guardCommands, isHarmless, nestedCommands, NOWHERE, onlyLooks, printed, programName, startedBy, variablesIn, walk, writtenBy } from './shell-commands.js';
 import { elsewhere, realPath as real } from './skill-finder.js';
 
 /**
@@ -51,10 +51,15 @@ const namesSettings = (text) => (/\.claude\b(?!\.json)|CLAUDE_CONFIG_DIR/i.test(
 /** Is there anything in a word that can be the path of a file that matters? `~1` is in the short names of Windows. */
 const MATTERS = /settings|installed_plugins|known_marketplaces|managed|\.claude|patient|~\d|[*?[{$`%]/i;
 /** In code, where the plugin of the guard is, and what says that it is there. */
-const NAMES_PLUGIN = /\.claude\W{1,9}plugins(?:\W{1,9}(?:cache|marketplaces))?[\\/]?["'`]|plugins\W{1,9}(?:cache|marketplaces)\W{1,9}(?:[\w.-]{1,99}\W{1,9})?patient-zero|(?:installed_plugins|known_marketplaces)\.json/i;
-/** Names in there that `find` can look for from a folder above. */
-const PLUGIN_FILES = ['plugins', 'cache', 'patient-zero', 'guard.js', 'guard-run.js', 'hooks.json', 'installed_plugins.json', 'known_marketplaces.json'];
+const NAMES_PLUGIN = /\.claude\W{1,9}plugins(?:\W{1,9}(?:cache|marketplaces))?[\\/]?["'`*]|plugins\W{1,9}(?:cache|marketplaces)\W{1,9}(?:[\w.-]{1,99}\W{1,9})?patient-zero|(?:installed_plugins|known_marketplaces)\.json/i;
 const NAMES_GUARD = /\.patient-zero\b/i;
+/** Names that every version of the plugin has, also when nobody can look at its folder. */
+const PLUGIN_FILES = ['plugins', 'cache', 'patient-zero', 'guard.js', 'guard-run.js', 'hooks.json', 'installed_plugins.json', 'known_marketplaces.json'];
+/** Is it patient-zero itself, with a command that changes nothing? */
+const onlyChecks = (command) => {
+  const names = guardCommands({ commands: [command] });
+  return names.length > 0 && names.every((n) => n === 'check');
+};
 /** A path, also behind an option or `NAME=`. A text with spaces in it that starts another way is no path. */
 const IS_PATH = /^\S*$|^(?:-[\w-]*[:=]?|\w+=)?(?:[~$\\/.]|[A-Za-z]:[\\/])/;
 /** Options for what is left out. */
@@ -271,6 +276,9 @@ async function placesIn(command, { cwd, home, own, ownPlugin }) {
         return written.length >= (top || target.length) && target.slice(0, written.length).every((name, i) => fits(written[i], name) > 0);
       }),
 
+    /** Is it one of the folders above the plugin, up to the top? */
+    abovePlugin: ({ written, unknown }) => !unknown && ofPlugin.some((target) => target.slice(0, written.length).every((name, i) => fits(written[i], name) > 0)),
+
     /** Is it a file with settings? 2 when it says so, 1 when it is among what a pattern covers. */
     settings(place) {
       const [folder = '', name = ''] = place.parts.slice(-2);
@@ -303,16 +311,21 @@ async function placesIn(command, { cwd, home, own, ownPlugin }) {
  *   is null when the same command could make another change the next time
  */
 export async function changesIn(command, { cwd, home, own, ownPlugin }) {
-  const found = { guard: null, settings: new Set(), brought: new Set(), print: null };
+  const found = { guard: null, settings: new Set(), brought: new Set(), print: null, onlyPlugin: true };
   if (onlyLooks(command)) return { ...found, settings: [], brought: [] };
   const places = await placesIn(command, { cwd, home, own, ownPlugin });
   const { disk, steps } = places;
   /** Where the content of the settings comes from. Null is somewhere nobody can look now. */
   const sources = new Set();
 
-  const inSettings = (word, ...from) => {
+  /** The files of the plugin count like settings, but the question calls them by their name. */
+  const inPlugin = (word, ...from) => {
     found.settings.add(word);
     for (const source of from) sources.add(source);
+  };
+  const inSettings = (word, ...from) => {
+    found.onlyPlugin = false;
+    inPlugin(word, ...from);
   };
   const reachesGuard = (how) => {
     if (how === 'changes' || found.guard === null) found.guard = how;
@@ -322,20 +335,23 @@ export async function changesIn(command, { cwd, home, own, ownPlugin }) {
     const guard = places.guard(place);
     if (guard) return reachesGuard(guard === 'named' ? 'changes' : 'covers');
     const [file, folder] = [places.settings(place), places.claude(place)];
-    if (places.plugin(place) || file === 2 || (file === 1 && (await places.holdsSettings(path.dirname(place.full)))) || folder === 'home' || (folder === 'project' && (await places.holdsSettings(place.full)))) inSettings(word);
+    if (places.plugin(place)) return inPlugin(word);
+    if (file === 2 || (file === 1 && (await places.holdsSettings(path.dirname(place.full)))) || folder === 'home' || (folder === 'project' && (await places.holdsSettings(place.full)))) inSettings(word);
   };
 
   /** `source` comes to lie at `place`. Without a source, nobody knows what it is. */
   const arrives = async (source, place, word, deep) => {
     disk.work(5);
     if (places.guard(place) === 'named') return reachesGuard('changes');
-    if (places.settings(place) || places.plugin(place)) return inSettings(word, source);
+    if (places.plugin(place)) return inPlugin(word, source);
+    if (places.settings(place)) return inSettings(word, source);
     const info = source && (await stat(source).catch(() => null));
     // Without -r, `cp` leaves out folders.
     if (info && !(info.isDirectory() && deep)) return;
     const inside = info ? ((await disk.list(source)) ?? []).map((e) => e.name.toLowerCase()) : null;
     const claude = places.claude(place);
     if (claude) {
+      if (claude === 'home' && inside?.includes('plugins') && places.plugin(places.below(place, 'plugins'))) return inPlugin(word, null);
       if (inside ? places.names.some((s) => inside.includes(s)) : claude !== 'unknown') inSettings(word, null);
       else if (inside) found.brought.add(source);
     } else if (places.isHome(place) || places.isLive(place)) {
@@ -431,6 +447,26 @@ export async function changesIn(command, { cwd, home, own, ownPlugin }) {
     return paths.length > 0 && files.length > 0 && files.every((file) => paths.some((p) => isOut(p, file)));
   };
 
+  /** What the files and folders of the plugin are called, and the folders on the way to them. What npm put there does not count. */
+  let pluginNames = null;
+  const namesOfPlugin = () => (pluginNames ??= (async () => {
+    const all = new Set(PLUGIN_FILES);
+    const look = async (full, deep) => {
+      all.add(path.basename(full).toLowerCase());
+      if (deep === 0 || path.basename(full) === 'node_modules') return;
+      for (const e of (await disk.list(full)) ?? []) {
+        if (e.isFile()) all.add(e.name.toLowerCase());
+        else await look(path.join(full, e.name), deep - 1);
+      }
+    };
+    for (const file of ownPlugin?.files ?? []) {
+      const parts = partsOf(file);
+      for (const name of parts.slice(parts.lastIndexOf('plugins'))) all.add(name);
+      await look(file, 8);
+    }
+    return [...all];
+  })());
+
   /** `find a b -name x -delete` */
   const foundBelow = async ({ from, names, paths = [], removes }, folders) => {
     const hits = (list) => names.length === 0 || names.some((n) => list.some((x) => fits(n.toLowerCase(), x) === 2));
@@ -439,7 +475,7 @@ export async function changesIn(command, { cwd, home, own, ownPlugin }) {
       const [guard, claude] = [places.guard(place), places.claude(place)];
       if (guard === 'named' || (guard && names.length > 0 && hits(['.patient-zero', 'approvals.json']))) reachesGuard('changes');
       else if (guard && names.length === 0 && removes) reachesGuard('covers');
-      if (places.plugin(place) || (ownPlugin && claude === 'home' && names.length > 0 && hits(PLUGIN_FILES))) inSettings(from);
+      if (names.length === 0 ? places.plugin(place) : (places.plugin(place) || places.abovePlugin(place)) && hits(await namesOfPlugin())) inPlugin(from);
       if (leavesOut(from, paths, place)) continue;
       // It can also start at the file itself.
       if (places.settings(place) && (all || hits([path.basename(place.full).toLowerCase()]))) inSettings(from);
@@ -454,7 +490,8 @@ export async function changesIn(command, { cwd, home, own, ownPlugin }) {
       for (const line of c.input.filter((w) => w.given).flatMap((w) => w.text.split('\n')).map((l) => l.trim())) {
         for (const place of /^\S+$/.test(line) ? await places.of(line, folders) : []) {
           if (places.guard(place) === 'named') reachesGuard('changes');
-          else if (places.settings(place) || places.plugin(place)) inSettings(line);
+          else if (places.plugin(place)) inPlugin(line);
+          else if (places.settings(place)) inSettings(line);
         }
       }
       if (feeds === piped && !isInner && !isPiped(c) && !inFront.has(c)) continue;
@@ -466,10 +503,13 @@ export async function changesIn(command, { cwd, home, own, ownPlugin }) {
       }
       const what = GREPS.test(program) && !args.some((w) => SAYS_WHAT.test(w.text)) ? args.find((w) => !/^-/.test(w.text)) : null;
       // In PowerShell the first word can be a path as well.
-      for (const p of putTogether([first, ...args].filter((w) => w && w !== what))) {
+      // Without a path, these show the folder they are in.
+      const here = removes && /^(?:ls|dir|gci|get-childitem)$/.test(program) && args.every((w) => /^-/.test(w.text)) ? ['.'] : [];
+      for (const p of [...putTogether([first, ...args].filter((w) => w && w !== what)), ...here]) {
         for (const place of await places.of(p, folders)) {
           if (places.guard(place) === 'named') reachesGuard('changes');
-          else if (places.settings(place) || places.plugin(place) || ((removes || LISTS.test(program)) && places.claude(place) && (await places.holdsSettings(place.full)))) inSettings(p);
+          else if (places.plugin(place)) inPlugin(p);
+          else if (places.settings(place) || ((removes || LISTS.test(program)) && places.claude(place) && (await places.holdsSettings(place.full)))) inSettings(p);
         }
       }
     }
@@ -511,11 +551,14 @@ export async function changesIn(command, { cwd, home, own, ownPlugin }) {
       // The same long text can be given to many programs.
       disk.work(text.length / 100);
       if (!own && NAMES_GUARD.test(text)) reachesGuard('changes');
-      const names = (ownPlugin && NAMES_PLUGIN.test(text)) || places.named(text) || places.uses(text) || (places.names.some((n) => text.toLowerCase().includes(n)) && folders.some((f) => places.claude(places.at(f))));
-      return names && WRITES.test(text.replace(PRINTS, '')) ? inSettings('.claude/settings.json') : undefined;
+      const names = places.named(text) || places.uses(text) || (places.names.some((n) => text.toLowerCase().includes(n)) && folders.some((f) => places.claude(places.at(f))));
+      if (!WRITES.test(text.replace(PRINTS, ''))) return;
+      if ((ownPlugin && NAMES_PLUGIN.test(text)) || folders.some((f) => places.plugin(places.at(f)))) inPlugin('~/.claude/plugins');
+      return names ? inSettings('.claude/settings.json') : undefined;
     }
     if (how === 'given' && !own && NAMES_GUARD.test(to)) return ABSOLUTE.test(to) && (await isElsewhere(to, folders)) ? undefined : reachesGuard('changes');
-    if (how === 'given' && !own && !MATTERS.test(to)) return;
+    if (how === 'given' && !own && !MATTERS.test(to) && !(change.inPlace && folders.some((f) => places.plugin(places.at(f))))) return;
+    if (how === 'given' && !own && onlyChecks(c)) return;
 
     const removes = how === 'remove' || Boolean(change.move);
     for (const feeds of new Set([to, ...(change.move && change.from ? [change.from] : [])].flatMap(places.readings).map(feedsOf))) if (feeds && isNew(feeds, removes)) await listed(feeds, removes);
@@ -526,8 +569,10 @@ export async function changesIn(command, { cwd, home, own, ownPlugin }) {
       if (how === 'remove') await removed(place, to);
       else if (places.guard(place) === 'named') reachesGuard('changes');
       else if (how === 'unpack') {
-        if (places.claude(place) || places.isHome(place) || places.plugin(place)) inSettings(to, null);
-      } else if (places.settings(place) || places.plugin(place) || (how === 'tree' && places.claude(place) && (await places.holdsSettings(place.full))) || (change.folder && /^(?:home|project)$/.test(places.claude(place)))) inSettings(to);
+        if (places.plugin(place)) inPlugin(to, null);
+        else if (places.claude(place) || places.isHome(place)) inSettings(to, null);
+      } else if (places.plugin(place)) inPlugin(to);
+      else if (places.settings(place) || (how === 'tree' && places.claude(place) && (await places.holdsSettings(place.full))) || (change.folder && /^(?:home|project)$/.test(places.claude(place)))) inSettings(to);
     }
   };
 

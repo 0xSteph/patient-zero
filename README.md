@@ -84,7 +84,7 @@ You need [Claude Code](https://code.claude.com/docs) 2.1.332 or later, and Node.
 
 It asks once about each skill, plugin and MCP server you already have. To approve all that pass the check in one go, open a terminal in your home folder and run `npx patient-zero@latest approve --installed`.
 
-**Or in your settings.** This guard is [harder to switch off](docs/GUARD.md#plugin-or-settings), and right away approves everything you already have that passes the check. Restart Claude Code afterwards:
+**Or in your settings.** This guard is [harder to switch off](docs/GUARD.md#plugin-or-settings), and right away approves everything you already have that passes the check (if you used the plugin before, it asks first). Restart Claude Code afterwards:
 
 ```sh
 npm install -g patient-zero

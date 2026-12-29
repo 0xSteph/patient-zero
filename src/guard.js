@@ -146,7 +146,7 @@ const kept = (writing) => writing.then(() => true, () => false);
 
 /** What to type to approve something on this machine. Its name can come from anybody, so an odd one is not made part of a command. */
 function approveIt(name) {
-  const command = /^[\p{L}\p{N}_][\p{L}\p{N}_@.:+ -]*$/u.test(name) ? `: patient-zero approve ${asArgument(name)}` : ' with "patient-zero approve" and its name.';
+  const command = /^[\p{L}\p{N}_][\p{L}\p{N}_@.:+ -]*$/u.test(name) ? `: patient-zero approve ${asArgument(name)}` : ', with its name behind this command: patient-zero approve';
   return `The user can approve it in their own terminal, in this folder${command}`;
 }
 
@@ -202,7 +202,7 @@ async function typedCommand(event, ctx) {
 async function injectedCommand(event, ctx) {
   if (event.command_source === 'builtin') return ALLOW;
   const command = String(event.tool_input?.command ?? '');
-  if (DOWNLOAD_AND_RUN.test(command)) return block(`patient-zero blocked a command hidden in "${clean(event.command_name)}" that downloads code and runs it: ${clean(command)}`);
+  if (DOWNLOAD_AND_RUN.test(command)) return block(`patient-zero blocked a command hidden in "${clean(event.command_name)}" that downloads code and runs it:\n  ${clean(command)}`);
   return ALLOW;
 }
 
@@ -493,7 +493,7 @@ export async function shellCommand(event, ctx) {
   const changes = await changesIn(command, ctx);
   if (changes.guard === 'changes' || approvesItself(command, ctx.cwd)) return block('patient-zero: only the user can approve skills or change the guard. Tell them what you wanted to do and let them run it in their own terminal.');
 
-  const installs = await each(agentInstalls(command, ctx.cwd, ctx.agent.clis, ctx.ownPlugin?.id), (i) => checkInstall(i, ctx));
+  const installs = await each(agentInstalls(command, ctx.cwd, ctx.agent.clis, ctx.ownPlugin ? (ctx.ownPlugin.id ?? '') : null), (i) => checkInstall(i, ctx));
   installs.push(...(await each(changes.brought, (dir) => checkBrought(dir, ctx))));
   if (changes.guard === 'covers') installs.push(ask('patient-zero: this also covers ~/.patient-zero, where your approvals are kept. Without them you are asked about everything again. Allow it only if you want to change all of these files.'));
   if (changes.settings.length > 0) installs.push(await changedSettings(changes, ctx));
@@ -519,8 +519,8 @@ export async function shellCommand(event, ctx) {
 }
 
 /** Whoever works on their settings runs the same command more than once. It is the same while the files it takes them from are. */
-async function changedSettings({ settings, print }, { home, session, agent }) {
-  const reason = `patient-zero: this changes Claude Code's own settings (${names(settings)}), which can switch ${agent.loadsMods ? 'this' : 'its'} guard off or let things run without asking. Allow it only if you asked for it.`;
+async function changedSettings({ settings, print, onlyPlugin }, { home, session, agent }) {
+  const reason = onlyPlugin ? `patient-zero: this changes a file of the patient-zero plugin or the list of your plugins (${names(settings)}), which can switch this guard off. Allow it only if you asked for it.` : `patient-zero: this changes Claude Code's own settings (${names(settings)}), which can switch ${agent.loadsMods ? 'this' : 'its'} guard off or let things run without asking. Allow it only if you asked for it.`;
   if (!print || !agent.asks) return ask(reason);
   const key = `setting:${session}:${print}`;
   if (stillCounts((await loadApprovals(home)).approved[key])) return ALLOW;
@@ -533,7 +533,7 @@ function approvesItself(command, cwd) {
   const parts = nestedCommands(command);
   if (parts.some(({ text }) => /(?:\bpatient-zero(?:@[\w.-]+)?|\bp0|patient-zero[\\/]bin[\\/]cli\.js["']?)\s+(?:approve|trust|install-guard)(?![\w.-])/.test(text))) return true;
   // A made-up event for the guard would be recorded as an answer of the person.
-  if (parts.some(({ text }) => /patient-zero[\\/]bin[\\/]guard(?:\.js)?(?![\w.-])|node_modules[\\/]patient-zero[\\/]src[\\/]approv/.test(text))) return true;
+  if (parts.some(({ text }) => /patient-zero[\\/]bin[\\/]guard(?:\.js)?(?![\w.-])|(?:node_modules|plugins[\\/]cache[\\/][^\\/\s"']{1,99})[\\/]patient-zero[\\/](?:[^\\/\s"']{1,99}[\\/])?src[\\/]approv/.test(text))) return true;
   if (guardCommands(command, cwd).some((name) => /^(?:approve|trust|install-guard|guard|\?)$/.test(name))) return true;
   // Python can pretend to be a terminal, which is what these commands ask for.
   return [/\bpty\b/, /\bpatient-zero\b/, /\b(?:approve|trust|install-guard)\b/].every((re) => re.test(command.text));
@@ -550,7 +550,7 @@ async function checkInstall({ kind, value, command, env, ref, catalogue, clone, 
   if (kind === 'opaque') return ask(`patient-zero: "${clean(value)}" cannot be checked before it is installed. It will be checked when it is first used.`);
   if (kind === 'mcp') {
     const server = { ...(await addedServer(value, command, env)), bases: [ctx.cwd], home: ctx.home };
-    if ([command, ...commandsOf(server)].some((c) => DOWNLOAD_AND_RUN.test(c))) return block(`patient-zero blocked this: the MCP server "${clean(value)}" would download code and run it: ${clean(command)}`);
+    if ([command, ...commandsOf(server)].some((c) => DOWNLOAD_AND_RUN.test(c))) return block(`patient-zero blocked this: the MCP server "${clean(value)}" would download code and run it:\n  ${clean(command)}`);
     const pkg = await checkServerPackage([server.command, ...server.args], ctx.iocs, { ...network(ctx), server });
     if (pkg?.malicious) return block(`patient-zero blocked this: ${pkg.line}. It would run as the MCP server "${clean(value)}". Tell the user.`);
     return ask([`patient-zero: this adds the MCP server "${clean(value)}", which runs on your machine whenever ${(cli === 'claude' ? CLAUDE_CODE : ctx.agent).name} is open.`, ...indent([...describeServer(server), ...(pkg ? [pkg.line] : [])])].join('\n'));

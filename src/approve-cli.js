@@ -371,7 +371,7 @@ export async function approveExisting(iocs, { home, codexHome = path.join(home, 
     if (approved[entry.key]) return;
     if (entry.blocked) failed.push({ name, reason: entry.blocked });
     else if (left.has(locationOf(entry.key))) revoked.push(name);
-    else if (entry.mods?.length > 0) review.push({ name, reason: `It changes Claude Code itself, with a mod (${clean(entry.mods[0], 60)}), and could switch this guard off. To review it: patient-zero approve <name>` });
+    else if (entry.mods?.length > 0) review.push({ name, reason: `It changes Claude Code itself, with a mod (${clean(entry.mods[0], 60)}), and could switch this guard off.`, how: 'To review it: patient-zero approve <name>' });
     else if (entry.odd?.length > 0) review.push({ name, reason: entry.odd[0] });
     // Nobody is there to weigh it, and without the answer this is not something that passed.
     else if (entry.open) review.push({ name, reason: `Not approved, because this is still open: ${entry.open}` });
