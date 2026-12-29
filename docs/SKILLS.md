@@ -300,6 +300,7 @@ Until you restart Claude Code, that session also ignores other changes to its se
 What this does not cover:
 
 - **A program that was written to get around patient-zero.** The seals are no secret, so it can make them too, and it can change patient-zero itself. With `install-guard --managed`, and patient-zero installed where your account cannot write, it cannot take the guard out or change it. It can still make up approvals.
+- **A name that one program makes from what another one found**, such as the folder of a file that `find` printed. The guard follows what the common programs change, but not every way in which they can be combined.
 - **The next session.** When the guard is out of the settings, no guard runs there, so nothing can warn you again. Act on the first message.
 - **A change while no session is open.**
 - **A script that clears everything in one go.** When it takes the guard out and then deletes `~/.patient-zero` or uninstalls patient-zero, the message can be gone before you see it.
