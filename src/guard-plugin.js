@@ -1,4 +1,4 @@
-import { realpathSync } from 'node:fs';
+import { existsSync, readlinkSync, realpathSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 
@@ -14,14 +14,28 @@ const EDITS = /^(?:Edit|MultiEdit|Write|NotebookEdit)$/;
 /** `<claude>/plugins/cache/<marketplace>/<plugin>/<version>` */
 const INSTALLED = /^((.*)[\\/]plugins)[\\/]cache[\\/]([^\\/]+)[\\/]([^\\/]+)[\\/][^\\/]+$/s;
 
-/** As Windows and links would have it, also for a file that is not there yet. */
-function real(file) {
-  const full = path.resolve(file);
+/** `\\?\c:\x`, `\\localhost\c$\x` and `\\wsl$\Ubuntu\mnt\c\x` are `c:\x`. A drive of another machine is taken for one of this one. */
+const DRIVE_BY_NETWORK = /^[\\/]{2}(?:[?.][\\/]UNC[\\/])?(?:wsl(?:\$|\.localhost)[\\/][^\\/]+[\\/]mnt[\\/]([a-z])|[^\\/]+[\\/]([a-z])\$)(?=[\\/]|$)/i;
+const OTHER_MACHINE = /^[\\/]{2}(?:[?.][\\/]UNC[\\/]|(?![?.][\\/]))/i;
+const byDrive = (p) => (process.platform === 'win32' ? p.replace(/^[\\/]{2}[?.][\\/](?=[a-z]:)/i, '').replace(DRIVE_BY_NETWORK, (all, a, b) => `${a ?? b}:`) : p);
+
+/** As Windows and links would have it, also for a file that is not there yet. `steps` ends links that go round. */
+function real(file, steps = 40) {
+  const full = byDrive(path.resolve(file));
+  // Even a look at such a path connects to that machine, and nobody was asked yet.
+  if (process.platform === 'win32' && OTHER_MACHINE.test(full)) return full;
   try {
-    return realpathSync.native(full);
+    return byDrive(realpathSync.native(full));
   } catch {
     const parent = path.dirname(full);
-    return parent === full ? full : path.join(real(parent), path.basename(full));
+    if (parent === full) return full;
+    const above = real(parent, steps);
+    try {
+      if (steps > 0) return real(path.resolve(above, readlinkSync(full)), steps - 1);
+    } catch {
+      // no link
+    }
+    return path.join(above, path.basename(full));
   }
 }
 
@@ -36,17 +50,18 @@ function inside(dir, file) {
  * @param {string} script the path of bin/guard.js as it was started
  * @param {string} home
  * @returns {{ dir: string, claude: string|null, id: string|null, files: string[] }} `dir` holds every version of it.
- *   `claude` is Claude Code's folder when that is not ~/.claude, and `id` what the settings call the plugin. `files`
- *   decide whether it is there in the next session. A plugin that runs from another place has none of these three
+ *   `claude` is Claude Code's folder when that is not ~/.claude. A folder that is only for plugins, which one can have
+ *   elsewhere too, says nothing about that. `id` is what the settings call the plugin, and `files` decide whether it is there in the next session. A plugin that runs from another place has none of these three
  */
 export function pluginPlace(script, home) {
   const dir = path.dirname(path.dirname(path.resolve(script)));
   const [, plugins, claude, marketplace, name] = INSTALLED.exec(dir) ?? [];
   if (!plugins) return { dir, claude: null, id: null, files: [dir] };
   const all = path.dirname(dir);
+  const isUsual = path.relative(real(claude), real(path.join(home, '.claude'))) === '';
   return {
     dir: all,
-    claude: path.relative(real(claude), real(path.join(home, '.claude'))) === '' ? null : claude,
+    claude: !isUsual && ['settings.json', 'projects'].some((name) => existsSync(path.join(claude, name))) ? claude : null,
     id: `${name}@${marketplace}`,
     files: [all, path.join(plugins, 'marketplaces', marketplace), ...['installed_plugins.json', 'known_marketplaces.json'].map((f) => path.join(plugins, f))],
   };
@@ -60,7 +75,7 @@ export function guardedEdit(event, { home, ownPlugin }) {
   if (!EDITS.test(event.tool_name ?? '')) return null;
   const file = event.tool_input?.file_path ?? event.tool_input?.notebook_path;
   if (typeof file !== 'string' || !file) return null;
-  const named = path.resolve(event.cwd || '.', file.replace(/^~(?=[\\/]|$)/, () => home));
+  const named = byDrive(path.resolve(event.cwd || '.', file.replace(/^~(?=[\\/]|$)/, () => home)));
   // A link on the way there can lead into the folder, and one in the folder can lead out of it.
   const within = (dir) => inside(real(dir), real(named)) || inside(path.resolve(dir), named);
   if (within(path.join(home, '.patient-zero'))) return { block: 'patient-zero: only the user can change what is approved. Tell them what you wanted to do, and do not work around this.' };
@@ -82,13 +97,33 @@ export function hasPackages() {
   });
 }
 
-const NPX = 'npx patient-zero@latest';
+const NAMED = '(?:approve|approvals|revoke|trust|untrust|check)';
+const QUOTED = new RegExp(`run "patient-zero (${NAMED}[^"\\n]*)"\\.?`, 'g');
+const PLAIN = new RegExp(`(?<![\\w./@-])(?:npx )?patient-zero(?= ${NAMED}\\b)`, 'g');
+const SETTLE = /run "patient-zero install-guard" again(?: in your own terminal)?, with the options you used before\.?/g;
 
-/** Someone with only the plugin has no `patient-zero` to type, and never ran install-guard. */
-export const forPlugin = (text) =>
-  text
-    ?.replace(/run "patient-zero install-guard" again(?: in your own terminal)?, with the options you used before/g, () => `run "${NPX} approve --installed" in your own terminal`)
-    .replace(/(?<![\w./@-])(?:npx )?patient-zero(?= (?:approve|approvals|revoke|trust|untrust|check)\b)/g, () => NPX);
+/**
+ * What to type for someone who has only the plugin, and so no `patient-zero`. In a folder that nobody trusts yet, npx would
+ * take its settings from there and could start something else. This names the copy that is on the disk.
+ * @param {string} script a file next to bin/cli.js
+ */
+export const pluginCommand = (script) => `node "${path.join(path.dirname(path.resolve(script)), 'cli.js')}"`;
+
+/** The same for the program itself, or null when it was started by its name. */
+export const startedAs = (script) => (INSTALLED.test(path.dirname(path.dirname(script))) ? pluginCommand(script) : process.env.npm_command === 'exec' ? 'npx patient-zero@latest' : null);
+
+/** A message with that command in it. What was read from the checked files stands further to the right, and stays as it is. */
+export function withCommand(text, command) {
+  if (!text || !command) return text;
+  const line = (l) =>
+    /^\s/.test(l)
+      ? l
+      : l
+          .replace(SETTLE, () => `run this in your own terminal: ${command} approve --installed`)
+          .replace(QUOTED, (all, rest) => `run this: ${command} ${rest}`)
+          .replace(PLAIN, () => command);
+  return text.split('\n').map(line).join('\n');
+}
 
 /** Said once, in the first session with the plugin. */
-export const WELCOME = `patient-zero is on. It checks skills, plugins and MCP servers before Claude uses them, and asks once about each one that you already have. To approve everything that passes the check in one go, run this in your own terminal: ${NPX} approve --installed`;
+export const WELCOME = 'patient-zero is on. It checks skills, plugins and MCP servers before Claude uses them, and asks once about each one that you already have. To approve everything that passes the check in one go, run this in your own terminal: patient-zero approve --installed';

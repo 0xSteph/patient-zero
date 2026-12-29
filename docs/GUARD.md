@@ -27,13 +27,17 @@ In Claude Code:
 
 Claude Code gets the plugin from npm. It is the same package that `npm install patient-zero` gives you, with the exact versions of what it needs.
 
-It asks once about each skill, plugin and MCP server you already have. To approve all that pass the check in one go, run this in your own terminal:
+It asks once about each skill, plugin and MCP server you already have. To approve all that pass the check in one go, run this in your own terminal, in your home folder:
 
 ```sh
 npx patient-zero@latest approve --installed
 ```
 
-The other commands on this page work the same way: write `npx patient-zero@latest` in place of `patient-zero`.
+`approvals`, `approve`, `revoke`, `trust` and `check` work the same way: write `npx patient-zero@latest` in place of `patient-zero`. Everything with `install-guard` needs `npm install -g patient-zero` first.
+
+**Don't use npx inside a project you don't trust.** There npm follows the project's own settings, which can make it run something else under this name. When the plugin tells you to approve something, it names its own copy on your disk instead, and that command is safe to run there.
+
+If you use `CLAUDE_CONFIG_DIR`, run these commands in a terminal where it is set.
 
 **Updates:** Claude Code does not update plugins from other people's marketplaces by itself. Run `claude plugin update patient-zero@patient-zero` now and then, or switch on automatic updates for this marketplace under `/plugin`.
 
@@ -66,13 +70,13 @@ Both check the same things. The guard in your settings is harder to switch off:
 |---|---|---|---|
 | **A script takes it out of your settings** | The open session keeps it, and you are told. The next one is without it | The same | Needs an administrator |
 | **A script writes `disableAllHooks` into your settings** | Refused in the open session, and you are told | The same | Has no effect |
-| **A project switches it off** | With `disableAllHooks` or `enabledPlugins`. You are not told | With `disableAllHooks` | Not possible |
+| **A project switches it off** | With `disableAllHooks` or `enabledPlugins`. You are told only when it happens in an open session | With `disableAllHooks`. The same | Not possible |
 | **A project you trust changes how Node.js starts** (`NODE_OPTIONS`) | Reaches the plugin | Kept out | Kept out |
-| **Node.js is not on the `PATH`** | What it would check is blocked | Works | Works |
+| **Node.js is not on the `PATH`** | Claude cannot run commands, edit files or use skills until it is | Works | Works |
 
 When your settings have a guard as well, the plugin leaves the work to that one. A guard that only a project has does not count, so then both check, and you can be asked twice.
 
-When Claude Code could not install what the plugin needs, it stops what it cannot check, and says how to repair it.
+If Claude Code could not install the packages that the plugin needs, the plugin stops what it cannot check, and says how to repair it.
 
 ## What it does
 
@@ -124,10 +128,12 @@ patient-zero install-guard --ai     # run it again without --ai to turn it off
 
 Before you are asked about something new or changed, Claude Code reads its files and adds any concerns to the question. It cannot answer the question for you. It sends the contents of the files to Anthropic through your own login and counts towards your plan. A question can take up to a minute longer. `--ai-command` asks your own model instead. [Details and limits](SKILLS.md#the-second-opinion-in-the-guard).
 
+The plugin has no switch for this. Install patient-zero with npm and run the command above. The plugin then leaves the work to that guard.
+
 ## Limits
 
 - **A plugin or MCP server you install yourself can start before patient-zero sees it**, because Claude Code has no event for that. Run `patient-zero check` first. You are told about unapproved and changed ones when a session starts.
-- **A project can switch off all hooks in its own settings**, this guard included. `check` reports that setting. To prevent that, run `patient-zero install-guard --managed` as administrator.
+- **A project can switch off all hooks in its own settings**, this guard included, or only the plugin. `check` reports both. To prevent that, run `patient-zero install-guard --managed` as administrator.
 - **A script that Claude writes and runs can change your files, the guard's included.** An approval it adds does not count, and when it takes the guard out, the open session keeps it and tells you. A program written against patient-zero can get around both. [Details](SKILLS.md#when-a-script-changes-the-guard-or-the-approvals).
 - **Once a malicious mod is running, the guard cannot be relied on.** It can overrule the guard and hide its warnings. With `--managed` it can do neither, but it still runs with your rights and can change any of your files, its own approval included. So check first. [Details](SKILLS.md#mods).
 - **Without anyone to ask**, such as in `claude -p` scripts, anything you have not approved is refused.

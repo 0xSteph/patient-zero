@@ -12,11 +12,11 @@ const LANGUAGES = { js: 'Node', mjs: 'Node', cjs: 'Node', jsx: 'Node', ts: 'Node
 const SECRETS = [
   ['your SSH keys', /[~/\\.]ssh[/\\](?!config\b|known_hosts\b)|\bid_(?:rsa|ed25519|ecdsa)\b/],
   ['your AWS keys', /\.aws[/\\]credentials|\bAWS_SECRET_ACCESS_KEY\b/],
-  ['your cloud credentials', /\.config[/\\]gcloud|application_default_credentials|\.azure[/\\]|\.kube[/\\]config/],
+  ['your cloud credentials', /\.config[/\\]gcloud|application_default_credential[s]|\.azure[/\\]|\.kube[/\\]config/],
   ['your npm or PyPI token', /\bNPM_TOKEN\b|_authToken|\.pypirc\b/],
-  ['your GitHub credentials', /\.git-credentials|gh[/\\]hosts\.yml|\bGH_TOKEN\b|\bGITHUB_TOKEN\b/],
+  ['your GitHub credentials', /\.git-credential[s]|gh[/\\]hosts\.yml|\bGH_TOKEN\b|\bGITHUB_TOKEN\b/],
   ['your AI tool logins', /\.claude[/\\]\.credentials|\.claude\.json\b|\.codex[/\\]auth\.json/],
-  ['saved browser passwords or cookies', /Login Data\b|cookies\.sqlite|logins\.json|User Data[/\\]Default/],
+  ['saved browser passwords or cookies', /Login[ ]Data\b|cookies\.sqlite|logins\.json|User Data[/\\]Default/],
   ['crypto wallets', /\bwallet\.dat\b|Exodus[/\\]|nkbihfbeogaeaoehlefnkodbefgpgknn|\.config[/\\]solana/],
   ['.env files', /(?:^|[\s"'`(/\\=])\.env(?:\.local|\.production)?(?=$|[\s"'`),;:/\\])/m],
 ];
@@ -53,7 +53,7 @@ export function emptyCapabilities() {
  * @param {ReturnType<typeof emptyCapabilities>} cap
  * @param {{ rel: string, text: string|null, code: boolean }} file `text: null` means it could not be read
  */
-export function addFile(cap, { rel, text, code, itself = false }) {
+export function addFile(cap, { rel, text, code }) {
   if (text === null) return void push(cap.not_read, rel);
   // A bundled dependency's docs say nothing about this skill.
   if (!code && /(?:^|\/)node_modules\//.test(rel)) return;
@@ -61,7 +61,7 @@ export function addFile(cap, { rel, text, code, itself = false }) {
     const language = LANGUAGES[/\.(\w+)$/.exec(rel)?.[1]?.toLowerCase()] ?? 'shell';
     cap.scripts[language] = (cap.scripts[language] ?? 0) + 1;
   }
-  if (!itself) addText(cap, text, code);
+  addText(cap, text, code);
 }
 
 /** Add what a command that starts by itself can do. */

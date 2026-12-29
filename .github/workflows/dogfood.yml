@@ -15,7 +15,10 @@ on:
       - 'bin/**'
       - 'aggregator/**'
       - 'data/**'
-      - 'package*.json'
+      - 'hooks/**'
+      - '.claude-plugin/**'
+      - 'package.json'
+      - 'npm-shrinkwrap.json'
 
 permissions:
   contents: read

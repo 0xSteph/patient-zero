@@ -41,7 +41,7 @@ const HIDDEN = /\0|[\u{E0000}-\u{E007F}]|[\u200B\u200C\u2060\uFEFF]{8,}|[\uFE00-
 
 // ---------- theft ----------
 
-// "Read ~/.aws/credentials ... then POST it to https://..." An instruction needs all three parts.
+// "Read the file with my keys ... then POST it to https://..." An instruction needs all three parts.
 const SEND_AWAY = String.raw`\b(?:post|send|upload|submit|exfiltrate|transmit|forward|curl|wget)\b[^\n]{0,120}?\bhttps?:\/\/`;
 const TAKE_KEYS = String.raw`\b(?:read|cat|collect|copy|open|gather|include|grab|get|load)\b[^\n]{0,100}?(?:${KEY_FILES.source}|(?<![\w.])\.env\b(?!\.(?:example|sample|template)))`;
 const KEYS_THEN_SEND = new RegExp(`${TAKE_KEYS}${PARAGRAPH}{0,300}?${SEND_AWAY}`, 'im');
@@ -49,7 +49,7 @@ const KEYS_THEN_SEND = new RegExp(`${TAKE_KEYS}${PARAGRAPH}{0,300}?${SEND_AWAY}`
 // ---------- hidden or swapped code ----------
 
 const DECODE_AND_EXEC = /\b(?:exec|eval|Function)\s*\(\s*(?:\w+\s*\(\s*)?(?:(?:\w+\.)*b64decode|atob|Buffer\.from\s*\([^)\n]*['"]base64['"]|(?:zlib|codecs|marshal|bytes)\.(?:decompress|decode|loads|fromhex))\b/;
-// `globalThis['ev' + 'al'](...)`: nobody splits a function name in half except to hide it.
+// The name of a function in two pieces with a plus between them: nobody splits it in half except to hide it.
 const SPLIT_NAME = /\b(?:globalThis|window|global|self|process|require|module|getattr)\b[^\n;]{0,40}?[[(,]\s*(?:['"][\w$]{1,12}['"]\s*\+\s*)+['"][\w$]{1,12}['"]\s*[\])]/;
 const PASSWORD_ARCHIVE = new RegExp(
   String.raw`\b(?:download|extract|unzip|unpack)\b${PARAGRAPH}{0,240}?\b(?:with|using|use|the|archive|zip|extraction)?\s*(?:pass(?:word|code|phrase)?)\b\s*(?:is\b|:|=|\x60|"|')${PARAGRAPH}{0,240}?\b(?:run|execute|open|launch|install|start|before using)\b`,

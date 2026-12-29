@@ -28,7 +28,7 @@ import { approve, approveExisting, askInTerminal, needPerson, revoke, sealExisti
 import { describe } from '../src/capabilities.js';
 import { claudeDirFrom, otherClaudeDir, useClaudeDir } from '../src/claude-dir.js';
 import { assertPermanent, hasGuard, installGuard, MIN_CLAUDE_CODE, removeGuard } from '../src/guard-installer.js';
-import { forPlugin } from '../src/guard-plugin.js';
+import { startedAs, withCommand } from '../src/guard-plugin.js';
 import { realHome, runGuard } from '../src/guard-run.js';
 import { forgetRemoval, rememberRemoval } from '../src/guard-watch.js';
 import { checkStarted, judgeFolder } from '../src/judge.js';
@@ -431,7 +431,9 @@ async function runCheck(source, opts) {
 }
 
 /** Only when asked for: it sends file contents to a model. */
-const wantsAi = (opts) => Boolean(opts.ai || opts.aiCommand || opts.aiModel);
+function wantsAi(opts) {
+  return Boolean(opts.ai || opts.aiCommand || opts.aiModel);
+}
 
 async function secondOpinion(texts, opts) {
   if (!wantsAi(opts)) return null;
@@ -443,9 +445,13 @@ async function secondOpinion(texts, opts) {
 
 // ---------- approvals ----------
 
-/** Someone who started this with npx has no `patient-zero` to type. */
+/** Someone who started this with npx, or out of the plugin, has no `patient-zero` to type. */
+function toType(text) {
+  return withCommand(text, startedAs(fileURLToPath(import.meta.url)));
+}
+
 function print(text) {
-  process.stdout.write(process.env.npm_command === 'exec' ? forPlugin(text) : text);
+  process.stdout.write(toType(text));
 }
 
 /** Run a command that changes or shows approvals, with one place for errors. */
@@ -455,7 +461,7 @@ function approvalCommand(fn) {
       findClaudeDir();
       await fn(...args);
     } catch (err) {
-      process.stderr.write(pc.red(`patient-zero: ${printable(err.message)}\n`));
+      process.stderr.write(pc.red(toType(`patient-zero: ${printable(err.message)}\n`)));
       process.exitCode = EXIT_ERROR;
     }
   };
@@ -463,6 +469,7 @@ function approvalCommand(fn) {
 
 async function runApprove(name, opts) {
   if (Boolean(name) === Boolean(opts.installed)) throw new Error('name what you want to approve, or use --installed for everything that is already here');
+  if (opts.installed && wantsAi(opts)) throw new Error('--ai is for one name at a time, and not for --installed');
   if (opts.installed) return runApproveInstalled(opts);
   const { iocs } = await loadIocs({ offline: Boolean(opts.offline) });
   const count = await approve(name, iocs, { home: realHome(), cwd: process.cwd(), codexHome: codexHome(), print, review: (texts) => secondOpinion(texts, opts), online: !opts.offline });

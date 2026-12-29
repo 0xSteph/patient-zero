@@ -1,8 +1,8 @@
 import { homedir, userInfo } from 'node:os';
 import path from 'node:path';
 import { mentionOf, useClaudeDir } from './claude-dir.js';
-import { forPlugin, guardedEdit, hasPackages, pluginPlace } from './guard-plugin.js';
-import { forgetWarning, readWarning, settingsChanged, standsAside, startWatching, warningFile, warningNow } from './guard-watch.js';
+import { guardedEdit, hasPackages, pluginCommand, pluginPlace, withCommand } from './guard-plugin.js';
+import { readWarning, settingsChanged, standsAside, startWatching, warningFile, warningNow, warningSaid } from './guard-watch.js';
 
 /**
  * Entry point for the hooks of Claude Code, and of Codex with `--agent codex`. Everything heavy is
@@ -185,15 +185,14 @@ async function readInput() {
  * nobody is told, so a mistake in here must never do that.
  */
 async function aboutSettings(name, event, where, finish) {
-  const { home } = where;
   try {
     if (name === 'ConfigChange') {
       const wrong = await settingsChanged(event, where);
       return finish(wrong ? 2 : 0, process.stderr, wrong);
     }
     // Others can have files watched too.
-    const warning = path.relative(event.file_path ?? '', warningFile(home, event.session_id) ?? '/') === '' ? readWarning(home, event.session_id) : null;
-    return finish(0, process.stdout, warning && JSON.stringify({ systemMessage: warning }));
+    const warning = path.relative(event.file_path ?? '', warningFile(where, event.session_id) ?? '/') === '' ? readWarning(where, event.session_id) : null;
+    return finish(0, process.stdout, warning && { systemMessage: warning });
   } catch {
     return finish(0);
   }
@@ -214,7 +213,9 @@ export async function runGuard(args = []) {
   const offline = args.includes('--offline');
   const plugin = args.includes('--plugin') ? pluginPlace(process.argv[1], home) : undefined;
   const moved = plugin ? plugin.claude : (option(args, '--claude-dir') ?? null);
-  const finish = (code, stream, text) => (text ? stream.write(plugin ? forPlugin(text) : text, () => process.exit(code)) : process.exit(code));
+  const said = (value) => (plugin && typeof value === 'string' ? withCommand(value, pluginCommand(process.argv[1])) : value);
+  /** `what` is a text, or what becomes JSON. */
+  const finish = (code, stream, what) => (what ? stream.write(typeof what === 'string' ? said(what) : JSON.stringify(what, (key, value) => said(value)), () => process.exit(code)) : process.exit(code));
   const name = event.hook_event_name ?? 'PreToolUse';
   const where = { home, moved, project: process.env.CLAUDE_PROJECT_DIR || event.cwd, managedDir: option(args, '--managed-dir'), ownPlugin: plugin };
   if (plugin && (await standsAside(event, where))) return finish(0);
@@ -223,15 +224,16 @@ export async function runGuard(args = []) {
   const warning = name === 'PreToolUse' && !event.agent_id ? await warningNow(event, where) : null;
   /** Let it go on, or ask, and say what is waiting to be said. */
   const answer = (doc) => {
-    if (!warning) return finish(0, process.stdout, doc && JSON.stringify(doc));
-    forgetWarning(home, event.session_id);
-    return finish(0, process.stdout, JSON.stringify({ ...doc, systemMessage: warning }));
+    if (!warning) return finish(0, process.stdout, doc);
+    warningSaid(event, where, warning);
+    return finish(0, process.stdout, { ...doc, systemMessage: warning });
   };
   const toAsk = (reason) => ({ hookSpecificOutput: { hookEventName: name, permissionDecision: 'ask', permissionDecisionReason: reason } });
   const edit = plugin && name === 'PreToolUse' ? guardedEdit(event, where) : null;
   // Without permission prompts, nobody would be asked.
   if (edit) return edit.block || event.permission_mode === 'bypassPermissions' ? finish(2, process.stderr, `${edit.block ?? edit.ask}\n`) : answer(toAsk(edit.ask));
-  if (!isRelevant(event, moved, home)) return answer();
+  // One that is started from a folder of its own can be anywhere.
+  if (!isRelevant(event, plugin && !plugin.id ? [moved, plugin.dir] : moved, home)) return answer();
   useClaudeDir(home, moved);
 
   // Decide before Claude Code gives up waiting: older versions let the call through on a timeout.
@@ -240,7 +242,7 @@ export async function runGuard(args = []) {
 
   const needsRules = !name.startsWith('PostToolUse');
   if (plugin && needsRules && !hasPackages()) {
-    if (name === 'SessionStart') return finish(0, process.stdout, JSON.stringify({ systemMessage: `patient-zero: WARNING. It cannot check anything, and stops what it would check: ${INCOMPLETE}` }));
+    if (name === 'SessionStart') return finish(0, process.stdout, { systemMessage: `patient-zero: WARNING. It cannot check anything, and stops what it would check: ${INCOMPLETE}` });
     return finish(2, process.stderr, `patient-zero could not check this, so it was stopped: ${INCOMPLETE} Tell the user.\n`);
   }
   try {
@@ -254,7 +256,7 @@ export async function runGuard(args = []) {
       const notice = await guard.sessionNotice({ home, cwd: event.cwd ?? process.cwd(), sessionId: event.session_id, env: process.env, iocs, transcript: event.transcript_path, timeUp: () => timeUp, ownPlugin: plugin }).catch(() => null);
       const { notice: about, watch } = await startWatching(event, where).catch(() => ({}));
       const systemMessage = [about, notice].filter(Boolean).join('\n');
-      return finish(0, process.stdout, (systemMessage || watch) && JSON.stringify({ ...(systemMessage && { systemMessage }), ...(watch && { hookSpecificOutput: { hookEventName: name, watchPaths: [watch] } }) }));
+      return finish(0, process.stdout, (systemMessage || watch) && { ...(systemMessage && { systemMessage }), ...(watch && { hookSpecificOutput: { hookEventName: name, watchPaths: [watch] } }) });
     }
     // The usual cache folder is named by an environment variable, which a project could point at its own files.
     const { iocs } = needsRules ? await (await import('./ioc-loader.js')).loadIocs({ ...lists, atOnce: true }) : { iocs: null };
@@ -262,7 +264,7 @@ export async function runGuard(args = []) {
     // Claude Code does not wait for this event, so this is the time to use a slow network.
     if (!needsRules && !offline) await (await import('./ioc-loader.js')).refreshIocs({ cacheDir: lists.cacheDir });
     // A typed command is answered to the person, and this form shows them the reason without the hook's file path.
-    if (decision === 'block' && name === 'UserPromptExpansion') return finish(0, process.stdout, JSON.stringify({ decision: 'block', reason }));
+    if (decision === 'block' && name === 'UserPromptExpansion') return finish(0, process.stdout, { decision: 'block', reason });
     if (decision === 'block') return finish(2, process.stderr, `${reason}\n`);
     return answer(decision === 'ask' ? toAsk(reason) : undefined);
   } catch (err) {

@@ -948,12 +948,14 @@ const onlyMentions = (command) => isHarmless({ ...command, words: command.words.
  * @param {string|Script} command
  * @param {string} [cwd]
  * @param {string[]} [clis] agents whose own command line counts: `claude`, `codex`
+ * @param {string|null} [plugin] what the settings call the plugin of patient-zero, when that is what runs
  * @returns {Array<{ kind: 'source'|'plugin'|'mcp'|'opaque'|'removal', value: string, command?: string, env?: Object, ref?: string, catalogue?: boolean, clone?: boolean, marketplace?: string, cli?: string }>}
  *   `removal` takes the plugin of patient-zero away. `ref` is the branch, tag or commit the command asks for. `catalogue` marks a plugin marketplace, and
  *   `marketplace` is the one a plugin is taken from, and `cli` the agent a plugin or server is added to. `clone` marks a repository that git puts in a folder for
  *   skills, which can also be one of another kind
  */
-export function agentInstalls(command, cwd = '', clis = ['claude']) {
+export function agentInstalls(command, cwd = '', clis = ['claude'], plugin = null) {
+  const market = plugin?.split('@').pop().toLowerCase();
   const found = [];
   for (const part of nestedCommands(command)) for (const value of skillInstallSources(part)) found.push({ kind: 'source', value });
   const values = variablesIn(command);
@@ -977,7 +979,7 @@ export function agentInstalls(command, cwd = '', clis = ['claude']) {
         if (value) found.push({ kind: 'source', value, ref: optionValue(words, i + 3, ['--pin', '--ref']) });
       } else if (/^claw(?:d)?hub$/.test(name) && /^(?:install|add)$/.test(at(i + 1))) {
         for (const value of positionals(words, i + 2)) found.push({ kind: 'opaque', value });
-      } else if (own) found.push(...cliInstalls(words, i, name.replace(/\.js$|-code$/, '')));
+      } else if (own) found.push(...cliInstalls(words, i, name.replace(/\.js$|-code$/, ''), market));
       else if (script) found.push(...skillInstaller(words, i + 1));
       else if (name === 'git' || name === 'gh') {
         const cloned = clonedBy(words.slice(i));
@@ -990,7 +992,7 @@ export function agentInstalls(command, cwd = '', clis = ['claude']) {
 }
 
 /** `claude` or `codex` at position `i`, adding a plugin, a marketplace or an MCP server to itself. */
-function cliInstalls(words, i, cli) {
+function cliInstalls(words, i, cli, market) {
   const at = (n) => words[n] ?? '';
   if (cli === 'codex') {
     const plain = codexWords(words, i + 1);
@@ -1009,17 +1011,21 @@ function cliInstalls(words, i, cli) {
     }
     return sub === 'mcp' && said[0] === 'add' ? serverAdded(words, rest[0].at + 1, cli) : [];
   }
-  const sub = i + 1;
+  // Options can stand in front, each with at most one value: `claude --model opus plugin ...`
+  let sub = i + 1;
+  while (at(sub).startsWith('-')) sub += !at(sub + 1) || /^(?:-|plugins?$|mcp$)/.test(at(sub + 1)) ? 1 : 2;
   if (/^plugins?$/.test(at(sub))) {
     if (at(sub + 1) === 'marketplace' && at(sub + 2) === 'add') {
       const [value] = positionals(words, sub + 3);
       return value ? [{ kind: 'source', value, catalogue: true, ref: undefined, cli }] : [];
     }
-    // Without a name, or with an option for all of them, this one is among them.
-    const off = /^(?:disable|uninstall|remove)$/.test(at(sub + 1)) ? sub + 2 : at(sub + 1) === 'marketplace' && /^(?:remove|rm)$/.test(at(sub + 2)) ? sub + 3 : null;
+    const off = /^(?:disable|uninstall|remove|rm)$/.test(at(sub + 1)) ? sub + 2 : at(sub + 1) === 'marketplace' && /^(?:remove|rm)$/.test(at(sub + 2)) ? sub + 3 : null;
     if (off !== null) {
+      if (/^(?:-h|--help)$/.test(at(off))) return [];
       const named = positionals(words, off);
-      return named.length === 0 || named.some((n) => /^patient-zero(?:@|$)|[$`*?[{]/i.test(n)) || words.slice(off).some((w) => /^(?:-a|--all)$/.test(w)) ? [{ kind: 'removal', value: named[0] ?? 'all plugins', cli }] : [];
+      const isThis = (n) => /^patient-zero(?:@|$)|[$`*?[{]/i.test(n) || (off === sub + 3 && n.toLowerCase() === market);
+      // Without a name, or with an option for all of them, this one is among them.
+      return named.length === 0 || named.some(isThis) || words.slice(off).some((w) => /^(?:-a|--all)$/.test(w)) ? [{ kind: 'removal', value: named[0] ?? 'all plugins', cli }] : [];
     }
     if (/^(?:install|i)$/.test(at(sub + 1))) return positionals(words, sub + 2).map((value) => ({ kind: 'plugin', value, marketplace: optionValue(words, sub + 2, ['--marketplace']), cli }));
   } else if (at(sub) === 'mcp' && /^add(?:-json)?$/.test(at(sub + 1))) return serverAdded(words, sub + 2, cli);

@@ -86,7 +86,7 @@ export function missingHooks(settings) {
  * telling anyone, which is worse than having no guard.
  */
 export function assertPermanent(guardPath, command) {
-  if (/[\\/]_npx[\\/]|[\\/]dlx-/.test(guardPath)) throw new Error(`the guard needs a permanent install. Run \`npm install -g patient-zero\`, then \`${command}\`.`);
+  if (/[\\/]_npx[\\/]|[\\/]dlx-|[\\/]plugins[\\/]cache[\\/]/.test(guardPath)) throw new Error(`the guard needs a permanent install. Run \`npm install -g patient-zero\`, then \`${command}\`.`);
 }
 
 /**

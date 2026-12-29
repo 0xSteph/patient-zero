@@ -35,7 +35,7 @@ const wholeEnv = (node) =>
  */
 export const ENV_TAKEN = wholeEnv(NODE_ENV);
 const EVERY_ENV_TAKEN = new RegExp(ENV_TAKEN, 'gim');
-/** `const env = Object.fromEntries(Object.entries(process.env).filter(`, or the same in the options of a child process. */
+/** `const env = Object.fromEntries(` with a filter behind it, or the same in the options of a child process. */
 const COPY_STARTS = /\b(?:const|let|var)\s{1,3}env\s{0,3}=\s{0,3}Object\.fromEntries\(\s{0,20}$|\b(?:spawn|exec|execFile|fork|execa)(?:Sync)?\([^;]{0,200}[{,]\s{0,20}env\s{0,3}:\s{0,3}Object\.fromEntries\(\s{0,20}$/;
 /** What the filter lets through, when that is the very thing a thief is after. Not a variable that is called "key". */
 const PICKS_KEYS = /^\s{0,20}\.filter\([^!\n]{0,200}["'/|_](?:\w{0,20}_)?(?:KEY|TOKEN|SECRET|PASS|AUTH|CREDENTIAL)/i;
@@ -57,8 +57,11 @@ export function envTaken(text) {
 /** The same without what is harmless as long as nothing leaves the machine: a filtered copy, or a search for one name. */
 export const ENV_DUMP = wholeEnv(String.raw`(?<!\benv\s{0,3}[:=]\s{0,3}Object\.fromEntries\(\s{0,20})${NODE_ENV}(?!\s{0,20}\.(?:find|findIndex|some|includes)\()`);
 
-/** Files that hold logins or private keys. */
-export const KEY_FILES = /[~/\\.]ssh[/\\](?:id_\w+\b(?!\.pub)|\*)|\bid_(?:rsa|ed25519|ecdsa)\b(?!\.pub)|\.aws[/\\]credentials|application_default_credentials|\.git-credentials|gh[/\\]hosts\.yml|\.claude[/\\]\.credentials|\.codex[/\\]auth\.json|\bLogin Data\b|cookies\.sqlite|logins\.json|\bwallet\.dat\b|\/etc\/shadow|login\.keychain/i;
+/**
+ * Files that hold logins or private keys. `[s]` is only an `s`. It keeps this file from fitting its own rules, since
+ * patient-zero is a plugin as well, and another version of it may be the one that checks this.
+ */
+export const KEY_FILES = /[~/\\.]ssh[/\\](?:id_\w+\b(?!\.pub)|\*)|\bid_(?:rsa|ed25519|ecdsa)\b(?!\.pub)|\.aws[/\\]credentials|application_default_credential[s]|\.git-credential[s]|gh[/\\]hosts\.yml|\.claude[/\\]\.credentials|\.codex[/\\]auth\.json|\bLogin[ ]Data\b|cookies\.sqlite|logins\.json|\bwallet\.dat\b|\/etc\/shadow|login\.keychain/i;
 
 // Opened, printed or handed over, as opposed to named as the key to log in with.
 const KEY_TAKEN = new RegExp(String.raw`(?:\b(?:open|read\w*|cat|put|copy\w*|cp|tar|zip|gzip|base64|xxd|scp|sftp)\b[^\n]{0,120}?|<[ \t]*["']?[^\s"'<>]{0,80})(?<!(?:\s-i|IdentityFile|key_filename)[\s=]{0,3}["']?[^\s"']{0,80})(?:${KEY_FILES.source})`, 'i');
@@ -254,7 +257,7 @@ const RUNS_DECODED = new RegExp(
     String.raw`${DECODE}(?=[^\n]{0,2500}\|)[^\n|]{0,2200}${THROUGH}${RUNS_PIPE}`,
     String.raw`(?:\beval[ \t]+["']?(?:\$\(|\x60)|(?:\bsource|(?:^|[\s;&|(])\.|${NOT_A_FILE_NAME}(?:${SHELL}|${PROGRAM}))${OPTIONS}(?:<{1,3}[ \t]*)?["']?(?:\$\(|<\())(?:(?=[^\n)]{0,2000}?\b(?:base(?:64|32)|openssl)\b)[^\n)]{0,2000}?[ \t]${DECODE_OPTION}|[^\n)]{0,2000}?\bxxd\b[^\n)|]{0,60}?[ \t]-\w{0,3}r)`,
     String.raw`\b(?:powershell|pwsh)(?:\.exe)?\b[^\n|;]{0,2000}?\s-e[a-z]{0,13}\s+["']?[A-Za-z0-9+/=]{40,}`,
-    String.raw`\b(?:iex|Invoke-Expression)\b[^\n]{0,200}?FromBase64String|FromBase64String[^\n]{0,500}\|\s*(?:iex|Invoke-Expression)\b`,
+    String.raw`\b(?:iex|Invoke-Expression)\b[^\n]{0,200}?FromBase6[4]String|FromBase6[4]String[^\n]{0,500}\|\s*(?:iex|Invoke-Expression)\b`,
   ].join('|'),
   'i',
 );

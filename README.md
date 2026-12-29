@@ -82,16 +82,16 @@ You need [Claude Code](https://code.claude.com/docs) 2.1.332 or later, and Node.
 /plugin install patient-zero --marketplace 0xSteph/patient-zero
 ```
 
-It asks once about each skill, plugin and MCP server you already have. To approve all that pass the check in one go, run `npx patient-zero@latest approve --installed` in a terminal.
+It asks once about each skill, plugin and MCP server you already have. To approve all that pass the check in one go, open a terminal in your home folder and run `npx patient-zero@latest approve --installed`.
 
-**Or in your settings.** This guard is [harder to switch off](docs/GUARD.md#plugin-or-settings), and approves what you have and what passes the check right away. Restart Claude Code afterwards:
+**Or in your settings.** This guard is [harder to switch off](docs/GUARD.md#plugin-or-settings), and right away approves everything you already have that passes the check. Restart Claude Code afterwards:
 
 ```sh
 npm install -g patient-zero
 patient-zero install-guard
 ```
 
-Either way, it stays quiet about what you approved, until something changes. With the plugin, write `npx patient-zero@latest` in place of `patient-zero`:
+Either way, it stays quiet about what you approved, until something changes. These commands are for the npm package. With the plugin, write `npx patient-zero@latest` in place of `patient-zero`, but not inside a project you don't trust, because npm follows the settings of the project it is in:
 
 ```sh
 patient-zero approvals              # what you have approved
@@ -157,7 +157,7 @@ The rules were written with the Trail of Bits samples at hand, so that row does 
 
 - **It is not antivirus or a sandbox.** "No known threats" means exactly that, not that something is safe.
 - **A plugin or MCP server that you install yourself can start before it is checked**, because Claude Code has no event for that. Run `check` first.
-- **A project can switch off all hooks in its settings**, this guard included, or only the plugin. `install-guard --managed` prevents both.
+- **A project can switch off all hooks in its settings**, this guard included. It can also switch off only the plugin. `check` reports both, and `install-guard --managed` keeps the guard on.
 - **A malicious [mod](docs/SKILLS.md#mods) that is already running can overrule the guard**, and a program written against patient-zero can get around it.
 - **It does not look for ordinary vulnerabilities** (CVEs). Use `npm audit` or [OSV-Scanner](https://github.com/google/osv-scanner) for those.
 
@@ -166,6 +166,7 @@ The rules were written with the Trail of Bits samples at hand, so that row does 
 ## Stop npm supply chain attacks too
 
 ```sh
+npm install -g patient-zero
 patient-zero install <package>
 ```
 

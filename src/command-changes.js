@@ -49,9 +49,11 @@ const SETTINGS_FILE = /\bsettings(?:\.local)?\.json/i;
 /** Does code name a file with settings? */
 const namesSettings = (text) => (/\.claude\b(?!\.json)|CLAUDE_CONFIG_DIR/i.test(text) && SETTINGS_FILE.test(text)) || /\.claude\.json|managed-(?:settings|mcp)/i.test(text);
 /** Is there anything in a word that can be the path of a file that matters? `~1` is in the short names of Windows. */
-const MATTERS = /settings|managed|\.claude|patient|~\d|[*?[{$`%]/i;
+const MATTERS = /settings|installed_plugins|known_marketplaces|managed|\.claude|patient|~\d|[*?[{$`%]/i;
 /** In code, where the plugin of the guard is, and what says that it is there. */
-const NAMES_PLUGIN = /plugins\W{1,9}(?:cache|marketplaces)\W{1,9}patient-zero|(?:installed_plugins|known_marketplaces)\.json/i;
+const NAMES_PLUGIN = /\.claude\W{1,9}plugins(?:\W{1,9}(?:cache|marketplaces))?[\\/]?["'`]|plugins\W{1,9}(?:cache|marketplaces)\W{1,9}(?:[\w.-]{1,99}\W{1,9})?patient-zero|(?:installed_plugins|known_marketplaces)\.json/i;
+/** Names in there that `find` can look for from a folder above. */
+const PLUGIN_FILES = ['plugins', 'cache', 'patient-zero', 'guard.js', 'guard-run.js', 'hooks.json', 'installed_plugins.json', 'known_marketplaces.json'];
 const NAMES_GUARD = /\.patient-zero\b/i;
 /** A path, also behind an option or `NAME=`. A text with spaces in it that starts another way is no path. */
 const IS_PATH = /^\S*$|^(?:-[\w-]*[:=]?|\w+=)?(?:[~$\\/.]|[A-Za-z]:[\\/])/;
@@ -437,7 +439,7 @@ export async function changesIn(command, { cwd, home, own, ownPlugin }) {
       const [guard, claude] = [places.guard(place), places.claude(place)];
       if (guard === 'named' || (guard && names.length > 0 && hits(['.patient-zero', 'approvals.json']))) reachesGuard('changes');
       else if (guard && names.length === 0 && removes) reachesGuard('covers');
-      if (removes && all && places.plugin(place)) inSettings(from);
+      if (places.plugin(place) || (ownPlugin && claude === 'home' && names.length > 0 && hits(PLUGIN_FILES))) inSettings(from);
       if (leavesOut(from, paths, place)) continue;
       // It can also start at the file itself.
       if (places.settings(place) && (all || hits([path.basename(place.full).toLowerCase()]))) inSettings(from);
@@ -467,7 +469,7 @@ export async function changesIn(command, { cwd, home, own, ownPlugin }) {
       for (const p of putTogether([first, ...args].filter((w) => w && w !== what))) {
         for (const place of await places.of(p, folders)) {
           if (places.guard(place) === 'named') reachesGuard('changes');
-          else if (places.settings(place) || ((removes || LISTS.test(program)) && places.claude(place) && (await places.holdsSettings(place.full)))) inSettings(p);
+          else if (places.settings(place) || places.plugin(place) || ((removes || LISTS.test(program)) && places.claude(place) && (await places.holdsSettings(place.full)))) inSettings(p);
         }
       }
     }
@@ -524,7 +526,7 @@ export async function changesIn(command, { cwd, home, own, ownPlugin }) {
       if (how === 'remove') await removed(place, to);
       else if (places.guard(place) === 'named') reachesGuard('changes');
       else if (how === 'unpack') {
-        if (places.claude(place) || places.isHome(place)) inSettings(to, null);
+        if (places.claude(place) || places.isHome(place) || places.plugin(place)) inSettings(to, null);
       } else if (places.settings(place) || places.plugin(place) || (how === 'tree' && places.claude(place) && (await places.holdsSettings(place.full))) || (change.folder && /^(?:home|project)$/.test(places.claude(place)))) inSettings(to);
     }
   };

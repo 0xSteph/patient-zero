@@ -4,7 +4,6 @@ import { homedir } from 'node:os';
 import path from 'node:path';
 import { claudeDir, otherClaudeDir } from '../claude-dir.js';
 import { namesRun, plainPaths, wordsIn } from '../follow.js';
-import { isOwnFile } from '../own-files.js';
 import { follow, holdsSecrets, isLink, leftOut, markLink, onDisk, relativeTo, within } from '../paths.js';
 import { archiveOrProgram, describeMatch, RULES, TEXT_NAME } from '../skill-rules.js';
 import { decodeBase64, decodeText, readings, withoutZeros } from '../text.js';
@@ -46,7 +45,7 @@ const MAX_HASH_BYTES = 64 * 1024 * 1024;
  *   `home: null` limits the scan to `root`. `strict` is for a skill that has not been
  *   installed yet, where a shipped node_modules cannot be the result of a local npm install.
  *   `also` are more folders below `root` that hold skills.
- *   `visit` is called with every file read, as { full, rel, sha256, text, code, itself }. `itself` is for a file of patient-zero. `text` is null
+ *   `visit` is called with every file read, as { full, rel, sha256, text, code }. `text` is null
  *   for files whose contents could not be read, such as archives and compiled code. `again` marks a file that
  *   turned out to be code, and `link` one behind a link that was not followed, of which only the hash is known.
  * @returns `unread` has the links that were not followed, as { path, why }
@@ -369,10 +368,9 @@ async function scanFile(full, rel, matcher, { name, once = new Set(), read = ful
   // Before an install nothing ran here yet, so a cache was made by somebody else, however well it matches.
   // Also when a link gives it another name.
   const secret = holdsSecrets(rel) || holdsSecrets((await realpath(read).catch(() => read)).split(path.sep).join('/'));
-  const itself = code && (await isOwnFile(rel, raw));
-  if (visit && (!ownCache || strict)) visit({ full, rel, sha256, text, code, again, secret, itself });
+  if (visit && (!ownCache || strict)) visit({ full, rel, sha256, text, code, again, secret });
   // What a private file says must not end up in a report.
-  if (!itself) for (const { indicator, ...where } of matches) add(indicator, secret ? { ...where, evidence: '(not shown, as this file can hold secrets)' } : where);
+  for (const { indicator, ...where } of matches) add(indicator, secret ? { ...where, evidence: '(not shown, as this file can hold secrets)' } : where);
   // Saying nothing here would let a file through because nobody could read it.
   return { findings, code, text: (judged && text) || '', errors: unreadable ? [`${full} should be text but could not be read as text`] : [] };
 }

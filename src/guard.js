@@ -187,8 +187,8 @@ async function typedCommand(event, ctx) {
   if (result.decision === 'block') return block(result.reason.replace(FOR_AGENT, 'Delete it unless you know why it does this.'));
   if (result.decision !== 'ask') return result;
   // This hook can stop a command but cannot ask, so typing it a second time is the answer.
-  // A project can have a guard of its own next to the plugin. Each of them has to see it twice.
-  const key = `${result.answer.key}${ctx.ownPlugin ? ' (plugin)' : ''}`;
+  // There can be another guard next to a plugin, in the project or from another marketplace. Each of them has to see it twice.
+  const key = `${result.answer.key}${ctx.ownPlugin ? ` (plugin ${ctx.ownPlugin.dir})` : ''}`;
   if (await typedAgain(ctx.home, key, result.answer.prints.join(), event.session_id)) {
     await kept(updateApprovals(ctx.home, (doc) => void Object.assign(doc.approved, result.answer.records)));
     return ALLOW;
@@ -493,7 +493,7 @@ export async function shellCommand(event, ctx) {
   const changes = await changesIn(command, ctx);
   if (changes.guard === 'changes' || approvesItself(command, ctx.cwd)) return block('patient-zero: only the user can approve skills or change the guard. Tell them what you wanted to do and let them run it in their own terminal.');
 
-  const installs = await each(agentInstalls(command, ctx.cwd, ctx.agent.clis), (i) => checkInstall(i, ctx));
+  const installs = await each(agentInstalls(command, ctx.cwd, ctx.agent.clis, ctx.ownPlugin?.id), (i) => checkInstall(i, ctx));
   installs.push(...(await each(changes.brought, (dir) => checkBrought(dir, ctx))));
   if (changes.guard === 'covers') installs.push(ask('patient-zero: this also covers ~/.patient-zero, where your approvals are kept. Without them you are asked about everything again. Allow it only if you want to change all of these files.'));
   if (changes.settings.length > 0) installs.push(await changedSettings(changes, ctx));
@@ -870,7 +870,7 @@ export async function sessionNotice({ home, cwd, sessionId, env, iocs, transcrip
     }
   }], timeUp);
   const other = await otherAccount(transcript, home);
-  const about = other ? `patient-zero: this session has its settings, skills and plugins in ${clean(other)}, but the guard looks in ${clean(claudeDir(home))}, so it cannot check them well. To change that, open a terminal where CLAUDE_CONFIG_DIR names the first of these (or is not set, for ~/.claude), and run "patient-zero install-guard" with the options you used before.` : null;
+  const about = other ? `patient-zero: this session has its settings, skills and plugins in ${clean(other)}, but the guard looks in ${clean(claudeDir(home))}, so it cannot check them well.${ownPlugin ? '' : ' To change that, open a terminal where CLAUDE_CONFIG_DIR names the first of these (or is not set, for ~/.claude), and run "patient-zero install-guard" with the options you used before.'}` : null;
   const strange = [...Object.values(unsealed).map((v) => `"${clean(v.name)}"`), ...unsealedTrust.map((t) => `trust in "${clean(t)}"`)];
   const more = strange.length > 5 ? ` and ${strange.length - 5} more` : '';
   const forged = strange.length > 0 ? `patient-zero: something other than patient-zero wrote approvals into its file: ${strange.slice(0, 5).join(', ')}${more}. They do not count. A script can do that, and so does an older copy of patient-zero. To settle it, run "patient-zero install-guard" again in your own terminal, with the options you used before.` : null;

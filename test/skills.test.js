@@ -287,6 +287,8 @@ test('guard installer: keeps other settings, is repeatable and removable', () =>
 test('guard installer: refuses a temporary npx copy and never overwrites broken settings', () =>
   withTree({ '.claude/settings.json': '{ oops' }, async (home) => {
     await assert.rejects(installGuard({ home, guardPath: '/home/u/.npm/_npx/abc/node_modules/patient-zero/bin/guard.js' }), /permanent install/);
+    // The folder of a plugin goes away with the next version of it.
+    await assert.rejects(installGuard({ home, guardPath: '/home/u/.claude/plugins/cache/patient-zero/patient-zero/1.0.0/bin/guard.js' }), /permanent install/);
     await assert.rejects(installGuard({ home, guardPath: GUARD }), /not valid JSON/);
     assert.equal(await readFile(path.join(home, '.claude/settings.json'), 'utf8'), '{ oops');
   }));

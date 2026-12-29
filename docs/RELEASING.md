@@ -21,13 +21,13 @@ A release that breaks a command is worse for a security tool than a late one. Ve
     node -e "import('./src/guard-installer.js').then(({ pluginHooks }) => require('fs').writeFileSync('hooks/hooks.json', JSON.stringify({ description: 'Checks skills, plugins and MCP servers before Claude Code uses them', hooks: pluginHooks() }, null, 2) + '\n'))"
     ```
 
-    `.claude-plugin/marketplace.json` on `main` tells Claude Code to get the plugin from npm. People get a new version as soon as it is there, so nothing in that file has to change.
+    `.claude-plugin/marketplace.json` on `main` tells Claude Code to get the plugin from npm. A new version can be installed as soon as it is there, so nothing in that file has to change. People who have the plugin get it when they update.
 
-`npm-shrinkwrap.json` is a `package-lock.json` that goes into the package. Everybody gets exactly these versions, also Claude Code when it installs the plugin.
+`npm-shrinkwrap.json` is a `package-lock.json` that goes into the package. Everybody who installs with npm gets exactly these versions, and so does Claude Code when it installs the plugin.
 
 ## The tag
 
-Merge first, then push the tag `vX.Y.Z` on `main`.
+Merge first, then push the tag `vX.Y.Z` on `main`. Do that right after the merge when README names something new, because people read it on `main`. The first version with the plugin has to be 0.8.0 or later: `.claude-plugin/marketplace.json` asks for that.
 
 If work on a later release has already started, choose "Create a merge commit" and not "Squash". After a squash, git cannot tell that the later branch already has these changes, and reports a conflict in every file that both touched.
 
