@@ -16,7 +16,7 @@ import { within } from './mods.js';
 import { installedPlugins } from './plugin-finder.js';
 import { addedByMarketplace, asLoaded, ENTRY, entriesIn, entrySource, installedEntries, marketplaceSource, pin, pluginEntries } from './plugin-source.js';
 import { checkTree, filesUnder, fingerprint, STARTS, startsPrint } from './repo-check.js';
-import { agentInstalls, guardCommands, isReadOnly, nestedCommands, onlyShows, shellWords, typesIntoClaude } from './shell-commands.js';
+import { agentInstalls, guardCommands, isReadOnly, nestedCommands, onlyShown, shellWords, typesIntoClaude } from './shell-commands.js';
 import { fromPowerShell, parse } from './shell-syntax.js';
 import { findSkill, isBuiltIn, marketplaceOwner, projectFolder, realPath as real } from './skill-finder.js';
 import { fetchSource, parseSource } from './skill-source.js';
@@ -536,11 +536,14 @@ function approvesItself(command, cwd) {
   const parts = nestedCommands(command);
   if (parts.some(({ text }) => /(?:\bpatient-zero(?:@[\w.-]+)?|\bp0|patient-zero[\\/]bin[\\/]cli\.js["']?)\s+(?:approve|trust|install-guard)(?![\w.-])/.test(text))) return true;
   // A made-up event for the guard would be recorded as an answer of the person.
+  let shown = null;
   if (parts.some(({ text, commands }) => {
     const times = (t) => t.match(OWN_CODE)?.length ?? 0;
     const inWords = (list) => list.map((c) => times([...c.words, ...c.input].map((w) => w.text).join(' '))).reduce((a, b) => a + b, 0);
     // `diff` and the like can stand next to anything.
-    return times(text) > 0 && (inWords(commands.filter((c) => !onlyShows(c))) > 0 || inWords(commands.filter(onlyShows)) < times(text));
+    if (times(text) === 0) return false;
+    shown ??= onlyShown(command);
+    return inWords(commands.filter((c) => !shown.has(c))) > 0 || inWords(commands.filter((c) => shown.has(c))) < times(text);
   })) return true;
   if (guardCommands(command, cwd).some((name) => /^(?:approve|trust|install-guard|guard|\?)$/.test(name))) return true;
   // Python can pretend to be a terminal, which is what these commands ask for.

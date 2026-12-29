@@ -9,11 +9,88 @@
  * @typedef {{ tree: object, min: number, max: number, deep: boolean, noDots?: boolean }} Finds plain data, so that two of them can be compared as text
  */
 
-/** What the names end in that fit a regular expression such as `.*\.\(js\|ts\)`, or null when that takes more than a look at its end. */
+/** More ways to write one name than anybody uses. */
+const MAX_NAMES = 100;
+
+/**
+ * Patterns for `-iname` that fit at least the names that this part of a regular expression fits. `^` and `$` are left in it.
+ * @returns {string[]|null} null when that takes more than a look
+ */
+function looseNames(text) {
+  let i = 0;
+  const join = (heads, tails) => {
+    if (heads.length * tails.length > MAX_NAMES) throw new Error('too many');
+    return heads.flatMap((a) => tails.map((b) => a + b));
+  };
+  const one = () => {
+    const sign = text[i];
+    i += 1;
+    if (sign === '(') {
+      if (text[i] === '?' && text.slice(i, i + 2) !== '?:') throw new Error('not known');
+      if (text[i] === '?') i += 2;
+      const inside = some();
+      if (text[i] !== ')') throw new Error('no end');
+      i += 1;
+      return inside;
+    }
+    if (sign === '[') {
+      const [whole] = /^\^?\]?(?:\\.|\[:\w+:\]|[^\]\\])*\]/.exec(text.slice(i)) ?? [];
+      if (!whole) throw new Error('no end');
+      i += whole.length;
+      return [/^\^?[\w.,-]+\]$/.test(whole) ? `[${whole}` : '?'];
+    }
+    if (sign === '.') return ['?'];
+    if (sign !== '\\') return [sign];
+    const next = text[i] ?? '';
+    i += 1;
+    return /[bB<>AzZ]/.test(next) ? [''] : /[\w*?[\]{}\\]/.test(next) || next === '' ? ['?'] : [next];
+  };
+  const row = () => {
+    let out = [''];
+    while (i < text.length && !/[|)]/.test(text[i])) {
+      let own = one();
+      const [times] = /^(?:[*+?]|\{\d*,?\d*\})[?+]?/.exec(text.slice(i)) ?? [''];
+      i += times.length;
+      if (times[0] === '?') own = ['', ...own];
+      else if (times[0] === '+') own = own.map((x) => `${x}*`);
+      else if (times) own = ['*'];
+      out = join(out, own);
+    }
+    return out;
+  };
+  const some = () => {
+    const out = row();
+    while (text[i] === '|') {
+      i += 1;
+      out.push(...row());
+      if (out.length > MAX_NAMES) throw new Error('too many');
+    }
+    return out;
+  };
+  if (text.length > 200) return null;
+  try {
+    const out = some();
+    return i === text.length ? out : null;
+  } catch {
+    return null;
+  }
+}
+
+/** What a regular expression such as `^a.*\.(js|ts)$` stands for, as patterns for the whole name, or null. */
+function asNames(text) {
+  const out = looseNames(text)?.map((name) => {
+    const [, start, own, end] = /^(\^?)(.*?)(\$?)$/s.exec(name);
+    return /[\^$]/.test(own.replace(/\[\^/g, '[')) ? null : `${start ? '' : '*'}${own}${end ? '' : '*'}`.replace(/\*{2,}/g, '*');
+  });
+  return !out || out.some((name) => name === null || name === '*') ? null : out;
+}
+
+/** What the names end in that fit a regular expression for a whole path, such as `.*\.\(js\|ts\)`, or null when that takes more than a look at its end. */
 function endingsOf(pattern) {
   if (/\$[\w({]|[`%]/.test(pattern)) return null;
-  const [, one, more] = /^(?:[^|\\]|\\[^|])*\\\.(?:(\w+)|\\?\((\w+(?:\\?\|\w+)*)\\?\))\$?$/.exec(pattern) ?? [];
-  return one ? [one] : (more?.split(/\\?\|/) ?? null);
+  const [, end] = /^(?:[^|\\]|\\[^|])*?\\\.((?:[^\\/.]|\\[^./])*)$/.exec(pattern) ?? [];
+  // Some kinds write `(` for a letter and `\(` for a bracket, and others the other way round.
+  return end ? (asNames(`^${end.replace(/\\([(|){}])/g, '$1').replace(/\$$/, '')}$`)?.filter((name) => name !== '') ?? null) : null;
 }
 
 /** Tests with one word behind them. What they say depends on the file. */
@@ -140,16 +217,37 @@ export function readFind(words, changes, prints = false) {
   return out;
 }
 
+/** The patterns that `a.{js,ts}` stands for, or null when those are too many. */
+function withoutBraces(text) {
+  let out = [text];
+  for (let n = 0; n < 20 && out.some((t) => t.includes('{')); n += 1) {
+    out = out.flatMap((t) => {
+      const [all, inside] = /\{([^{}]*)\}/.exec(t) ?? [];
+      return all ? inside.split(',').map((part) => t.replace(all, () => part)) : [t];
+    });
+    if (out.length > MAX_NAMES) return null;
+  }
+  return out.some((t) => /[{}]/.test(t)) ? null : [...new Set(out)];
+}
+
 /** Options of `fd` with a value in the next word. After a letter that takes one, the rest of the word is the value. */
-const FD_VALUES = /^(?:-[^tdeESocjC-]*[tdESocj]|--(?:type|max-depth|maxdepth|min-depth|exact-depth|exclude|size|owner|color|threads|changed-within|changed-before|newer|older|max-results|path-separator|ignore-file|format|batch-size|and|max-buffer-time))$/;
+const FD_VALUES = /^(?:-[^tdeESocjC-]*[tdESocj]|--(?:type|max-depth|maxdepth|min-depth|exact-depth|exclude|size|owner|color|threads|changed-within|changed-before|changed-after|change-newer-than|change-older-than|newer|older|max-results|path-separator|ignore-file|format|batch-size|and|max-buffer-time))$/;
 const FD_ENDING = /^(?:-[^tdeESocjC-]*e|--extension(?==|$))=?(.+)?$/s;
 const FD_FOLDER = /^(?:-[^tdeESocjC-]*C|--(?:base-directory|search-path)(?==|$))=?(.+)?$/s;
+
+/** With `-p '\.claude/skills'`, all that is in this folder fits as well. */
+function folderIn(pattern) {
+  const text = pattern.replace(/^\^|^.*\.\*\//, '');
+  const [plain] = /^(?:[\w.@/-]|\\\.)*/.exec(text);
+  // In `src/.*js` only the folder is plain.
+  return (plain === text ? plain : plain.replace(/[^/]*$/, '')).replace(/\\/g, '').replace(/\/$/, '') || null;
+}
 
 /**
  * The words of `fd` in front of `-x`. The first one that belongs to no option is the pattern, and folders come behind it.
  * @param {string[]} words
- * @returns {{ patterns: string[]|null, folders: string[], endings: string[], hidden: boolean }} a name has to fit one of the `patterns` for
- *   `-iname`, which are null when nobody can tell. `hidden` when it goes into folders with a dot in front as well
+ * @returns {{ patterns: string[]|null, folders: string[], endings: string[], under: string|null, hidden: boolean }} a name has to fit one of the `patterns` for
+ *   `-iname`, which are null when nobody can tell. All in the folder `under` fits too. `hidden` when it goes into folders with a dot in front as well
  */
 export function readFd(words) {
   const [endings, bases, free] = [[], [], []];
@@ -172,22 +270,18 @@ export function readFd(words) {
   const [asked = '', ...folders] = free;
   // One with a slash is a mistake, and only the shell knows how many words a variable is.
   const isOpen = /\$[\w({]|`/.test(asked);
-  if (isOpen || /\/|^~|^[a-z]:/i.test(asked)) folders.push(asked);
+  const isFolder = !isPath && /\/|^~|^[a-z]:/i.test(asked);
+  if (isOpen && folders.length === 0) folders.push('.');
+  if (isOpen || isFolder) folders.push(asked);
   const isAny = /^(?:\.|\^|\.\*)?$/.test(asked) && !isFixed;
-  const patterns = isAny || isPath || isOpen || asked.includes('/') ? null : isGlob ? [asked] : isFixed ? [`*${asked}*`] : asNames(asked);
+  // With `-p` it has to fit the whole path, so the part behind the last `/` is about the name.
+  const [, front, own] = /^(.*\/)?([^/]*)$/s.exec(asked);
+  const part = isPath ? own : asked;
+  const isWhole = isPath && (!front || !own || /[[({]/.test(front));
+  const patterns = isAny || isOpen || isFolder || isWhole ? null : isGlob ? withoutBraces(part) : isFixed ? [`${front ? '' : '*'}${part}*`] : asNames(front ? `^${part}` : part);
   const all = [...folders, ...bases.flatMap((base) => (folders.length > 0 ? folders.map((f) => `${base}/${f}`) : [base]))];
-  return { patterns, folders: all, endings, hidden: hidden || isOpen };
-}
-
-/** What a plain regular expression such as `^a.*\.(js|ts)$` stands for, as patterns for the whole name, or null. */
-function asNames(text) {
-  const [, head = '', inside = text, tail = ''] = /^([^()]*)\(([^()]*)\)([^()]*)$/.exec(text) ?? [];
-  const parts = inside.split('|');
-  if ([head, tail, ...parts].some((part) => !/^\^?(?:\\[.\-_]|[\w@ ,=.-]|\.\*)*\$?$/.test(part))) return null;
-  return parts.map((part) => {
-    const [, start, own, end] = /^(\^?)(.*?)(\$?)$/s.exec(head + part + tail);
-    return `${start ? '' : '*'}${own.replace(/\\(.)|\.\*|\./g, (x, letter) => letter ?? (x === '.' ? '?' : '*'))}${end ? '' : '*'}`;
-  });
+  // `-e $EXT` can be anything.
+  return { patterns, folders: all, endings: endings.some((e) => /[$`]/.test(e)) ? [] : endings, under: isPath && !isGlob && !asked.endsWith('$') ? folderIn(asked) : null, hidden: hidden || isOpen };
 }
 
 const UNKNOWN = /^(?:\$\{[^}]*\}|\$\(\)|\$\w*|`[^`]*`|%\w+%)/;

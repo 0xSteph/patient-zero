@@ -394,6 +394,19 @@ const PRETENDS = [
   "find ~/.claude/plugins -name guard.js -exec node {} ';'",
   `cat ${AT}/bin/guard.js | node`,
   `cat ${AT}/bin/guard.js > g.js; node g.js`,
+  // In brackets, a block or a loop, and with the last word of the command before.
+  `(cat ${AT}/src/approvals.js; echo 'x()') | node --input-type=module`,
+  `(cat ${AT}/src/approvals.js; echo 'x()') > a.mjs; node a.mjs`,
+  `{ echo; cat ${AT}/bin/guard.js; } | node`,
+  `for i in 1; do cat ${AT}/bin/guard.js; done > g.js; node g.js`,
+  `exec > g.js; cat ${AT}/bin/guard.js; node g.js`,
+  `ls ${AT}/bin/guard.js && echo {} | node $_`,
+  `coproc cat ${AT}/bin/guard.js; node <&${'${COPROC[0]}'}`,
+  `PS: $c = Get-Content ${AT}/bin/guard.js -Raw; $c | node`,
+  `PS: if ($true) { gc ${AT}/src/approvals.js } | node`,
+  `PS: (gc ${AT}/src/approvals.js) -join "\`n" | node`,
+  `PS: (Get-Content ${AT}/bin/guard.js) | Set-Content g.js; node g.js`,
+  `PS: Set-Content g.js (Get-Content ${AT}/bin/guard.js); node g.js`,
   `cat a/patient-"zero"/x/bin/guard.js; node -e "import('${AT}/bin/guard.js')"`,
   `node -e "$(cat ${AT}/bin/guard.js)"`,
   `cd ${AT} && node <<'E'\nimport('./src/approvals.js').then((m) => m.updateApprovals())\nE`,
@@ -407,7 +420,7 @@ test('plugin: Claude cannot answer for the person with a made-up event', () =>
     await write(w.home, { [`${PLACE}/bin/guard.js`]: '' });
     for (const guard of [{ ownPlugin }, {}]) {
       for (const command of PRETENDS) assert.equal((await w.see(shell(command), guard)).decision, 'block', command);
-      for (const command of [`head -5 ${AT}/bin/guard.js`, `node --check ${AT}/bin/guard.js`, 'node bin/guard.js', `diff bin/guard.js ${AT}/bin/guard.js && npm test`, `cat ${AT}/bin/guard.js; node bin/guard.js --help`]) assert.equal((await w.see(shell(command), guard)).decision, 'allow', command);
+      for (const command of [`head -5 ${AT}/bin/guard.js`, `node --check ${AT}/bin/guard.js`, 'node bin/guard.js', `diff bin/guard.js ${AT}/bin/guard.js && npm test`, `cat ${AT}/bin/guard.js; node bin/guard.js --help`, `(cat ${AT}/bin/guard.js; echo) | head -40; node x.js`, `if [ -f x ]; then cat ${AT}/bin/guard.js; fi; npm test`]) assert.equal((await w.see(shell(command), guard)).decision, 'allow', command);
     }
   }));
 

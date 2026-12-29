@@ -23,8 +23,8 @@ const FOLDERS = ['.claude', '.agents', '.patient-zero', 'skills'];
 const MOVES = /\b(?:g?cp|cpi|g?mv|mi|ln|mklink|rm|unlink|shred|trash|rimraf|rsync|scp|ditto|install|(?:bsd|g)?tar|unzip|7z[az]?|clone|worktree|submodule|download|degit|tiged|giget|copy|xcopy|robocopy|move|del|erase|rd|rmdir|ri|ren|rni|rename|(?:copy|move|remove|rename)-item|expand-archive|delete|exec(?:dir)?|xargs)\b/i;
 /** `fd` only goes into folders such as `.claude` when it is told to, and then nothing has to name them. */
 const FD_HIDDEN = /\bfd(?:find)?(?=[^|;&]{0,500}\s-(?:-hidden|-unrestricted|[a-zA-Z]{0,9}[Hu]))(?=.{0,500}(?:\s-[a-zA-Z]{0,9}[xX]\b|--exec|\||[)`]))/s;
-/** Looks something up that can be the script behind the hooks, and starts something. */
-const FINDS_HOOK = /^(?=.*\bguard\b)(?=.*\b(?:node(?:js)?|bun|deno|tsx|ts-node)\b).*\b(?:g?find|bfs|fd|fdfind|rg|[ef]?grep|locate|ls|dir|gci|get-childitem|tree)\b/is;
+/** Can look up the script behind the hooks, and starts something. */
+const FINDS_HOOK = /^(?=.*\bguard\b)(?=.*\b(?:node(?:js)?|bun|deno|tsx|ts-node|nvm|fnm|volta|asdf|mise)\b).*\b(?:g?find|bfs|fd|fdfind|rg|[ef]?grep|locate|ls|du|dir|gci|get-childitem|tree)\b/is;
 /** `~`, and also `~/.`, `~//` and `~/x/..` */
 const HOME_ITSELF = /(?:^|[\s"'=,(]|\s-\w)(?:~|\$(?:env:)?\{?(?:HOME|USERPROFILE)\}?|%USERPROFILE%|(?:\/home|\/Users|(?:\/[a-z]|[a-z]:)[\\/]Users)[\\/][^\s\\/"';&|]+|\/root)["']?(?:[\\/]+(?:\.|(?!\.\.?[\\/])[^\s\\/;&|]+[\\/]+\.\.)(?=[\\/\s;&|)"']|$))*[\\/]*[.*]?["']?(?=$|[\s;&|)<>,])/im;
 /** `cp -r x/. .` and `../..`, also with an option or `2>/dev/null` behind it. */
@@ -134,7 +134,7 @@ export function below(dir, inside) {
 export function isRelevantCommand(command, cwd, moved, home) {
   const texts = readings(command);
   const has = (...patterns) => patterns.some((re) => texts.some((text) => re.test(text)));
-  if (RELEVANT_COMMAND.test(cwd) || ESCAPED.test(command) || has(RELEVANT_COMMAND, RELEVANT_HERE, FD_HIDDEN, FINDS_HOOK, ...IN_PARTS)) return true;
+  if (RELEVANT_COMMAND.test(cwd) || ESCAPED.test(command) || has(RELEVANT_COMMAND, RELEVANT_HERE, FD_HIDDEN, ...IN_PARTS)) return true;
   if (process.platform === 'win32' && has(SHORT_NAME, DEVICE)) return true;
   const dirs = [moved].flat().filter(Boolean);
   const names = [...FOLDERS, ...dirs.map((dir) => path.basename(dir).toLowerCase())];
@@ -148,6 +148,17 @@ export function isRelevantCommand(command, cwd, moved, home) {
   if (has(PROGRAM_IN_PIECES) || (has(AGENT) && has(WORD_IN_PIECES))) return true;
   if (has(MOVES) && (HOME_ITSELF.test(cwd) || has(HOME_ITSELF, TO_HERE, GOES_HOME) || leadsUp(texts[1], cwd, home, dirs))) return true;
   return has(CLAUDE) && has(PRINTS) && has(TYPED);
+}
+
+/**
+ * Does a command that is not relevant by its words look up the script behind the hooks and start it? Ordinary ones have
+ * a `guard` in them too, so this reads the command. That is only needed for the few that have all of these words.
+ */
+export async function startsHook({ tool_name: tool, tool_input: input, cwd }) {
+  const command = input?.command;
+  if (typeof command !== 'string' || !readings(command).some((text) => FINDS_HOOK.test(text))) return false;
+  const [{ guardCommands }, { fromPowerShell }] = await Promise.all([import('./shell-commands.js'), import('./shell-syntax.js')]);
+  return guardCommands(tool === 'PowerShell' ? fromPowerShell(command) : command, String(cwd ?? '')).length > 0;
 }
 
 /**
@@ -238,7 +249,8 @@ export async function runGuard(args = []) {
   const edit = plugin && name === 'PreToolUse' ? guardedEdit(event, where) : null;
   // Without permission prompts, nobody would be asked.
   if (edit) return edit.block || event.permission_mode === 'bypassPermissions' ? finish(2, process.stderr, `${edit.block ?? edit.ask}\n`) : answer(toAsk(edit.ask));
-  if (!isRelevant(event, plugin ? [moved, ...plugin.places] : moved, home)) return answer();
+  // When that cannot be decided, the full check runs.
+  if (!isRelevant(event, plugin ? [moved, ...plugin.places] : moved, home) && !(await startsHook(event).catch(() => true))) return answer();
   useClaudeDir(home, moved);
 
   // Decide before Claude Code gives up waiting: older versions let the call through on a timeout.

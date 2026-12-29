@@ -588,7 +588,9 @@ export async function changesIn(command, { cwd, home, own, ownPlugin }) {
     if (how === 'given' && !own && !MATTERS.test(to) && !(change.inPlace && folders.some((f) => places.plugin(places.at(f))))) return;
 
     const removes = how === 'remove' || Boolean(change.move);
-    for (const feeds of new Set([to, ...(change.move && change.from ? [change.from] : [])].flatMap(places.readings).map(feedsOf))) if (feeds && isNew(feeds, `${removes} ${how !== 'given'}`)) await listed(feeds, removes, how !== 'given');
+    // Of a program that is not known, nobody can say that it changes what it is given.
+    const isSure = how !== 'given' || Boolean(change.inPlace);
+    for (const feeds of new Set([to, ...(change.move && change.from ? [change.from] : [])].flatMap(places.readings).map(feedsOf))) if (feeds && isNew(feeds, `${removes} ${isSure}`)) await listed(feeds, removes, isSure);
     if (how === 'copy') return copied(withOwnNames(change, c), folders);
     // What `xargs` hands on was judged just now.
     if (to === '{}') return;

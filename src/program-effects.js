@@ -172,7 +172,7 @@ function find(words, { finds: depth = 0, prints = false, byFd = {} }) {
     out.push(...does.filter((d) => !own.includes(d)), ...own.filter((d) => d.how === 'copy').map((d) => ({ ...d, from: null })));
     removes ||= changed.some((d) => d.how === 'remove' || d.removes || d.move);
     changes ||= changed.length > 0;
-    sure ||= changed.some((d) => d.how !== 'given');
+    sure ||= changed.some((d) => d.how !== 'given' || d.inPlace);
     return changed.length > 0;
   }, prints);
   Object.assign(finds, byFd);
@@ -209,13 +209,15 @@ function fd(words, command) {
   if (at === -1) return [];
   // Behind a `;` there can be more options.
   const end = words.findIndex((w, i) => i > at && /^\\?;$/.test(w.text));
-  const { patterns, folders, endings, hidden } = readFd([...words.slice(0, at), ...(end === -1 ? [] : words.slice(end + 1))].map((w) => w.path));
+  const { patterns, folders, endings, under, hidden } = readFd([...words.slice(0, at), ...(end === -1 ? [] : words.slice(end + 1))].map((w) => w.path));
   const program = words.slice(at + 1, end === -1 ? undefined : end);
   // `{.}` is the name without its ending, so that says nothing about the file that is written.
   const isOther = program.some((w) => /\{(?:\.|\/[./])\}/.test(w.text));
   const names = (list) => (isOther || !list?.length ? [] : [...list.flatMap((name, i) => [i === 0 ? '(' : '-o', '-iname', name]), ')']);
   // It never names the folder where it starts.
-  return find([...[...(folders.length > 0 ? folders : ['.']), ...names(patterns), ...names(endings.map((e) => `*.${e.replace(/^\./, '')}`)), '-exec'].map(wordOf), ...program, ...(program.some((w) => /\{[./]*\}/.test(w.text)) ? [] : [wordOf('{}')])], { ...command, byFd: { min: 1, noDots: !hidden } });
+  const from = (places, list) => find([...[...places, ...names(list), ...names(endings.map((e) => `*.${e.replace(/^\./, '')}`)), '-exec'].map(wordOf), ...program, ...(program.some((w) => /\{[./]*\}/.test(w.text)) ? [] : [wordOf('{}')])], { ...command, byFd: { min: 1, noDots: !hidden } });
+  const places = folders.length > 0 ? folders : ['.'];
+  return [...from(places, patterns), ...(under && hidden ? from(places.map((f) => (f === '.' ? under : `${f}/${under}`)), null) : [])];
 }
 
 /** Give files in a repository other content, without a word about which. */
@@ -393,6 +395,10 @@ const BUILD_FILE = /^(?:(?:gnu)?makefile|.*\.mk|\.?justfile|package\.json)$/i;
 /** Only change files when they are told to. */
 const CHECKERS = new Set('prettier eslint biome stylelint jsonlint ajv check-jsonschema cspell markdownlint markdownlint-cli2 dprint oxlint ruff'.split(' '));
 const FIXES = /^(?:-w|-i|--(?:write|fix\S*|apply\S*|in-place|unsafe|add-noqa\S*)|fmt|format|migrate)$/;
+
+/** Change each file that they are given, or put another one in its place, unless one of these options is there. */
+const IN_PLACE = /^(?:gzip|bzip2|xz|zstd|sd|dos2unix|unix2dos)$/;
+const KEEPS = /^(?:-[a-zA-Z\d]*[cktlnp]|--(?:stdout|to-stdout|keep|test|list|preview))$/;
 
 // In `--execute=output_document=x` the name comes two steps later.
 const given = (words, more) => [...new Set(words.flatMap((w) => piecesOf(w.path)).flatMap(piecesOf))].map((to) => ({ how: 'given', to, ...more }));
@@ -572,6 +578,8 @@ export function changesOf(command, { texts = [], written = new Map() } = {}) {
   // `$x = a + b` was written as `x=a + b`.
   if (at === -1 && /^(?:\+|-f)$/i.test(first.text) && !/\s/.test(putTogether(command.words)[0])) return out;
   const name = programName(first.text);
+  // `xargs sh -c 'rm "$@"' _`
+  if (SHELL.test(name) && words.length > own.length) out.push(...byShell(words, command.finds ?? 0));
   // `xargs cp a b` is `cp a b` when nothing comes in.
   if (/^(?:cp|mv|ln|install)$/.test(name) && words.length > own.length && own.length > 2) out.push(...effects(name, own.slice(1).map((w) => ({ ...w, path: asPath(w) })), command));
   const repairs = CHECKERS.has(name) && args.some((w) => FIXES.test(w.text));
@@ -580,7 +588,7 @@ export function changesOf(command, { texts = [], written = new Map() } = {}) {
   if (harmless({ ...command, words }) || READERS.has(name) || (CHECKERS.has(name) && !repairs)) return out;
 
   const known = [first.text.replace(/^.*[\\/]/, ''), ...(BUILDS.test(name) ? [...written.keys()].filter((f) => BUILD_FILE.test(f)) : [])].flatMap((f) => written.get(f) ?? []);
-  const inPlace = /^(?:perl|ruby)$/.test(name) && args.some((w) => /^-[\dacnlpswT]*i/.test(w.text));
+  const inPlace = repairs || (IN_PLACE.test(name) ? !args.some((w) => KEEPS.test(w.text)) : /^(?:perl|ruby)$/.test(name) && args.some((w) => /^-[\dacnlpswT]*i/.test(w.text)));
   // `conda run -n x python -c "..."`
   const other = RUNNER.test(name) || SHELL.test(name) ? -1 : args.findIndex((w) => RUNNER.test(programName(w.text)));
   if (other !== -1) out.push(...changesOf({ ...command, words: args.slice(other), output: [] }, { texts, written }));

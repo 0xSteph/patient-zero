@@ -92,14 +92,32 @@ test('fd: the pattern, the folders and the names are told apart', () => {
     ['^(dist|build)$ -u', { patterns: ['dist', 'build'], hidden: true }],
     ['\\.(js|ts)$', { patterns: ['*.js', '*.ts'] }],
     ['a|^b', { patterns: ['*a*', 'b*'] }],
+    // These fit a little more than the expression does.
+    ['set+ings', { patterns: ['*set*ings*'] }],
+    ['\\.[jt]sx?$', { patterns: ['*.[jt]s', '*.[jt]sx'] }],
+    ['^\\.?(cache|turbo)$', { patterns: ['cache', 'turbo', '.cache', '.turbo'] }],
+    ['^v\\d{1,3}_?x', { patterns: ['v*x*', 'v*_x*'] }],
+    // Behind the last slash it is about the name.
+    ['-p src/.*js$', { patterns: ['*js'] }],
+    ['-Hp \\.claude/settings\\.json$', { patterns: ['settings.json'], hidden: true }],
+    ['-gp **/x/*.md', { patterns: ['*.md'] }],
+    ['-g *.{json,ya{,m}ml}', { patterns: ['*.json', '*.yaml', '*.yamml'] }],
+    ['--changed-after 1d -e json . x', { folders: ['x'], endings: ['json'] }],
     ['--base-directory ~ -e md x .claude', { patterns: ['*x*'], folders: ['.claude', '~/.claude'], endings: ['md'] }],
     ['--search-path=~/.claude --extension=json', { folders: ['~/.claude'], endings: ['json'] }],
     // Nobody can tell what these fit, or how many words they are.
-    ['set+ings', {}],
     ['(js|ts)* x', { folders: ['x'] }],
-    ['-p src/.*js', { folders: ['src/.*js'] }],
-    ['$ARGS', { folders: ['$ARGS'], hidden: true }],
-  ]) assert.deepEqual(read(line), { patterns: null, folders: [], endings: [], hidden: false, ...wanted }, line);
+    ['(?i)set', {}],
+    ['a(b', {}],
+    ['-p [/]x', {}],
+    ['-p src/.*js', { patterns: ['*js*'], under: 'src' }],
+    ['-Fp src/a.js', { patterns: ['a.js*'], under: 'src/a.js' }],
+    ['-p .*/\\.claude/skills', { patterns: ['skills*'], under: '.claude/skills' }],
+    ['-H -e $EXT . x', { folders: ['x'], hidden: true }],
+    ['-g a{b', {}],
+    ['$ARGS', { folders: ['.', '$ARGS'], hidden: true }],
+    ['$ARGS src', { folders: ['src', '$ARGS'], hidden: true }],
+  ]) assert.deepEqual(read(line), { patterns: null, folders: [], endings: [], under: null, hidden: false, ...wanted }, line);
 });
 
 test('find: a condition that is made to be slow gets an answer', () => {

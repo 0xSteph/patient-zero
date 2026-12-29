@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { useClaudeDir } from '../claude-dir.js';
-import { below, DEADLINE_MS, inParts, isRelevantCommand, NOTICE_MS, option, readings, realHome } from '../guard-run.js';
+import { below, DEADLINE_MS, inParts, isRelevantCommand, NOTICE_MS, option, readings, realHome, startsHook } from '../guard-run.js';
 
 /** The hook process for Codex. Everything heavy is loaded only when an event needs it. */
 
@@ -52,7 +52,7 @@ export async function runCodexHook(raw, args) {
   const home = option(args, '--home') ?? realHome();
   const codexHome = option(args, '--codex-home') ?? path.join(home, '.codex');
   const moved = option(args, '--claude-dir') ?? null;
-  if (!isRelevant(event, codexHome, home, moved)) return finish(0);
+  if (!isRelevant(event, codexHome, home, moved) && !(await startsHook(event).catch(() => true))) return finish(0);
   useClaudeDir(home, moved);
 
   const name = event.hook_event_name;
